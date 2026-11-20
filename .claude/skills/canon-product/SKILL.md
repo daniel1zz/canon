@@ -1,6 +1,6 @@
 ---
 name: canon-product
-description: "Use when deciding what to build or whether a feature is worth it: benchmark teardown, features from evidenced needs, cheapest kill experiments, story maps. Triggers: 'what should we build', 'is this worth building', 'what do competitors have', '该做什么功能', '对标', '竞品功能拆解'. NOT for architecture, UI variants or a PRD."
+description: "Use when deciding what to build or whether a feature is worth it: benchmark teardown, features from evidenced needs, cheapest kill experiments, story maps, quality bars (Q-n). Triggers: 'what should we build', 'is this worth building', 'what do competitors have', '该做什么功能', '对标', '竞品功能拆解', '质量标准'. NOT for architecture, UI variants or a PRD."
 ---
 
 # Product (canon)
@@ -17,8 +17,11 @@ In canon, humans set direction and AI sessions do the rest. So this skill **gath
 | `opportunity` | Which needs, and which solutions, follow from one outcome? | `references/opportunity.md` |
 | `validate` | Is the problem worth solving, and does the solution work? | `references/validate.md` |
 | `decompose` | What exactly does the validated solution consist of? | `references/decompose.md` |
+| `quality` | What does good look like for each aspect of this product type, judged how? | `references/quality.md` |
 
 Usual order for a new bet: benchmark → opportunity → validate → decompose. Read only the file of the mode you run.
+
+A new project also runs `quality` once at the start, and again when a new kind of surface appears or a problem turns up that no quality standard covers. Features without a quality bar get built correct but not good.
 
 - Do not jump from opportunity to rules with untested solutions: every carried behaviour is then marked `unvalidated` (section 5).
 - Decompose is required when the change **adds a step** to the user's journey; it may be skipped for a change to a single existing step.
@@ -60,6 +63,7 @@ What cannot be run is marked `unvalidated` with the reason. If the missing exper
 ## 5. Record the result
 
 1. **Research → a note.** `canon note new --title "<topic> 的<对标/机会树/验证/故事地图>"`, then edit the file. Language: canon-rules section 6 step 2. It holds the matrix, tree, ledger or map, every claim with its tier and source, failed and not-run experiments next to passing ones, and the rejected branches with the reason and what evidence would reopen each. It does not hold a version's slice of the map (item 5).
+   Every research note ends with `## 结论`; each item there says where it went (a Q-n, rule, decision or feature id, `不采用` with the reason, or `待负责人` with the question id), as `references/quality.md` section 6 shows. A conclusion with no destination was only used for the judgement of the day.
 2. **Direction → `canon human ask`.** Which outcome to pursue and which branch to bet on is the humans' call:
    ```
    canon human ask "<问题，一句话>" --option "<推荐>,<备选>,<不推荐>" --change C-n
