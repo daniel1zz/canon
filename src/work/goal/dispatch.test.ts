@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { project, sh, ws } from "../testkit.ts";
 
@@ -22,8 +22,11 @@ function canon(cwd: string, session: string | null, args: string[], opts: { stdi
 
 type Out = { decision?: string; reason?: string; systemMessage?: string };
 /** The Stop hook as the host runs it for `session`, in `cwd`. */
-const stop = (root: string, cwd = root, session = SESSION, opts: { actor?: string; machine?: string } = {}) =>
-  JSON.parse(canon(root, null, ["goal", "check", "--hook"], { ...opts, stdin: JSON.stringify({ session_id: session, hook_event_name: "Stop", stop_hook_active: false, cwd }) }).out) as Out;
+const stop = (root: string, cwd = root, session = SESSION, opts: { actor?: string; machine?: string; transcript?: string } = {}) =>
+  JSON.parse(canon(root, null, ["goal", "check", "--hook"], { ...opts, stdin: JSON.stringify({ session_id: session, hook_event_name: "Stop", stop_hook_active: false, cwd, ...(opts.transcript ? { transcript_path: opts.transcript } : {}) }) }).out) as Out;
+
+/** One line of a Claude Code transcript: the session's (or a sidechain's) assistant message calling a tool. */
+const call = (sidechain = false) => `${JSON.stringify({ isSidechain: sidechain, message: { role: "assistant", content: [{ type: "tool_use", id: "t", name: "Bash", input: {} }] } })}\n`;
 
 /** A project with one change that can start now, and a second worktree to stop in. */
 function setup(): { root: string; wt: string } {
@@ -40,7 +43,7 @@ function setup(): { root: string; wt: string } {
 const holds = (root: string) => ws(root).db.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'dispatch.hold'").get()!.n;
 
 describe("dispatch check at a stop", () => {
-  test("BR-2655: a change that can start holds the stop once; stopping again with nothing done lets it go; the next stop holds again; the session's own event holds it again, another session moving main does not", () => {
+  test("BR-2655: a change that can start holds the stop once; stopping again with nothing done lets it go; the next stop holds again; without a transcript the session's own event holds it again, another session moving main does not", () => {
     const { root, wt } = setup();
     const first = stop(root, wt);
     expect(first.decision).toBe("block");
@@ -51,7 +54,7 @@ describe("dispatch check at a stop", () => {
     expect(holds(root)).toBe(1);
     expect(stop(root, wt)).toEqual({});
     expect(stop(root, wt).decision).toBe("block");
-    ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, ?, 'claim', NULL, '{}')").run(new Date().toISOString(), `agent:${SESSION.slice(0, 8)}:helper`);
+    ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, ?, 'claim', NULL, '{}')").run(new Date().toISOString(), `agent:${SESSION.slice(0, 8)}`);
     expect(stop(root, wt).decision).toBe("block");
     writeFileSync(join(root, "other.txt"), "x\n");
     sh(root, "add", "-A");
@@ -93,5 +96,19 @@ describe("dispatch check at a stop", () => {
     expect(held.decision).toBe("block");
     expect(held.reason!.startsWith("Goal (canon goal):")).toBe(true);
     expect(held.reason).not.toContain("Dispatch");
+  });
+
+  test("BR-2655: with a transcript, only the session's own tool calls count as progress; its subagents' and background events and a sidechain's calls do not", () => {
+    const { root, wt } = setup();
+    const transcript = join(root, "..", `${SESSION}.jsonl`);
+    writeFileSync(transcript, call());
+    expect(stop(root, wt, SESSION, { transcript }).decision).toBe("block");
+    ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, ?, 'land.ok', NULL, '{}')").run(new Date().toISOString(), `agent:${SESSION.slice(0, 8)}`);
+    ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, ?, 'claim', NULL, '{}')").run(new Date().toISOString(), `agent:${SESSION.slice(0, 8)}:helper`);
+    appendFileSync(transcript, call(true));
+    expect(stop(root, wt, SESSION, { transcript })).toEqual({});
+    expect(stop(root, wt, SESSION, { transcript }).decision).toBe("block");
+    appendFileSync(transcript, call());
+    expect(stop(root, wt, SESSION, { transcript }).decision).toBe("block");
   });
 });

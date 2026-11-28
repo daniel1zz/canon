@@ -85,10 +85,12 @@ const STALL_LIMIT = 3;
 /** What the Stop hook prints (BR-2519): always one JSON object. */
 export function checkGoal(ws: Workspace, input: string, runtime: AgentRuntime, cwd: string): Record<string, unknown> {
   let session: string;
+  let transcript: string | undefined;
   try {
     const parsed: unknown = JSON.parse(input);
     if (parsed === null || typeof parsed !== "object" || !("session_id" in parsed) || typeof parsed.session_id !== "string" || parsed.session_id.trim() === "") return {};
     session = parsed.session_id.trim();
+    if ("transcript_path" in parsed && typeof parsed.transcript_path === "string" && parsed.transcript_path !== "") transcript = parsed.transcript_path;
   } catch {
     return {};
   }
@@ -96,7 +98,7 @@ export function checkGoal(ws: Workspace, input: string, runtime: AgentRuntime, c
   // reason: when the goal does not hold the session, the dispatch check may (BR-2519, BR-2655)
   const orDispatch = (base: Record<string, unknown>): Record<string, unknown> => {
     try {
-      const d = checkDispatch(ws, ws.actor, actor, cwd);
+      const d = checkDispatch(ws, ws.actor, actor, cwd, transcript ? { transcript } : {});
       if (!d.ok) return { ...base, systemMessage: [base["systemMessage"], `canon dispatch check failed: ${d.error.message}`].filter(Boolean).join("; ") };
       return d.value ? { ...d.value, ...(base["systemMessage"] ? { systemMessage: base["systemMessage"] } : {}) } : base;
     } catch (e) {

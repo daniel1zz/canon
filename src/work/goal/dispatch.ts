@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { git } from "../../kernel/git.ts";
 import type { Result } from "../../kernel/result.ts";
 import { ok } from "../../kernel/result.ts";
@@ -31,20 +32,44 @@ export function setDispatch(ws: Workspace, actor: string, to: "on" | "off" | und
   return "dispatch check: on";
 }
 
-/** This session's own latest event (it or its subagents, never dispatch.hold), its worktree's HEAD and status: equal means no progress (BR-2655). */
-function ownMarker(ws: Workspace, actor: string, cwd: string): string {
-  const like = `${actor.replace(/[\\%_]/g, (c) => `\\${c}`)}:%`;
-  const last = ws.db.db.query<{ id: number | null }, [string, string]>("SELECT max(id) AS id FROM events WHERE (actor = ? OR actor LIKE ? ESCAPE '\\') AND kind != 'dispatch.hold'").get(actor, like)?.id ?? 0;
+/**
+ * What the session itself has done, as one string: equal means no progress (BR-2655). With the host's transcript, the
+ * count of tool calls the session made in it; without one (a host that gives none), its own latest event. Either way
+ * plus its worktree's HEAD and status.
+ */
+function ownMarker(ws: Workspace, actor: string, cwd: string, transcript: string | undefined): string {
   const out = (r: Result<string>) => (r.ok ? r.value.trim() : "?");
+  // reason: subagents and the session's background commands (a landing, a test run) write events while the session only waits; its own tool calls are what it did (BR-2655)
+  const calls = toolCalls(transcript);
+  const own = calls !== undefined ? `calls:${calls}` : `event:${ws.db.db.query<{ id: number | null }, [string]>("SELECT max(id) AS id FROM events WHERE actor = ? AND kind != 'dispatch.hold'").get(actor)?.id ?? 0}`;
   // reason: main is left out on purpose: another session's landing moves it, and that is not this session's progress (BR-2655)
-  return [String(last), out(git(cwd, "rev-parse", "HEAD")), createHash("sha256").update(out(git(cwd, "status", "--porcelain"))).digest("hex")].join(" ");
+  return [own, out(git(cwd, "rev-parse", "HEAD")), createHash("sha256").update(out(git(cwd, "status", "--porcelain"))).digest("hex")].join(" ");
+}
+
+/** The tool calls the session made in its own transcript (JSON lines; subagents write their own files), or undefined when it cannot be read. */
+export function toolCalls(transcript: string | undefined): number | undefined {
+  if (!transcript || !existsSync(transcript)) return undefined;
+  let n = 0;
+  try {
+    for (const line of readFileSync(transcript, "utf8").split("\n")) {
+      if (!line.includes('"tool_use"')) continue;
+      try {
+        const e = JSON.parse(line) as { isSidechain?: boolean; message?: { role?: string; content?: unknown } };
+        if (e.isSidechain || e.message?.role !== "assistant" || !Array.isArray(e.message.content)) continue;
+        n += e.message.content.filter((c: { type?: string }) => c?.type === "tool_use").length;
+      } catch { /* a line being written */ }
+    }
+  } catch {
+    return undefined;
+  }
+  return n;
 }
 
 /**
  * The dispatch check (BR-2655): a block with what this session can do now, or undefined to let it stop.
  * `hookActor` is the hook process's own identity (a worker launcher sets it), `actor` the session the host named.
  */
-export function checkDispatch(ws: Workspace, hookActor: string, actor: string, cwd: string, opts: AgendaOptions = {}): Result<{ decision: "block"; reason: string } | undefined> {
+export function checkDispatch(ws: Workspace, hookActor: string, actor: string, cwd: string, opts: AgendaOptions & { transcript?: string } = {}): Result<{ decision: "block"; reason: string } | undefined> {
   if (isWorker(hookActor) || isWorker(actor) || dispatchOff(ws, actor)) return ok(undefined);
   const now = opts.now ?? Date.now();
   const a = agenda({ ...ws, actor }, { ...opts, now });
@@ -58,7 +83,7 @@ export function checkDispatch(ws: Workspace, hookActor: string, actor: string, c
     if (row?.marker) ws.db.db.query("UPDATE dispatch_state SET marker = NULL WHERE actor = ?").run(actor);
     return ok(undefined);
   }
-  const marker = ownMarker(ws, actor, cwd);
+  const marker = ownMarker(ws, actor, cwd, opts.transcript);
   if (row?.marker === marker) {
     // reason: stopping again with nothing done is the session's answer (waiting on the owner or running work); clearing lets the next turn's first stop be checked again (BR-2655)
     ws.db.db.query("UPDATE dispatch_state SET marker = NULL WHERE actor = ?").run(actor);
