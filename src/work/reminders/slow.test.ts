@@ -80,7 +80,7 @@ test("BR-2612: no test run yet is said; a stalled delegation is stalled, not slo
   expect(keys).not.toContain(`slow:${f.change}`);
 });
 
-test("BR-2613: a worker's own session running canon work test without --as writes under the worker; anyone else under itself", () => {
+test("BR-2613 BR-2023: a worker's own session running canon work test without --as writes under the worker; anyone else under itself", () => {
   const f = delegated(Date.now());
   expect(testActor(ws(f.worktree, "agent:s7")).actor).toBe("agent:s7:w1");
   expect(testActor(ws(f.worktree, "agent:s8")).actor).toBe("agent:s8");

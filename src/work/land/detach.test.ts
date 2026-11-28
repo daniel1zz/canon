@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { boundedLoop, project, runsUntilKilled, sh, startNew, waitFor, ws } from "../testkit.ts";
 import { isGone, processOf } from "../claims/liveness.ts";
-import { backgroundRun, leftRunning } from "./detach.ts";
+import { backgroundRun, landArgs, leftRunning } from "./detach.ts";
 
 // reason: these tests start the real CLI, whose landing runs in a background process they wait for and signal (D-80).
 const TIMED = 60_000;
@@ -54,7 +54,36 @@ describe("the landing runs in a background process (D-80)", () => {
     expect(readFileSync(h.envfile, "utf8")).toStartWith(`${p.pid}:`);
   }, TIMED);
 
-  test("BR-2390: only the process whose parent is the follower named in CANON_LAND_RUN is the background landing", () => {
+  test("BR-2390: the background landing has its own process group, no standard input, --timeout passed on, and land.spawn names the follower's pid and start", async () => {
+    const root = project();
+    const base = `${root}.seen`;
+    // the floor records its parent's (the landing's) process group, standard input and command line
+    writeFileSync(join(root, "canon/config.yaml"), `floor: 'ps -o pgid= -p $PPID > ${base}.pgid; lsof -a -p $PPID -d 0 -Fn > ${base}.stdin; ps -o args= -p $PPID > ${base}.args'\ntests: []\nreview: none\n`);
+    sh(root, "commit", "-qam", "floor that looks at its process");
+    const s = startNew(root, "Background process");
+    const env: Record<string, string | undefined> = { ...process.env, CANON_ACTOR: "agent:a" };
+    delete env["CLAUDECODE"];
+    const p = Bun.spawn(["bun", CLI, "work", "land", "--timeout", "7"], { cwd: s.worktree, stdin: "pipe", stdout: "pipe", stderr: "pipe", env });
+    const me = processOf(p.pid)!;
+    p.stdin.write("from the caller\n");
+    p.stdin.end();
+    const r = await result(p);
+    expect([r.code, r.err]).toEqual([0, ""]);
+    const [start] = starts(root);
+    expect(Number(readFileSync(`${base}.pgid`, "utf8").trim())).toBe(start!.pid); // the landing leads a group of its own
+    expect(readFileSync(`${base}.stdin`, "utf8")).toContain("n/dev/null"); // not the caller's pipe
+    expect(readFileSync(`${base}.args`, "utf8")).toContain("work land --timeout 7");
+    const spawn = ws(root).db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'land.spawn'").get()!;
+    expect(JSON.parse(spawn.detail)).toEqual({ run: start!.run, pid: p.pid, pid_start: me.start });
+  }, TIMED);
+
+  test("BR-2390: --finish, --timeout and --as are passed on to the background landing as given", () => {
+    expect(landArgs({ finish: true, timeout: "15", as: "w1" })).toEqual(["--finish", "--timeout", "15", "--as", "w1"]);
+    expect(landArgs({ timeout: "3" })).toEqual(["--timeout", "3"]);
+    expect(landArgs({})).toEqual([]);
+  });
+
+  test("BR-2390: only the process whose parent is the follower named in CANON_LAND_RUN is the background landing; a floor or hook that inherits the variable has another parent and starts its own", () => {
     expect(backgroundRun({ CANON_LAND_RUN: "41:/x/run" }, 41)).toBe("/x/run");
     expect(backgroundRun({ CANON_LAND_RUN: "41:/x/run" }, 42)).toBeUndefined();
     expect(backgroundRun({ CANON_LAND_RUN: "/x/run" }, 41)).toBeUndefined();
@@ -70,12 +99,19 @@ describe("the landing runs in a background process (D-80)", () => {
     expect(backgroundRun({ CANON_LAND_RUN: `41:${dir}.none` }, 1, "CANON_LAND_RUN", 500)).toBeUndefined();
   });
 
-  test("BR-2390: a refusal in the background landing is printed on standard error with its exit code", async () => {
+  test("BR-2390: a refusal in the background landing is printed on standard error with its exit code, written to the run's err apart from out, with exit and seen", async () => {
     const h = heldProject();
     writeFileSync(join(h.s.worktree, "loose.txt"), "x");
     const r = await result(follower(h.s.worktree, [], false));
     expect(r.code).toBe(2);
     expect(r.err).toContain("uncommitted");
+    // standard output and standard error are written apart in the run directory, with the exit code and seen
+    const run = starts(h.root)[0]?.run ?? ws(h.root).db.db.query<{ run: string }, []>("SELECT json_extract(detail, '$.run') AS run FROM events WHERE kind = 'land.spawn'").get()!.run;
+    expect(readFileSync(join(run, "err"), "utf8")).toContain("uncommitted");
+    expect(r.err).toContain(readFileSync(join(run, "err"), "utf8"));
+    expect(readFileSync(join(run, "out"), "utf8")).not.toContain("uncommitted");
+    expect(readFileSync(join(run, "exit"), "utf8").trim()).toBe("2");
+    expect(existsSync(join(run, "seen"))).toBe(true);
   }, TIMED);
 
   test("BR-2390 BR-2022 BR-2309: a background landing killed by SIGKILL makes the follower say it ended without a result and exit 75; landing again cleans it up", async () => {

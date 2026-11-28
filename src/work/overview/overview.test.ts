@@ -126,7 +126,7 @@ describe("canon overview", () => {
     expect(r.out).not.toContain("## 计划");
   });
 
-  test("BR-2625: open changes with owner_gate none, then ones landed in the last 7 days, with their reasons; a real gate, no gate or an old landing are not listed; at most 15 lines", () => {
+  test("BR-2625: open changes with owner_gate none, then ones landed in the last 7 days, with their reasons; a real gate, no gate or an old landing are not listed; at most 15 lines; --json ungated lists all of them with id, title, reason, landed_at and kept_at", () => {
     const one = canon(ungatedFixture(1), "overview");
     expect(one.code).toBe(0);
     const lines = section(one.out);
@@ -138,10 +138,11 @@ describe("canon overview", () => {
     const shown = section(canon(many, "overview").out);
     expect(shown.length).toBe(1 + 15 + 1);
     expect(shown.at(-1)).toBe("… 还有 2 个（canon overview --json）");
-    const json = JSON.parse(canon(many, "overview", "--json").out) as { ungated: { id: string; reason: string; landed_at: string | null }[] };
+    const json = JSON.parse(canon(many, "overview", "--json").out) as { ungated: Record<string, unknown>[] };
     expect(json.ungated.length).toBe(17);
-    expect(json.ungated.find((u) => u.id === C(5))?.reason).toBe("修 bug");
-    expect(json.ungated.find((u) => u.id === C(20))?.landed_at).toBeNull();
+    expect(json.ungated.find((u) => u["id"] === C(20))).toEqual({ id: C(20), title: "变更20", reason: "工具20", landed_at: null, kept_at: null });
+    const landed = json.ungated.find((u) => u["id"] === C(5))!;
+    expect({ ...landed, landed_at: typeof landed["landed_at"] }).toEqual({ id: C(5), title: "变更5", reason: "修 bug", landed_at: "string", kept_at: null });
   });
 
   test("BR-2625 BR-2626: an approval the main session kept for a reworded owner_gate in the last 7 days is listed after the none changes with the old and new text and the reason; an older one is not", () => {

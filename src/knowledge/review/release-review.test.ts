@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { project, sh } from "../../work/testkit.ts";
@@ -139,6 +139,31 @@ describe("release check (BR-2411)", () => {
     expect(again.code).toBe(0);
     expect(again.out).toContain("nothing changed");
     expect(prompts()).toBe("1");
+  });
+
+  test("BR-2412: when the second rename, the binary's, fails the release exits 4 with the new skills behind the link, and the next publish completes it", () => {
+    const { root, run } = releaseRepo({ findings: [] });
+    expect(run().code).toBe(0);
+    const first = sh(root, "rev-parse", "HEAD");
+    writeFileSync(join(root, ".claude/skills/canon-a/SKILL.md"), "---\nname: canon-a\ndescription: Use for canon-a\n---\nAlways run the tests before you land.\n");
+    sh(root, "commit", "-qam", "v2");
+    const second = sh(root, "rev-parse", "HEAD");
+    // reason: a directory that is not empty cannot be replaced by a file, so the rename of the binary fails after the link switched
+    rmSync(join(root, "dist/canon"));
+    mkdirSync(join(root, "dist/canon/in-the-way"), { recursive: true });
+    const failed = run();
+    expect(failed.code).toBe(4);
+    expect(failed.err).toContain("publishing into");
+    expect(readlinkSync(join(root, "dist/skills"))).toBe(`skills-${second}`);
+    expect(readdirSync(join(root, "dist")).filter((n) => n.includes(".tmp-"))).toEqual([]);
+    rmSync(join(root, "dist/canon"), { recursive: true });
+    const next = run();
+    expect([next.code, next.err]).toEqual([0, ""]);
+    expect(readFileSync(join(root, "dist/canon"), "utf8")).toBe(`fake canon ${second}\n`);
+    expect(readlinkSync(join(root, "dist/skills"))).toBe(`skills-${second}`);
+    // the link already pointed at the second commit's skills before this publish, so it is the only one kept
+    expect(readdirSync(join(root, "dist")).filter((n) => n.startsWith("skills-"))).toEqual([`skills-${second}`]);
+    expect(first).not.toBe(second);
   });
 
   test("BR-2411: with no review command configured the check exits 4 and publishes nothing", () => {

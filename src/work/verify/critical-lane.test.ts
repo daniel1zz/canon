@@ -46,7 +46,7 @@ function deps(load: number): WorkTestDeps {
 const runs = (wt: string) => (existsSync(join(wt, "runs.log")) ? readFileSync(join(wt, "runs.log"), "utf8").trim().split("\n") : []);
 const kinds = (root: string) => ws(root).db.db.query<{ kind: string }, []>("SELECT kind FROM events WHERE kind LIKE 'load.%' OR kind LIKE 'test.lane.%' ORDER BY id").all().map((r) => r.kind);
 
-test("BR-2643: named files of a change another waits on run at once over the load limit, in the lane, saying what it holds", async () => {
+test("BR-2643 BR-2640: named files of a change another waits on run at once over the load limit, in the lane, saying what it holds", async () => {
   const f = fixture(true);
   const lines: string[] = [];
   const r = await workTest(ws(f.worktree, "agent:s1"), false, (l) => lines.push(l), deps(24), ["src/d.test.ts"]);
@@ -69,7 +69,7 @@ test("BR-2643: one at a time: a lane run waits while another holds the lane, and
   expect(runs(f.worktree)).toEqual(["src/d.test.ts"]);
 });
 
-test("BR-2643 BR-2630: a change nobody waits on, a full run, and critical_lane false all wait for the load as before: the lane is the exception only while critical_lane is not false", async () => {
+test("BR-2643 BR-2630 BR-2640: a change nobody waits on, a full run, and critical_lane false all wait for the load as before: the lane is the exception only while critical_lane is not false", async () => {
   for (const [held, policies, only] of [[false, "", ["src/d.test.ts"]], [true, "  capacity:\n    critical_lane: false\n", ["src/d.test.ts"]], [true, "", []]] as const) {
     const f = fixture(held, policies);
     const w = { load: 24 };

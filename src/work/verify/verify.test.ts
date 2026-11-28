@@ -1431,7 +1431,7 @@ describe("canon work test waits for the machine load", () => {
   const entries = (dir: string) => readdirSync(dir).filter((n) => n.endsWith(".json"));
   const config = (extra = "") => `floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\ntest_select_command: "sh select.sh"\ntest_jobs: 1\n${extra}`;
 
-  test("BR-2630 BR-2466: over the limit canon work test waits holding its slot, runs no file, and the wait does not count toward test_timeout_minutes", async () => {
+  test("BR-2630 BR-2576 BR-2466: over the limit canon work test waits holding its slot, runs no file, and the wait does not count toward test_timeout_minutes", async () => {
     const { wt } = fixture(undefined, { "canon/config.yaml": config("test_timeout_minutes: 0.03\n") });
     write(wt, { "src/a.ts": "export const a = 2;\n" });
     const w = { load: 17 };

@@ -274,7 +274,7 @@ describe("canon's always-loaded rules (BR-2651)", () => {
   };
   const rule = (root: string, name: string) => readFileSync(join(root, ".claude/rules", name), "utf8");
 
-  test("BR-2651: canon init copies canon-*.md rules into .claude/rules with their own manifest; a project's rule stays; an edited rule refuses the install", () => {
+  test("BR-2651 BR-2080: canon init copies canon-*.md rules into .claude/rules with their own manifest; a project's rule stays; an edited rule refuses the install", () => {
     const { base, src } = withRules();
     const root = gitRepo();
     mkdirSync(join(root, ".claude/rules"), { recursive: true });

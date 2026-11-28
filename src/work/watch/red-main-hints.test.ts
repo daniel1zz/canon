@@ -93,7 +93,7 @@ function liveWatcher(root: string): void {
 const event = (root: string, kind: string, detail: Record<string, unknown>) => ws(root).db.event(OWNER, kind, null, detail);
 
 describe("the failing test files on the failing-main record", () => {
-  test("BR-2599: the record names the failing test files sorted by path, canon brief lists them, and a later failure replaces them", async () => {
+  test("BR-2599 BR-2220: the record names the failing test files sorted by path, canon brief lists them, and a later failure replaces them", async () => {
     const root = repo();
     await commitAndWatch(root, { "t/b.test.sh": "exit 1\n", "t/a.test.sh": "exit 1\n" });
     const r = redMain(ws(root).db)!;

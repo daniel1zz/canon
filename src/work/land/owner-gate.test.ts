@@ -58,10 +58,14 @@ test("BR-2615 BR-2623 BR-2616 BR-2617: owner_gate none: <reason> is no gate: no 
   expect(await finish(f.worktree)).toMatchObject({ kind: "landed", finished: true });
 });
 
-test("BR-2616: land --finish waits for the owner's latest approve answer; the refusal names the gate, the latest question and answer (or not asked yet) and how to ask; a later no revokes; an agent's own answer does not count; without --finish it lands", async () => {
+test("BR-2616: land --finish waits for the owner's latest approve answer; the refusal names the gate, the latest question and answer (or not asked yet) and how to ask, and makes no close commit and no queue entry; a later no revokes; an agent's own answer does not count; without --finish it lands", async () => {
   const f = gated();
+  const head = sh(f.worktree, "rev-parse", "HEAD");
   const none = await finish(f.worktree);
   expect(none).toMatchObject({ kind: "refused", reason: "owner-gate" });
+  expect(sh(f.worktree, "rev-parse", "HEAD")).toBe(head);
+  expect(sh(f.worktree, "status", "--porcelain")).toBe("");
+  expect(ws(f.root).db.db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM queue WHERE subject = ?").get(f.change)!.n).toBe(0);
   expect(none.kind === "refused" && none.message).toContain("the owner has not been asked yet");
   expect(none.kind === "refused" && none.message).toContain(`canon human ask "approve ${f.change}: 设计稿?" --option 批准,不批准 --change ${f.change}`);
   answered(f.root, `approve ${f.change}0: other`, "批准");

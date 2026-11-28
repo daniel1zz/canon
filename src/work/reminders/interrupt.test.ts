@@ -131,3 +131,19 @@ test("BR-2607 BR-2614: a delegatable change whose text names a planned rule miss
   expect(lines[1]).toStartWith("  ready:C-1 P2 - Work 1 → canon work start C-1 | canon work delegate C-1 --to <name>");
   expect(lines[2]).toStartWith("    not in rules: BR-2 is planned and named in C-1's text");
 });
+
+test("BR-2607 BR-2618: a change that can start whose owner_gate is not approved yet has the owner gate fact under it; approved, it does not", () => {
+  const root = fresh();
+  onMain(root, { "canon/changes/C-1.md": changeDoc(1, 'owner_gate: "设计稿"\n'), "canon/changes/C-2.md": changeDoc(2, 'owner_gate: "none: 内部工具"\n') });
+  const ready = () => agendaLines(must(agenda(ws(root, "agent:s1"), { read: CALM, slots: slots() })));
+  const lines = ready();
+  expect(lines[1]).toBe("  ready:C-1 P2 - Work 1 → canon work start C-1 | canon work delegate C-1 --to <name>");
+  expect(lines[2]).toStartWith(`    owner gate: C-1 needs the owner's approval of "设计稿" before it can finish (BR-2616)`);
+  expect(lines[3]).toBe("  ready:C-2 P2 - Work 2 → canon work start C-2 | canon work delegate C-2 --to <name>");
+  expect(lines.some((l) => l.includes("owner gate: C-2"))).toBe(false);
+  const now = new Date().toISOString();
+  const w = ws(root);
+  w.db.db.query("INSERT INTO questions(subject, asked_by, question, options, answer, answered_by, asked_at, answered_at) VALUES ('C-1', 'agent:s1', 'approve C-1: 设计稿?', '[\"批准\",\"不批准\"]', '批准', 'human:dz', ?, ?)").run(now, now);
+  w.db.close();
+  expect(ready().some((l) => l.includes("owner gate:"))).toBe(false);
+});

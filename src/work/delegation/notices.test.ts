@@ -42,15 +42,14 @@ function claimOf(root: string, subject: string) {
   const w = ws(root); try { return w.db.db.query<{ holder: string }, [string]>("SELECT holder FROM claims WHERE subject = ?").get(subject)?.holder; } finally { w.db.close(); }
 }
 
-test("BR-2608: starting or delegating a change names each change in progress whose contract rules it shares, and who works on it", () => {
+test("BR-2608: starting or delegating a change names each change in progress whose contract rules it shares, who works on it, and both ways to handle the rework", () => {
   const root = repo();
   const a = change(root, "First", "agent:s1", ["BR-51"], true);
   const b = change(root, "Second", "agent:s2", ["BR-51"]);
   const c = change(root, "Third", "agent:s4", ["BR-50"]);
   const started = cli(root, "agent:s3", ["work", "start", b.change]);
   expect(started.code).toBe(0);
-  expect(started.text).toContain(`${b.change} shares BR-51 with ${a.change} (claimed by agent:s1)`);
-  expect(started.text).toContain("depends_on");
+  expect(started.text).toContain(`${b.change} shares BR-51 with ${a.change} (claimed by agent:s1): whichever lands second may have to redo its work against the first one's text; order them (depends_on) or have one session do both (D-156)`);
   // reason: C's contract is BR-50 and its will_amend target BR-52; neither is A's or B's
   const third = cli(root, "agent:s5", ["work", "delegate", c.change, "--to", "w5"]);
   expect(third.code).toBe(0);
@@ -61,7 +60,7 @@ test("BR-2608: starting or delegating a change names each change in progress who
   expect(fourth.text).toContain(`${d.change} shares BR-52 with ${c.change} (delegated to w5 by agent:s5)`);
 });
 
-test("BR-2609: delegating a change whose planned rule will amend a rule not yet naming it says the design is not settled", () => {
+test("BR-2609: delegating a change whose planned rule will amend a rule not yet naming it says the design is not settled, that a worker cannot write the text and would hand it back, and that the main session may do it", () => {
   const root = repo();
   const a = change(root, "Amends", "agent:s1", ["BR-50"]);
   const started = cli(root, "agent:s1", ["work", "start", a.change]);
@@ -70,7 +69,7 @@ test("BR-2609: delegating a change whose planned rule will amend a rule not yet 
   expect(cli(a.worktree, "agent:s1", ["work", "stop", "--reason", "partial", "--next", "x", "--release"]).code).toBe(0);
   const first = cli(root, "agent:s1", ["work", "delegate", a.change, "--to", "w1"]);
   expect(first.code).toBe(0);
-  expect(first.text).toContain("design not settled: BR-50 will amend BR-52");
+  expect(first.text).toContain("design not settled: BR-50 will amend BR-52, whose text does not name BR-50 yet; a worker cannot write rule text (D-128) and would hand it back for the design owner to apply (BR-2524), so the main session may do this change itself (D-156)");
   put(root, "canon/rules/task/BR-52.md", rule("BR-52", "The rule BR-50 amends; with BR-50 it also does more.")); commit(root);
   const again = cli(root, "agent:s1", ["work", "delegate", a.change, "--to", "w1"]);
   expect(again.code).toBe(0);
@@ -88,6 +87,21 @@ test("BR-2610 BR-2498: a main session's own subagent starts an undelegated chang
   expect(e.actor).toBe("agent:s1");
   expect(JSON.parse(e.detail)).toMatchObject({ owner: "agent:s1", worker: "sub1", implicit: true, by: "agent:s1:sub1", epoch: 1 });
   expect(claimOf(root, a.change)).toBe("agent:s1:sub1");
+});
+
+test("BR-2610 BR-2608 BR-2609: the implicit delegation pins main's commit and the contract, says for which session it delegated, and still gives the shares and design reminders", () => {
+  const root = repo();
+  const a = change(root, "In progress", "agent:s2", ["BR-51"], true);
+  const b = change(root, "Own subagent", "agent:s1", ["BR-50", "BR-51"]);
+  const head = sh(root, "rev-parse", "HEAD").trim();
+  const r = cli(root, "agent:s1:sub1", ["work", "start", b.change]);
+  expect(r.code).toBe(0);
+  expect(r.text).toContain(`${b.change}: delegated for agent:s1 to its subagent sub1 (implicit, BR-2610)`);
+  expect(r.text).toContain(`${b.change} shares BR-51 with ${a.change} (claimed by agent:s2)`);
+  expect(r.text).toContain("design not settled: BR-50 will amend BR-52");
+  const detail = JSON.parse(delegationEvent(root, b.change)!.detail);
+  expect(detail).toMatchObject({ implicit: true, by: "agent:s1:sub1", revision: head });
+  expect(detail.manifest.map((x: { path: string }) => x.path)).toEqual(expect.arrayContaining(["canon/rules/task/BR-50.md", "canon/rules/task/BR-51.md", "canon/rules/task/BR-52.md"]));
 });
 
 test("BR-2610 BR-2498: a worker another session started, or a change with a live claim, is still refused as undelegated", () => {
