@@ -14,6 +14,7 @@ import { interruptsStalled } from "./interrupt.ts";
 import { slowItems } from "./slow.ts";
 import { orphanedDelegations } from "../delegation/adopt.ts";
 import { approvalOf, askLine, keepLine } from "../land/owner-gate.ts";
+import { failedAcceptances } from "../../knowledge/accept/landed.ts";
 
 /**
  * The agenda's items (BR-2527, D-151): what the calling session should judge or relay, one item each, with how long it
@@ -168,6 +169,11 @@ export function mainItems(ws: Workspace, now: number, states: readonly ChangeSta
   // reason: a reverted change waits on its branch until someone fixes and lands it again (BR-2536)
   for (const r of revertedChanges(ws)) items.push(item(`reverted:${r.subject}`, "reverted", r.since, `reverted from main after the background floor failed${r.files.length > 0 ? ` (${r.files.join(", ")})` : " before the tests"}; its work is replayed on change/${r.subject}`, `canon work start ${r.subject}, fix the failure, land again`, "canon work start <n>, fix the failure, land again", "judge", 0));
   items.push(...failedReviews(ws));
+  // reason: a rule the acceptance after landing found failing is a reminder to fix it, never a refusal (BR-2544, D-141)
+  for (const a of failedAcceptances(ws, corpus)) {
+    const what = a.failed.map((f) => `${f.id} (${clip(f.saw, 60)})`).join("; ");
+    items.push(item(`acceptance:${a.change}`, "acceptance", a.since, `the acceptance after its landing by ${a.lander} found failing: ${what}`, `fix ${a.failed.map((f) => f.id).join(", ")} in a change that lists them in rules: and land it (canon events --subject ${a.change} --kind accept.landed has what it saw)`, "fix the failing rules in a change that lists them in rules: and land it", "judge", 0));
+  }
   items.push(...findingItems(ws).map((f) => f.item));
   for (const s of states) {
     // reason: a P0 or P1 change's stall is its interrupt item, said once (BR-2606)

@@ -24,13 +24,16 @@ function landingCommand(chore: boolean) { return defineCommand({
     finish: { type: "boolean", description: "Also close the change and release it" },
     timeout: { type: "string", description: "Minutes to wait in the queue (default: land_timeout_minutes, 60)" },
     stop: { type: "boolean", description: "Stop this worktree's landing running in the background; it gives its turn up" },
+    critical: { type: "string", description: "Raise this landing to critical with the reason: it is then always accepted after landing (BR-2543); nothing lowers it" },
     ...AS_ARG,
   },
   async run({ args }) {
     const run = backgroundRun();
     const minutes = args.timeout === undefined ? undefined : Number(args.timeout);
     if (minutes !== undefined && (!Number.isFinite(minutes) || minutes <= 0)) fail({ code: "invalid", message: `--timeout must be a positive number of minutes, got ${JSON.stringify(args.timeout)}` });
-    if (args.stop && (args.finish || args.timeout !== undefined)) fail({ code: "invalid", message: "--stop takes no other option than --as" });
+    // reason: an empty reason would record a raise nobody can read (BR-2543)
+    if (args.critical !== undefined && String(args.critical).trim() === "") fail({ code: "invalid", message: "--critical needs the reason this landing is critical, e.g. --critical \"touches the queue lock\"" });
+    if (args.stop && (args.finish || args.timeout !== undefined || args.critical !== undefined)) fail({ code: "invalid", message: "--stop takes no other option than --as" });
     const ws = workspace(args.as);
     if (chore) {
       const own = choreIn(ws);
@@ -53,11 +56,11 @@ function landingCommand(chore: boolean) { return defineCommand({
         if (hooks.ok && !hooks.value.checkAs) say(`this project's ${path} has no canon check-as hook: --as is not checked for subagents; run canon update`);
       }
       // The landing runs in its own background process; this one only follows it and exits with its code (D-80, BR-2390).
-      process.exit(await landInBackground(ws, landArgs({ finish, timeout: args.timeout, as: args.as })));
+      process.exit(await landInBackground(ws, landArgs({ finish, timeout: args.timeout, as: args.as, ...(args.critical !== undefined ? { critical: String(args.critical).trim() } : {}) })));
     }
     if (args.stop) fail({ code: "invalid", message: "--stop is not for the background landing itself" });
     recordExit(run);
-    const out = await land(ws, { finish, timeoutMs, guide: WORKFLOW_GUIDE, run }, say);
+    const out = await land(ws, { finish, timeoutMs, guide: WORKFLOW_GUIDE, run, ...(args.critical !== undefined ? { critical: String(args.critical).trim() } : {}) }, say);
     if (out.kind === "landed") {
       // reason: the main session hears the agenda where its landing ends; a worker's main session hears it through watch (BR-2584, BR-2528).
       // It comes before the red-main lines, which end the output with the lessons reminder last (BR-2306, BR-2163).

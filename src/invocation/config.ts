@@ -9,6 +9,7 @@ import { reviewKeys } from "../knowledge/review/config-keys.ts";
 import { linksKeys } from "../knowledge/links/config-keys.ts";
 import { queryKeys } from "../knowledge/query/config-keys.ts";
 import { qualityKeys } from "../knowledge/quality/config-keys.ts";
+import { acceptKeys } from "../knowledge/accept/config-keys.ts";
 import { claimKeys } from "../work/claims/config-keys.ts";
 import { landKeys } from "../work/land/config-keys.ts";
 import { sessionKeys } from "../work/session/config-keys.ts";
@@ -29,7 +30,7 @@ import { reminderKeys } from "../work/reminders/config-keys.ts";
  * Every key is declared (name, type, default, validation, doc) by the domain that uses it, in `config-keys.ts` in that
  * domain's directory; this file only composes them, so it changes when a domain is added, not when a key is (C-135).
  */
-const DOMAINS = [hookKeys, checkKeys, documentKeys, reviewKeys, claimKeys, landKeys, sessionKeys, delegationKeys, statsKeys, verifyKeys, watchKeys, remoteKeys, linksKeys, queryKeys, qualityKeys, reminderKeys] as const;
+const DOMAINS = [hookKeys, checkKeys, documentKeys, reviewKeys, claimKeys, landKeys, sessionKeys, delegationKeys, statsKeys, verifyKeys, watchKeys, remoteKeys, linksKeys, queryKeys, qualityKeys, acceptKeys, reminderKeys] as const;
 
 type Sections = typeof DOMAINS[number];
 type UnionToIntersection<U> = (U extends unknown ? (x: U) => void : never) extends (x: infer I) => void ? I : never;

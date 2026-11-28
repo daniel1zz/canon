@@ -7,6 +7,7 @@ import { git } from "../kernel/git.ts";
 import { start, type Started } from "./session/session.ts";
 import { NO_START_ENV, runLandedReviews } from "../knowledge/review/landed-queue.ts";
 import { CLEAN_AFTER_LAND_ENV } from "./session/clean-after-land.ts";
+import { NO_RUNNER_ENV } from "../knowledge/accept/landed.ts";
 import { delegate } from "./delegation/delegate.ts";
 import { isWorker } from "./delegation/worker.ts";
 
@@ -19,6 +20,8 @@ export const FAST = { finish: false, timeoutMs: 20_000 };
 process.env[NO_START_ENV] = "0";
 // reason: nor a background removal of the landed worktree, which would race a test that inspects or cleans it (BR-2486)
 process.env[CLEAN_AFTER_LAND_ENV] = "0";
+// reason: nor the runner of the acceptances after landing; a test runs it itself with runAcceptances (BR-2667)
+process.env[NO_RUNNER_ENV] = "0";
 
 /** Runs the reviews the landings in `root` queued, in this process, as the background reviewer would (BR-2441); what they said. */
 export async function reviewLandings(root: string, guide?: string): Promise<string[]> {

@@ -1,3 +1,5 @@
+import { queueAcceptance } from "../../../knowledge/accept/landed.ts";
+import type { Criticality } from "../../../knowledge/accept/criticality.ts";
 import { basename } from "node:path";
 import type { Say, Workspace } from "../../workspace.ts";
 import { isChore } from "../../session/subject.ts";
@@ -165,9 +167,11 @@ export function acceptAddedDecisions(ws: Workspace, wt: string, close: CloseComm
  * After main moved for one landed change, with its own base and head: queues the reviews of the landed commit (BR-2441, D-89)
  * and starts after_land in the background (BR-2030).
  */
-export function afterLand(ws: Workspace, say: Say, l: { entry: number; subject: string | null; base: string; head: string; branch: string; landed: number; review: ReviewNeeds | undefined }): void {
+export function afterLand(ws: Workspace, say: Say, l: { entry: number; subject: string | null; base: string; head: string; branch: string; landed: number; review: ReviewNeeds | undefined; criticality?: Criticality | undefined }): void {
   if (l.review) queueLandedReview(ws, say, l, l.review);
   recordDesignBasis(ws, l);
+  // The acceptance after landing, never waited for (BR-2544, BR-2668).
+  queueAcceptance(ws, say, { ...l, criticality: l.criticality });
   if (ws.config.hooks.after_land.length === 0) return;
   const env = { CANON_BASE: l.base, CANON_HEAD: l.head, CANON_BRANCH: l.branch };
   const log = runHooksInBackground({ db: ws.db, actor: ws.actor, event: "after_land", change: l.subject, cwd: ws.primary, env, port: changePort(ws, l.subject) }, ws.config.hooks.after_land, logFile(ws.db, `after-land-${l.entry}.log`), l.entry);

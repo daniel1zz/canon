@@ -70,6 +70,7 @@ export const FLOW = [
       { id: "after.push", title: "推送 main", about: "每次合入后把 main 推到配置的远端。" },
       { id: "after.after_land", title: "hook：after_land", about: "合入之后运行的项目命令，不拦合入。" },
       { id: "after.review", title: "规则评审", about: "改了规则、决策或常驻说明的合入在后台评审；意见挂在对应的文档上。" },
+      { id: "after.accept", title: "合入后验收", about: "关键的合入一定、普通的按比例，由项目配置的独立 agent 在后台从真实入口按规则验收；到期的 agent 判的质量标准也一起判；不拦合入。" },
       { id: "after.code_review", title: "代码评审", about: "canon 不自己启动代码评审：项目在 after_land hook 里运行评审脚本（canon 仓库用 scripts/code-review.ts），脚本在合入攒够一批、或最早的一个等得够久时评审。" },
       { id: "after.floor", title: "后台 floor", about: "floor 改到合入后跑时：main 安静一段时间、攒够一批没测的合入、或最早的一个等得够久，就测 main 的最新提交。" },
       { id: "after.after_green", title: "hook：after_green", about: "后台 floor 通过后运行的项目命令；必须能安全地重跑。" },

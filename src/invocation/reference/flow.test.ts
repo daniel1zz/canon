@@ -107,9 +107,9 @@ describe("canon config --flow", () => {
     const hookSteps = ["start.after_start", "land.before_land", "after.after_land", "after.code_review", "after.after_green", "stop.after_stop"];
     // BASE leaves the required test_command and links_since unset, so the steps they configure are idle too
     expect(idle(flowOf(BASE))).toEqual(
-      ["preview.review", "after.review", "after.push", "preview.related", "test.typecheck", "after.floor", "test.run", "accept.links", ...hookSteps].sort(),
+      ["preview.review", "after.review", "after.push", "preview.related", "test.typecheck", "after.floor", "test.run", "accept.links", "after.accept", ...hookSteps].sort(),
     );
-    const everything = `${BASE}review: "true"\nremote: origin\nrelated_pick_command: "true"\ntypecheck_command: "true"\ntest_command: "true {file} {report}"\nlinks_since: "${"a".repeat(40)}"\nhooks:\n  after_start: "true"\n  before_land: "true"\n  after_land: "true"\n  after_green: "true"\n  after_stop: "true"\n`;
+    const everything = `${BASE}review: "true"\nremote: origin\nrelated_pick_command: "true"\ntypecheck_command: "true"\ntest_command: "true {file} {report}"\nlinks_since: "${"a".repeat(40)}"\naccept_command: "true"\nhooks:\n  after_start: "true"\n  before_land: "true"\n  after_land: "true"\n  after_green: "true"\n  after_stop: "true"\n`;
     expect(idle(flowOf(everything))).toEqual(["after.after_green", "after.floor"]);
     expect(idle(flowOf(`${everything}floor_timing: after\n`))).toEqual(["land.floor"]);
     // a step with two reasons says both

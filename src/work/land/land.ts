@@ -39,6 +39,7 @@ import { removeReviewTree } from "./checks/review-tree.ts";
 import { findingDetail, verifyChange } from "./checks/steps.ts";
 import { runLandingTests, tail, unreportedRelated } from "./checks/merged-tests.ts";
 import { floorScope, floorSkip, outsideSkipPaths, runFloor } from "./checks/floor.ts";
+import { RAISED, criticalityDetail } from "../../knowledge/accept/criticality.ts";
 import { afterLand, closeLeftNote, closeSubject, finishLanding, reopen, acceptAddedDecisions, stampAddedReferences, type CloseCommit } from "./finish/finish.ts";
 import { batchDir, landBatch, landedInBatch } from "./batch/batch.ts";
 import { closeLight } from "./finish/light.ts";
@@ -314,6 +315,8 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     const scopedNow = forkPoint.ok && timingOf(wt) !== "after" && floorScope(wt, forkPoint.value, "HEAD") !== undefined;
     const entered = enter(ws.db, wt, subject, ws.actor, lander, scopedNow);
     entry = entered.id;
+    // reason: recorded under the queue entry, so a leader batching this landing finds it too (BR-2543)
+    if (opts.critical !== undefined) ws.db.event(ws.actor, RAISED, subject, { entry, reason: opts.critical });
     if (entered.kept) say(`back in the landing queue at the place it kept after ${KEPT_AFTER[entered.kept.after]} (queue entry ${entry}, ${Math.round(entered.kept.resolveMs / 1000)}s after it stopped)`);
     // The claim names this lander until the landing ends, so the session exiting meanwhile frees it to no one (BR-2142, issue #17).
     bound = lander ? bindToLander(ws.db, wt, ws.actor, lander) : undefined;
@@ -562,7 +565,8 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: { entry: 
   if (moved.kind === "failed") return refuse(moved.reason, moved.message);
 
   finishEntry(ws.db, entry, "landed", head.value);
-  const landed = ws.db.event(ws.actor, "land.ok", subject, { sha: head.value, base: base.value, branch: t.branch, diff: fingerprint, ...(floorSkipped ? { floor_skipped: true } : {}), ...(floorDeferred ? { floor_deferred: true } : {}), ...snapshotDetail(subject !== null ? moved.snapshots.get(subject) : undefined) });
+  const critical = criticalityDetail(ws, { base: base.value, head: head.value, entry, subject }, say);
+  const landed = ws.db.event(ws.actor, "land.ok", subject, { sha: head.value, base: base.value, branch: t.branch, diff: fingerprint, ...(floorSkipped ? { floor_skipped: true } : {}), ...(floorDeferred ? { floor_deferred: true } : {}), ...snapshotDetail(subject !== null ? moved.snapshots.get(subject) : undefined), ...critical });
   // Open review findings naming a document now retired or superseded on main are closed by this landing (BR-2435).
   closeRetired(ws.db, new Set(steps.retired), landed);
   say(`landed ${head.value.slice(0, 9)} on ${main}`);
@@ -570,6 +574,6 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: { entry: 
   if (subject !== null) say(`post-land commands and the rule review run in the background: canon work after-land --wait ${subject} reports them; do not poll the log`);
   // The background floor starts on the main this landing made, before after_land (BR-2218, BR-2219).
   if (floorDeferred) ensureWatcher(ws, say);
-  afterLand(ws, say, { entry, subject, base: base.value, head: head.value, branch: t.branch, landed, review: steps.review });
+  afterLand(ws, say, { entry, subject, base: base.value, head: head.value, branch: t.branch, landed, review: steps.review, criticality: critical.criticality });
   return finishLanding(ws, opts, say, { entry, subject, sha: head.value });
 }

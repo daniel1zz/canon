@@ -1,3 +1,4 @@
+import { criticalityDetail, type Criticality } from "../../../knowledge/accept/criticality.ts";
 import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Say, Workspace } from "../../workspace.ts";
@@ -308,9 +309,12 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     landedMembers = memberIds;
     end("landed");
     const landedAt = new Map<number, number>();
+    const criticalities = new Map<number, Criticality | undefined>();
     for (const l of landing) {
       const s = notes.get(l.entry);
-      const landed = ws.db.event(ws.actor, "land.ok", l.subject, { sha: l.head, base: l.base, branch: l.branch, diff: fingerprints.get(l.entry) ?? null, ...(skipped ? { floor_skipped: true } : {}), ...(l.entry !== t.entry ? { batched_by: t.entry } : { batch: landing.slice(1).map((x) => x.entry), floors: run }), ...snapshotDetail(l.subject !== null ? moved.snapshots.get(l.subject) : undefined) });
+      const critical = criticalityDetail(ws, { base: l.base, head: l.head, entry: l.entry, subject: l.subject }, say);
+      criticalities.set(l.entry, critical.criticality);
+      const landed = ws.db.event(ws.actor, "land.ok", l.subject, { sha: l.head, base: l.base, branch: l.branch, diff: fingerprints.get(l.entry) ?? null, ...(skipped ? { floor_skipped: true } : {}), ...(l.entry !== t.entry ? { batched_by: t.entry } : { batch: landing.slice(1).map((x) => x.entry), floors: run }), ...snapshotDetail(l.subject !== null ? moved.snapshots.get(l.subject) : undefined), ...critical });
       // Open review findings naming a document retired or superseded on this member's tree are closed by its landing (BR-2435).
       if (s?.ok) closeRetired(ws.db, new Set(s.retired), landed);
       landedAt.set(l.entry, landed);
@@ -319,7 +323,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     if (rest.length > 0) say(`batch: ${names(rest)} were not landed with it`);
     for (const l of landing) {
       const s = notes.get(l.entry);
-      afterLand(ws, say, { entry: l.entry, subject: l.subject, base: l.base, head: l.head, branch: l.branch, landed: landedAt.get(l.entry)!, review: s?.ok ? s.review : undefined });
+      afterLand(ws, say, { entry: l.entry, subject: l.subject, base: l.base, head: l.head, branch: l.branch, landed: landedAt.get(l.entry)!, review: s?.ok ? s.review : undefined, criticality: criticalities.get(l.entry) });
     }
     return { kind: "landed" };
   } finally {

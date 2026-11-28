@@ -19,6 +19,8 @@ export interface LandOptions {
    * `now`, in this process, for a landing started from the primary checkout (canon update and uninstall), where nothing does.
    */
   readonly removeWorktree?: "background" | "now";
+  /** `--critical "<reason>"`: the session raises this landing to critical (BR-2543); never lowers it. */
+  readonly critical?: string;
 }
 
 export type LandOutcome =

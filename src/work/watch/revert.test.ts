@@ -89,7 +89,7 @@ describe("the background floor after a failure", () => {
     expect(due.ok && due.value.map((d) => d.key)).toContain("flaky:t/a.test.sh");
   });
 
-  test("BR-2534 BR-2535 BR-2536: a real failure is located to the landing that caused it, reverted on main with its change reopened, its work replayed on its branch, a land.revert event written and a reverted:C-n agenda item until it lands again", async () => {
+  test("BR-2534 BR-2535 BR-2536 BR-2543: a real failure is located to the landing that caused it, reverted on main with its change reopened, its work replayed on its branch, a land.revert event written, a criticality.miss for the normal landing and a reverted:C-n agenda item until it lands again", async () => {
     const root = await repo();
     const green = sh(root, "rev-parse", GREEN_REF);
     await landing(root, "Add notes", { "notes.txt": "n\n" });
@@ -110,6 +110,10 @@ describe("the background floor after a failure", () => {
     expect(sh(root, "show", `change/${bad}:value.txt`)).toBe("bad");
     expect(changeFile(root, `change/${bad}`, bad)).toMatch(/^status: open$/m);
     expect(events(root, "land.revert")).toEqual([{ subject: bad, detail: expect.objectContaining({ revert: main, branch: `change/${bad}`, files: ["t/a.test.sh"] }) }]);
+    // the landing was recorded normal, so its revert is a miss of the criticality facts (BR-2543)
+    const landedId = ws(root).db.db.query<{ id: number; detail: string }, [string]>("SELECT id, detail FROM events WHERE kind = 'land.ok' AND subject = ?").get(bad)!;
+    expect(JSON.parse(landedId.detail).criticality).toEqual({ level: "normal", reasons: [] });
+    expect(events(root, "criticality.miss")).toEqual([{ subject: bad, detail: expect.objectContaining({ landed: landedId.id, reason: expect.stringContaining("reverted") }) }]);
     const due = dueItems(ws(root));
     expect(due.ok && due.value.find((d) => d.key === `reverted:${bad}`)?.next).toBe(`canon work start ${bad}, fix the failure, land again`);
     // the change is picked up again from its branch, with its work

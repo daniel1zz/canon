@@ -186,6 +186,27 @@ CREATE TABLE IF NOT EXISTS landed_reviewer (
   pid_start  TEXT NOT NULL,
   started_at TEXT NOT NULL
 );
+-- The acceptances after landing, queued by the landing and run one at a time by one runner (BR-2544, BR-2667, D-173).
+CREATE TABLE IF NOT EXISTS acceptances (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,  -- queue order
+  landed      INTEGER NOT NULL,         -- the land.ok event
+  entry       INTEGER NOT NULL,         -- the landing's queue entry, as after_land batches are found by (BR-2166)
+  change      TEXT,
+  base        TEXT NOT NULL,            -- main before the landing: its config decides the command (BR-2074)
+  head        TEXT NOT NULL,            -- the landed commit accepted
+  items       TEXT NOT NULL,            -- JSON {"rules": [ids], "quality": [ids]}
+  log         TEXT NOT NULL,
+  state       TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'skipped')),
+  queued_at   TEXT NOT NULL,
+  finished_at TEXT
+);
+-- The one process running the queued acceptances, by pid and process start (BR-2667, D-11).
+CREATE TABLE IF NOT EXISTS accept_runner (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  pid        INTEGER NOT NULL,
+  pid_start  TEXT NOT NULL,
+  started_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS finding_advice (
   id       INTEGER PRIMARY KEY AUTOINCREMENT,
   finding  INTEGER NOT NULL,

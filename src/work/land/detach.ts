@@ -69,8 +69,8 @@ export function recordExit(dir: string): void {
 }
 
 /** The arguments the background landing gets: the same options as the command that starts it. */
-export function landArgs(a: { finish?: boolean; timeout?: string; as?: string }): string[] {
-  return [...(a.finish ? ["--finish"] : []), ...(a.timeout !== undefined ? ["--timeout", a.timeout] : []), ...(a.as !== undefined ? ["--as", a.as] : [])];
+export function landArgs(a: { finish?: boolean; timeout?: string; as?: string; critical?: string }): string[] {
+  return [...(a.finish ? ["--finish"] : []), ...(a.timeout !== undefined ? ["--timeout", a.timeout] : []), ...(a.critical !== undefined ? ["--critical", a.critical] : []), ...(a.as !== undefined ? ["--as", a.as] : [])];
 }
 
 /** Starts the background landing: its own process group, no standard input, its output in a new run directory (D-80). */

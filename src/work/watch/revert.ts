@@ -232,10 +232,18 @@ async function replayBranch(ws: Workspace, subject: string, revert: string, land
   });
 }
 
+/** BR-2543: a reverted landing its land.ok recorded as normal is a miss of the criticality facts, recorded to calibrate them. */
+function recordMiss(ws: Workspace, subject: string, landing: string, files: readonly string[]): void {
+  const row = ws.db.db.query<{ id: number; detail: string }, []>("SELECT id, detail FROM events WHERE kind = 'land.ok' ORDER BY id DESC").all().find((e) => (JSON.parse(e.detail) as { sha?: unknown }).sha === landing);
+  const level = row ? (JSON.parse(row.detail) as { criticality?: { level?: unknown } }).criticality?.level : undefined;
+  if (row && level === "normal") ws.db.event(ws.actor, "criticality.miss", subject, { landed: row.id, landing, reason: `reverted after the background floor failed${files.length > 0 ? ` (${files.join(", ")})` : " before the tests"}` });
+}
+
 /** Steps 5 and 6 of BR-2536. */
 async function sendBack(ws: Workspace, subject: string, landing: string, revert: string, files: readonly string[], log: string): Promise<string | null> {
   const branch = await replayBranch(ws, subject, revert, landing, files);
   ws.db.event(ws.actor, "land.revert", subject, { landing, revert, branch: branch ?? `change/${subject} already existed; not replaced`, files, log });
+  recordMiss(ws, subject, landing, files);
   return branch;
 }
 

@@ -2,7 +2,7 @@
 
 产品做到什么程度才算好：质量标准文档（`canon/quality/Q-n.md`）、产品的方面清单（`canon/quality/README.md`），以及没有标准或有方面没覆盖时的提醒（D-145、D-146）。
 
-不管：怎样按产品类型调研同类产品、调研结论怎样逐条交代去向（canon-product 的事）；独立 agent 怎样从真实入口判定（C-609 计划的后续步骤）；规则本身怎么写和检查（`knowledge/documents`、`knowledge/check`）；提醒出现在 `canon brief` 和 `canon overview` 的哪个位置（`work/session`、`work/overview`）。
+不管：怎样按产品类型调研同类产品、调研结论怎样逐条交代去向（canon-product 的事）；判定人是 agent 的标准怎样由合入后验收的独立 agent 从真实入口判定（`knowledge/accept`，BR-2668）；规则本身怎么写和检查（`knowledge/documents`、`knowledge/check`）；提醒出现在 `canon brief` 和 `canon overview` 的哪个位置（`work/session`、`work/overview`）。
 
 分类：支撑领域。质量标准和规则并列：规则说产品必须怎样工作，由测试证明；质量标准说产品要好到什么程度，由写明的判定人判定。
 
