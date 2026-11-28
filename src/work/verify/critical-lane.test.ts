@@ -69,7 +69,7 @@ test("BR-2643: one at a time: a lane run waits while another holds the lane, and
   expect(runs(f.worktree)).toEqual(["src/d.test.ts"]);
 });
 
-test("BR-2643 BR-2630: a change nobody waits on, a full run, and critical_lane false all wait for the load as before", async () => {
+test("BR-2643 BR-2630: a change nobody waits on, a full run, and critical_lane false all wait for the load as before: the lane is the exception only while critical_lane is not false", async () => {
   for (const [held, policies, only] of [[false, "", ["src/d.test.ts"]], [true, "  capacity:\n    critical_lane: false\n", ["src/d.test.ts"]], [true, "", []]] as const) {
     const f = fixture(held, policies);
     const w = { load: 24 };
