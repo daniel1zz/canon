@@ -40,6 +40,8 @@ describe("canon check reads items", () => {
     writeDoc(wt, `canon/changes/${id("C", 9)}.md`, CHANGE(9, "- 只写了一句话"));
     const r = canon(wt, "check");
     expect(r.err).toContain(`note: canon/changes/${id("C", 9)}.md: 教训 item "只写了一句话" lacks dest (BR-2549)`);
+    // a change's lessons have no conversion, so the note does not point to canon rewrite
+    expect(r.err).not.toContain("canon rewrite");
     expect(r.code).toBe(0);
   });
 

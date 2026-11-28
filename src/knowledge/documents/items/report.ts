@@ -5,6 +5,7 @@ import { section } from "../templates.ts";
 import type { DocType } from "../types.ts";
 import type { ItemDeclaration, ReadItem } from "./model.ts";
 import { readSectionItems } from "./read.ts";
+import { hasConversion } from "./rewrite.ts";
 
 /**
  * What a document's declarations read (BR-2549, BR-2550): the sections with items and how `canon check` treats a
@@ -83,10 +84,15 @@ export function itemNotes(root: string, base: string, corpus: Corpus): Result<st
   const out: string[] = [];
   for (const doc of corpus.docs) {
     if (!changed.value.has(doc.path)) continue;
+    let convertible = false;
     for (const declared of sectionItems(doc, corpus.types)) {
       if (declared.declaration.onMismatch !== "note") continue;
-      for (const problem of problems(declared.items, declared.section)) out.push(`note: ${doc.path}: ${itemMessage(problem.section, problem.item)}`);
+      const found = problems(declared.items, declared.section);
+      for (const problem of found) out.push(`note: ${doc.path}: ${itemMessage(problem.section, problem.item)}`);
+      if (found.length > 0 && hasConversion(typeNameOf(doc), declared.section)) convertible = true;
     }
+    // reason: an old document is converted when touched, and the note is the moment it is touched (BR-2549, BR-2664, D-144)
+    if (convertible) out.push(`note: ${doc.path}: canon rewrite ${doc.id} adds the markers canon is sure of and lists the rest (BR-2664)`);
   }
   return ok(out);
 }

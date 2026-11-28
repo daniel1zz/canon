@@ -110,6 +110,9 @@ const CONVERTERS: Readonly<Record<string, Readonly<Record<string, Converter>>>> 
   feature: { 成功标准: criteria },
 };
 
+/** Whether `canon rewrite` has a conversion for this type's section, so a note on it can point there (BR-2549, BR-2664). */
+export const hasConversion = (typeName: string, section: string): boolean => CONVERTERS[typeName]?.[section] !== undefined;
+
 /** The line range [start, end) of a section's text in the file, as `section` reads it: after the heading, up to the next `## `. */
 function sectionRange(lines: readonly string[], bodyStart: number, heading: string): { start: number; end: number } | undefined {
   const at = lines.findIndex((l, i) => i >= bodyStart && l.trim() === heading);

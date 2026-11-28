@@ -54,7 +54,7 @@ describe("a decision's 方案", () => {
     ]);
   });
 
-  test("BR-2661 BR-2549: an old option in a decision this work changed is a note naming lacks verdict, and the exit code stays", () => {
+  test("BR-2661 BR-2549: an old option in a decision this work changed is a note naming lacks verdict and canon rewrite, and the exit code stays", () => {
     const root = project();
     const wt = join(mkdtempSync(join(tmpdir(), "canon-builtin-wt-")), "wt");
     sh(root, "worktree", "add", "-q", "-b", `change/${id("C", 9)}`, wt);
@@ -62,6 +62,7 @@ describe("a decision's 方案", () => {
     const r = canon(wt, "check");
     expect(r.err).toContain(`note: canon/decisions/${id("D", 9)}.md: 方案 item "用到时才转：采用。负责人的决定。" lacks verdict (BR-2549)`);
     expect(r.err).not.toContain("一次迁移");
+    expect(r.err).toContain(`note: canon/decisions/${id("D", 9)}.md: canon rewrite ${id("D", 9)} adds the markers canon is sure of and lists the rest (BR-2664)`);
     expect(r.code).toBe(0);
   });
 });
