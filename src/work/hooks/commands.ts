@@ -24,7 +24,7 @@ const afterLand = defineCommand({
     const timeoutMs = minutes === undefined ? AFTER_LAND_WAIT_MS : minutes * 60_000;
     const r = args.wait ? await waitAfterLand(ws, change, timeoutMs) : readAfterLand(ws, change);
     if (!r.batch && !r.review && !r.acceptance) {
-      const base = change ? `no landing of ${change} ran background after_land commands, a review or an acceptance after it` : "no landing has run background after_land commands, a review or an acceptance after it";
+      const base = change ? `no landing of ${change} ran background after_land commands or a review after it` : "no landing has run background after_land commands or a review after it";
       // A landing killed or still running is why there is none yet (BR-2310, D-58).
       const unfinished = change ? openAttempts(ws.db, ws.config.main).filter((a) => a.subject === change && a.state !== "unknown") : [];
       fail({ code: "not_found", message: [base, ...unfinished.flatMap(describeAttempt)].join("\n") });

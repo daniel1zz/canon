@@ -32,8 +32,8 @@ export const acceptKeys = {
     read: readCommand,
     commands: (v) => (v === undefined ? [] : [v]),
     flow: { steps: ["after.accept"], role: optional("不写：合入后不验收，合入输出一行说明"), idle: (v) => (v === undefined ? "accept_command 没写" : undefined) },
-    listed: 234,
-    checked: 234,
+    listed: 238,
+    checked: 238,
   }),
   acceptSample: configKey<number>({
     key: "accept_sample",
