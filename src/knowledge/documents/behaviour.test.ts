@@ -64,3 +64,31 @@ describe("pass records in a change's front matter", () => {
     expect(repo(`passes:\n  ${br(999)}: "3f2a9c0d1e4b5a67 test"\n`)).toEqual(["ref-dangling"]);
   });
 });
+
+describe("behaviour hash without declared markers", () => {
+  const rule = (examples: string, statement = "退款必须在 30 天内。") => `## 规则\n\n${statement}\n\n## 例子\n\n${examples}\n`;
+
+  test("BR-2236: adding, changing or renumbering an example's [e<k>] marker leaves the hash as it was", () => {
+    const h = behaviourHash(rule("- 输入 → 结果\n- 第二个 → 别的"));
+    expect(behaviourHash(rule("- [e3] 输入 → 结果\n- 第二个 → 别的"))).toBe(h);
+    expect(behaviourHash(rule("- [e4] 输入 → 结果\n- [e12] 第二个 → 别的"))).toBe(h);
+    // an item with continuation lines and a sub-item keeps them; only the marker goes
+    const long = "- 甲\n  接着说\n  - 子项\n- 乙";
+    expect(behaviourHash(rule(long.replace("- 甲", "- [e1] 甲").replace("- 乙", "- [e2] 乙")))).toBe(behaviourHash(rule(long)));
+  });
+
+  test("BR-2236: a numbered example whose result changes still changes the hash", () => {
+    expect(behaviourHash(rule("- [e3] 输入 → 别的结果"))).not.toBe(behaviourHash(rule("- [e3] 输入 → 结果")));
+  });
+
+  test("BR-2236: a bracket that does not fit the example declaration counts as text", () => {
+    const plain = behaviourHash(rule("- 输入"));
+    expect(behaviourHash(rule("- [x3] 输入"))).not.toBe(plain);
+    expect(behaviourHash(rule("- [e3]输入"))).not.toBe(plain);
+    expect(behaviourHash(rule("- [e0] 输入"))).not.toBe(plain);
+  });
+
+  test("BR-2236: [e3] in the 规则 section counts as text, since that section has no declaration", () => {
+    expect(behaviourHash(rule("- 输入", "[e3] 某句"))).not.toBe(behaviourHash(rule("- 输入", "某句")));
+  });
+});

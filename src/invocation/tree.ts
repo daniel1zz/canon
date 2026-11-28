@@ -6,6 +6,7 @@ import { acceptCommands } from "../knowledge/accept/commands.ts";
 import { checkCommands } from "../knowledge/check/commands.ts";
 import { restatementCommands } from "../knowledge/check/restatement/commands.ts";
 import { documentCommands } from "../knowledge/documents/commands.ts";
+import { itemCommands } from "../knowledge/documents/items/commands.ts";
 import { queryCommands } from "../knowledge/query/commands.ts";
 import { linksCommands } from "../knowledge/links/commands.ts";
 import { reviewCommands } from "../knowledge/review/commands.ts";
@@ -48,6 +49,7 @@ export const main = defineCommand({
   checkCommands,
     restatementCommands,
     documentCommands,
+    itemCommands,
     queryCommands,
     linksCommands,
     releaseCommands,

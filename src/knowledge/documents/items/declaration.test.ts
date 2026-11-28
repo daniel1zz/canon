@@ -130,6 +130,24 @@ describe("declaration checks", () => {
     expect(readConfig(other).ok).toBe(true);
   });
 
+  test("BR-2546: a project cannot declare a rule's 规则 section, but may declare its 背景", () => {
+    const r = readConfig(repo("types:\n  rule:\n    items:\n      规则:\n        format: '{text}'\n        slots:\n          text: text\n"));
+    expect(r.ok).toBe(false);
+    if (r.ok) throw new Error("unreachable");
+    expect(r.error.message).toContain("types.rule.items.规则");
+    expect(readConfig(repo("types:\n  rule:\n    items:\n      背景:\n        format: '{text}'\n        slots:\n          text: text\n")).ok).toBe(true);
+  });
+
+  test("BR-2546: the built-in decision, rule, release and feature types already declare their sections, so a project cannot again", () => {
+    for (const [type, section] of [["decision", "方案"], ["rule", "例子"], ["release", "成功标准"], ["feature", "成功标准"]]) {
+      const r = readConfig(repo(`types:\n  ${type}:\n    items:\n      ${section}:\n        format: '{text}'\n        slots:\n          text: text\n`));
+      expect(r.ok).toBe(false);
+      if (r.ok) throw new Error("unreachable");
+      expect(r.error.message).toContain(`types.${type}.items.${section}`);
+      expect(r.error.message).toContain("already declares");
+    }
+  });
+
   test("BR-2546 BR-2045: a wrong declaration fails every command with exit code 2", () => {
     const root = repo("types:\n  adr:\n    prefix: ADR\n    dir: adrs\n    items:\n      教训:\n        format: '{text}(?: → {dest})'\n        slots:\n          text: text\n          dest: text\n");
     const r = canon(root, "show", ["AD", "1"].join("R"));

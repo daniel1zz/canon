@@ -112,10 +112,20 @@ describe("canon show --json", () => {
     expect(out.items["选项"]?.every((i) => i.slots["text"] === item && i.slots["tag"] === undefined)).toBe(true);
   });
 
+  test("BR-2550: a decision's options and their source sub-items are read into items.方案", () => {
+    const root = project();
+    writeDoc(root, `canon/decisions/${id("D", 3)}.md`, `---\nid: ${id("D", 3)}\ntitle: Chosen\nstatus: accepted\n---\n\n## 背景\n\nWhy.\n\n## 方案\n\n1. [否决] 甲\n   - 来源：src/a.ts “原文八个字以上”\n\n## 决定\n\nDone.\n`);
+    const r = canon(root, "show", id("D", 3), "--json");
+    expect(r.code).toBe(0);
+    expect((JSON.parse(r.out) as { items: unknown }).items).toEqual({
+      方案: [{ raw: "[否决] 甲", slots: { verdict: "否决", text: "甲" }, children: [{ raw: "来源：src/a.ts “原文八个字以上”", slots: { target: "src/a.ts", text: "“原文八个字以上”" }, children: [] }] }],
+    });
+  });
+
   test("BR-2550: a document whose type declares no items has an empty items object", () => {
     const root = project();
-    writeDoc(root, `canon/decisions/${id("D", 3)}.md`, `---\nid: ${id("D", 3)}\ntitle: Chosen\nstatus: accepted\n---\n\n## 背景\n\nWhy.\n\n## 方案\n\n1. Do it：采用\n\n## 决定\n\nDone.\n\n## 后果\n\nNone.\n`);
-    const r = canon(root, "show", id("D", 3), "--json");
+    writeDoc(root, `canon/notes/${id("N", 3)}.md`, `---\nid: ${id("N", 3)}\ntitle: A note\n---\n\n## 方案\n\n1. Do it：采用\n`);
+    const r = canon(root, "show", id("N", 3), "--json");
     expect(r.code).toBe(0);
     expect((JSON.parse(r.out) as { items: unknown }).items).toEqual({});
   });

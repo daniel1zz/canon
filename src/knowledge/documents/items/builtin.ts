@@ -2,7 +2,8 @@ import type { ItemDeclaration } from "./model.ts";
 
 /**
  * Built-in item declarations (BR-2546): they live in canon's code, not in a project's config, and a project cannot
- * declare these sections again. BR-2551 is the first one: a change's `教训`.
+ * declare these sections again: a change's `教训` (BR-2551), a decision's `方案` (BR-2661), a rule's `例子` (BR-2662) and a
+ * release's or feature's `成功标准` (BR-2663).
  */
 
 /**
@@ -24,7 +25,45 @@ export const LESSONS_DECLARATION: ItemDeclaration = {
   onMismatch: "note",
 };
 
+/**
+ * The built-in decision type's `方案` section (BR-2661): an option opens with `[采用] ` or `[否决] `, and its sources are
+ * indented sub-items `来源：<target> <quote>`. Old options without a marker read as text only and are noted when touched
+ * (BR-2549); `canon rewrite` adds the marker where it is sure (BR-2664).
+ */
+export const OPTIONS_DECLARATION: ItemDeclaration = {
+  format: "(?:[{verdict}] ){text}",
+  slots: { verdict: { kind: "enum", values: ["采用", "否决"], required: true }, text: { kind: "text" } },
+  children: { format: "(?:来源：{target} ){text}", slots: { target: { kind: "pattern", pattern: "\\S+" }, text: { kind: "text" } } },
+  onMismatch: "note",
+};
+
+/** The built-in rule type's `例子` section (BR-2662): an example may open with its number `[e<k>] `, metadata the behaviour hash leaves out (BR-2236). */
+export const EXAMPLES_DECLARATION: ItemDeclaration = {
+  format: "(?:[{example}] ){text}",
+  slots: { example: { kind: "pattern", pattern: "e[1-9][0-9]*" }, text: { kind: "text" } },
+  onMismatch: "note",
+};
+
+/**
+ * The built-in release and feature types' `成功标准` section (BR-2663): `S<k>` first, the state in full-width brackets at
+ * the end. The half-width spellings BR-2504 also reads give no state here; `canon rewrite` turns them full-width (BR-2664).
+ */
+export const CRITERIA_DECLARATION: ItemDeclaration = {
+  format: "(?:{id} ){text}(?:（{state}）)",
+  slots: {
+    id: { kind: "pattern", pattern: "S[1-9][0-9]*" },
+    text: { kind: "text" },
+    state: { kind: "pattern", pattern: "(?:已满足|未满足|待负责人)(?:：[^（）]*)?" },
+  },
+  children: { format: "{text}", slots: { text: { kind: "text" } } },
+  onMismatch: "note",
+};
+
 /** Every built-in type's declared sections, by type name then section name. */
 export const BUILTIN_ITEM_DECLARATIONS: Readonly<Record<string, Readonly<Record<string, ItemDeclaration>>>> = {
   change: { 教训: LESSONS_DECLARATION },
+  decision: { 方案: OPTIONS_DECLARATION },
+  rule: { 例子: EXAMPLES_DECLARATION },
+  release: { 成功标准: CRITERIA_DECLARATION },
+  feature: { 成功标准: CRITERIA_DECLARATION },
 };

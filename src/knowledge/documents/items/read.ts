@@ -30,10 +30,19 @@ interface Template {
   readonly slots: Readonly<Record<string, SlotType>>;
 }
 
-/** An item's lines before matching: its text parts, and its indented sub-items when a children declaration reads them. */
-interface Draft {
-  readonly parts: readonly string[];
+/** One line's text in an item, with where it starts in the section: line index and column (UTF-16), so edits can go back to the source. */
+export interface Part {
+  readonly text: string;
+  readonly line: number;
+  readonly col: number;
+}
+
+/** An item's lines before matching: its text parts, its indented sub-items when a children declaration reads them, and whether it is a list item. */
+export interface Draft {
+  readonly parts: readonly Part[];
   readonly children: readonly Draft[];
+  /** A top-level list item; false for a line read as an item of its own (a section without list items, or a line before the first one). */
+  readonly listed: boolean;
 }
 
 /** A sub-item's list marker, with the indentation that makes it one (BR-2547). */
@@ -46,6 +55,11 @@ const INDENTED = /^\s/;
  * lone `无` (BR-2551).
  */
 export function readSectionItems(text: string, declaration: ItemDeclaration): ReadItem[] {
+  return sectionDrafts(text, declaration).map((draft) => readDraft(draft, declaration));
+}
+
+/** The section's items before matching, with their positions; none when the declaration's `none` says the section is empty (BR-2547). */
+export function sectionDrafts(text: string, declaration: ItemDeclaration): Draft[] {
   const drafts = splitItems(text, declaration.children !== undefined);
   if (drafts.length === 1 && declaration.none !== undefined) {
     let none: RE2JS;
@@ -57,12 +71,18 @@ export function readSectionItems(text: string, declaration: ItemDeclaration): Re
     }
     if (none.test(rawOf(drafts[0]!))) return [];
   }
-  return drafts.map((draft) => readDraft(draft, declaration));
+  return drafts;
 }
 
 /** An item's text without its list marker, its lines joined by one space (BR-2547). */
-function rawOf(draft: Draft): string {
-  return draft.parts.filter((part) => part !== "").join(" ");
+export function rawOf(draft: Draft): string {
+  return draft.parts.map((part) => part.text).filter((text) => text !== "").join(" ");
+}
+
+/** A line's text after `stripped` was left of it (marker removed), trimmed, with the column where that text starts. */
+function partOf(line: string, index: number, stripped: string): Part {
+  const text = stripped.trim();
+  return { text, line: index, col: line.length - stripped.length + (stripped.length - stripped.trimStart().length) };
 }
 
 /** Splits a section's text into items: top-level list items when there are any, otherwise one item per non-empty line (BR-2547). */
@@ -70,54 +90,57 @@ function splitItems(text: string, childrenDeclared: boolean): Draft[] {
   const lines = text.split("\n");
   if (!lines.some((line) => LIST_MARKER.test(line))) {
     const drafts: Draft[] = [];
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed === "" || isPlaceholderLine(line)) continue;
-      drafts.push({ parts: [trimmed], children: [] });
-    }
+    lines.forEach((line, i) => {
+      if (line.trim() === "" || isPlaceholderLine(line)) return;
+      drafts.push({ parts: [partOf(line, i, line)], children: [], listed: false });
+    });
     return drafts;
   }
-  const drafts: Draft[] = [];
-  let item: { parts: string[]; children: Draft[] } | undefined;
-  let child: { parts: string[]; children: Draft[] } | undefined;
+  const drafts: { parts: Part[]; children: { parts: Part[]; children: Draft[]; listed: boolean }[]; listed: boolean }[] = [];
+  let item: (typeof drafts)[number] | undefined;
+  let child: { parts: Part[]; children: Draft[]; listed: boolean } | undefined;
   // reason: before the first top-level list item a line is no item's continuation, so each non-empty line is an item of its
   // own, as in a section without list items; BR-2547's none example reads `无` and `- 另一条` as two items
   let leading = true;
-  for (const line of lines) {
+  lines.forEach((line, i) => {
     if (LIST_MARKER.test(line)) {
       leading = false;
-      item = { parts: [line.replace(LIST_MARKER, "").trim()], children: [] };
+      item = { parts: [partOf(line, i, line.replace(LIST_MARKER, ""))], children: [], listed: true };
       drafts.push(item);
       child = undefined;
     } else if (leading) {
-      const text = line.replace(CHILD_MARKER, "").trim();
-      if (text === "") continue;
-      drafts.push({ parts: [text], children: [] });
+      const part = partOf(line, i, line.replace(CHILD_MARKER, ""));
+      if (part.text === "") return;
+      drafts.push({ parts: [part], children: [], listed: false });
     } else if (CHILD_MARKER.test(line)) {
-      if (item === undefined) continue;
-      const sub = line.replace(CHILD_MARKER, "").trim();
+      if (item === undefined) return;
+      const sub = partOf(line, i, line.replace(CHILD_MARKER, ""));
       if (childrenDeclared) {
-        child = { parts: [sub], children: [] };
+        child = { parts: [sub], children: [], listed: true };
         item.children.push(child);
       } else {
         // reason: an indented list item is a sub-item read on its own only with a children declaration; otherwise it joins the item (BR-2547)
         item.parts.push(sub);
       }
     } else {
-      const trimmed = line.trim();
-      if (trimmed === "" || item === undefined) continue;
-      if (childrenDeclared && child !== undefined && INDENTED.test(line)) child.parts.push(trimmed);
-      else item.parts.push(trimmed);
+      const part = partOf(line, i, line);
+      if (part.text === "" || item === undefined) return;
+      if (childrenDeclared && child !== undefined && INDENTED.test(line)) child.parts.push(part);
+      else item.parts.push(part);
     }
-  }
+  });
   // reason: a template placeholder line is no item (BR-2547, BR-2035), and neither is an item's placeholder first line
   return drafts
-    .filter((draft) => !isPlaceholderLine(draft.parts[0] ?? ""))
-    .map((draft) => ({ parts: draft.parts.filter((part) => part !== ""), children: draft.children.filter((c) => !isPlaceholderLine(c.parts[0] ?? "")) }));
+    .filter((draft) => !isPlaceholderLine(draft.parts[0]?.text ?? ""))
+    .map((draft) => ({
+      parts: draft.parts.filter((part) => part.text !== ""),
+      children: draft.children.filter((c) => !isPlaceholderLine(c.parts[0]?.text ?? "")),
+      listed: draft.listed,
+    }));
 }
 
 function readDraft(draft: Draft, template: ItemDeclaration | Template): ReadItem {
-  const raw = draft.parts.filter((part) => part !== "").join(" ");
+  const raw = rawOf(draft);
   const match = matchItem(raw, template);
   let problem: string | undefined;
   let slots: Record<string, string> = {};
@@ -134,7 +157,12 @@ function readDraft(draft: Draft, template: ItemDeclaration | Template): ReadItem
   return { raw, slots, children, ...(problem !== undefined ? { problem } : {}) };
 }
 
-type Match = { readonly kind: "read"; readonly slots: Record<string, string> } | { readonly kind: "unknown"; readonly reason: string };
+/** Reads one item (its draft) by a declaration, as BR-2547 does for a section; the rewrite reads converted items with it (BR-2664). */
+export const readItem = (draft: Draft, declaration: ItemDeclaration): ReadItem => readDraft(draft, declaration);
+
+type Match =
+  | { readonly kind: "read"; readonly slots: Record<string, string>; readonly spans: readonly (readonly [number, number])[] }
+  | { readonly kind: "unknown"; readonly reason: string };
 
 /** Matches one item's text against the template, choosing the match BR-2547's order asks for. */
 function matchItem(raw: string, template: Template): Match {
@@ -145,19 +173,18 @@ function matchItem(raw: string, template: Template): Match {
   const optionals = parts.filter((part) => part.kind === "optional").length;
   for (const mask of masksByPreference(optionals)) {
     const built = buildRegex(parts, mask, template.slots);
-    let matched: { readonly groups?: Readonly<Record<string, string | undefined>> } | null = null;
+    let matcher: ReturnType<RE2JS["matcher"]>;
     try {
-      // reason: RE2JS's exec is typed any[]; it returns a RegExp-like array whose groups hold the named captures (BR-2547)
-      matched = linearRegex(`^${built.source}$`).exec(raw) as { readonly groups?: Readonly<Record<string, string | undefined>> } | null;
+      matcher = linearRegex(`^${built.source}$`).matcher(raw);
     } catch (e) {
       // reason: a pattern that cannot be embedded was refused when the declaration was read, so reaching here is canon's own bug; fail loud instead of reading the item as unmatched (BR-2547)
       throw new Error(`canon bug: item pattern ${JSON.stringify(built.source)} did not compile: ${e instanceof Error ? e.message : String(e)}`);
     }
-    if (matched === null) continue;
+    if (!matcher.matches()) continue;
     const slots: Record<string, string> = {};
     let fits = true;
     for (const [name, group] of built.groups) {
-      const value = (matched.groups?.[group] ?? "").trim();
+      const value = (matcher.group(group) ?? "").trim();
       // reason: a metadata value that does not fit its type counts as its optional part being absent (BR-2547)
       if (value === "") {
         fits = false;
@@ -165,9 +192,48 @@ function matchItem(raw: string, template: Template): Match {
       }
       slots[name] = value;
     }
-    if (fits) return { kind: "read", slots };
+    if (fits) return { kind: "read", slots, spans: built.optionalGroups.map((g) => [matcher.start(g), matcher.end(g)] as const) };
   }
   return { kind: "unknown", reason: missingLiteral(raw, parts) };
+}
+
+/**
+ * The section's text with every present optional part of each item cut out of the source, children included: what
+ * a rule's behaviour hash reads, so adding, changing or converting markers leaves it as it was (BR-2236, D-144). An
+ * item that does not match keeps its text.
+ */
+export function stripMetadata(text: string, declaration: ItemDeclaration): string {
+  const lines = text.split("\n");
+  const cuts: { line: number; from: number; to: number }[] = [];
+  const collect = (draft: Draft, template: Template): void => {
+    const raw = rawOf(draft);
+    const match = matchItem(raw, template);
+    if (match.kind === "read") for (const span of match.spans) cuts.push(...sourceCuts(draft, span));
+    const childTemplate = (template as { readonly children?: Template }).children;
+    if (childTemplate !== undefined) for (const c of draft.children) collect(c, childTemplate);
+  };
+  for (const draft of sectionDrafts(text, declaration)) collect(draft, declaration);
+  // reason: cut from the right so earlier columns on the same line stay valid
+  cuts.sort((a, b) => a.line - b.line || b.from - a.from);
+  for (const cut of cuts) {
+    const line = lines[cut.line]!;
+    lines[cut.line] = line.slice(0, cut.from) + line.slice(cut.to);
+  }
+  return lines.join("\n");
+}
+
+/** Where a span of an item's raw text lies in the source lines: one cut per part it touches; the joining spaces have no source. */
+export function sourceCuts(draft: Draft, span: readonly [number, number]): { line: number; from: number; to: number }[] {
+  const out: { line: number; from: number; to: number }[] = [];
+  let offset = 0;
+  for (const part of draft.parts) {
+    if (part.text === "") continue;
+    const from = Math.max(span[0], offset);
+    const to = Math.min(span[1], offset + part.text.length);
+    if (from < to) out.push({ line: part.line, from: part.col + from - offset, to: part.col + to - offset });
+    offset += part.text.length + 1;
+  }
+  return out;
 }
 
 /** Presence masks in BR-2547's order: most optional parts present first, then earlier optional parts present first. */
@@ -196,11 +262,14 @@ interface Built {
   readonly source: string;
   /** Slot name → the name of its capture group. */
   readonly groups: ReadonlyMap<string, string>;
+  /** The capture group of each present optional part, in template order. */
+  readonly optionalGroups: readonly string[];
 }
 
 /** The regular expression for one presence mask: each slot's group holds one value of its type, greedy so earlier slots take more. */
 function buildRegex(parts: readonly TemplatePart[], mask: number, slotTypes: Readonly<Record<string, SlotType>>): Built {
   const groups = new Map<string, string>();
+  const optionalGroups: string[] = [];
   let optional = 0;
   let group = 0;
   const emit = (list: readonly TemplatePart[]): string => {
@@ -217,12 +286,16 @@ function buildRegex(parts: readonly TemplatePart[], mask: number, slotTypes: Rea
         out += `(?<${groupName}>${slotSource(type)})`;
       } else {
         const index = optional++;
-        if ((mask & (1 << index)) !== 0) out += emit(part.parts);
+        if ((mask & (1 << index)) !== 0) {
+          const name = `o${index}`;
+          optionalGroups.push(name);
+          out += `(?<${name}>${emit(part.parts)})`;
+        }
       }
     }
     return out;
   };
-  return { source: emit(parts), groups };
+  return { source: emit(parts), groups, optionalGroups };
 }
 
 function slotSource(type: SlotType): string {

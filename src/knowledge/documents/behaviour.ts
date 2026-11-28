@@ -1,18 +1,31 @@
 import { createHash } from "node:crypto";
 import type { PassMethod, PassRecord } from "./model.ts";
+import { BUILTIN_ITEM_DECLARATIONS } from "./items/builtin.ts";
+import { stripMetadata } from "./items/read.ts";
 import { EXAMPLE_SECTION, RULE_SECTION, section } from "./templates.ts";
 
 /** Every run of whitespace as one space, trimmed: blank lines and indentation do not change behaviour (BR-2236). */
 const normalise = (text: string | undefined): string => (text ?? "").replace(/\s+/g, " ").trim();
 
-/** The two sections a rule's behaviour hash is made of, normalised (BR-2236). */
+/**
+ * A section of a rule with the markers of the built-in rule type's declaration for it cut out (BR-2236): only the
+ * built-in ones, so the hash never moves with a project's config (BR-2546 refuses a project declaration on `规则`).
+ */
+function withoutMetadata(body: string, heading: string): string | undefined {
+  const text = section(body, heading);
+  const declaration = BUILTIN_ITEM_DECLARATIONS["rule"]?.[heading.replace(/^##\s+/, "")];
+  return text === undefined || declaration === undefined ? text : stripMetadata(text, declaration);
+}
+
+/** The two sections a rule's behaviour hash is made of, declared markers cut out, normalised (BR-2236). */
 export function behaviourParts(body: string): { statement: string; examples: string } {
-  return { statement: normalise(section(body, RULE_SECTION)), examples: normalise(section(body, EXAMPLE_SECTION)) };
+  return { statement: normalise(withoutMetadata(body, RULE_SECTION)), examples: normalise(withoutMetadata(body, EXAMPLE_SECTION)) };
 }
 
 /**
  * BR-2236: the first 16 hex characters of the SHA-256 of `规则\n<statement>\n例子\n<examples>`. Only these two
- * sections count, so a title, status, background or README edit leaves a rule's execution state as it was (D-32).
+ * sections count, so a title, status, background or README edit leaves a rule's execution state as it was (D-32), and
+ * neither does a declared marker such as an example's `[e3] ` (D-144).
  */
 export function behaviourHash(body: string): string {
   const { statement, examples } = behaviourParts(body);

@@ -174,7 +174,12 @@ export function readTypes(v: unknown): Result<DocType[]> {
       // reason: a built-in declaration cannot be changed or deleted, only added to for sections it leaves undeclared (BR-2546, D-144)
       const redeclared = Object.keys(items.value).find((section) => builtin.items[section] !== undefined);
       if (redeclared !== undefined) {
-        return err("invalid", `\`${at}.items.${redeclared}\`: the built-in ${name} type already declares its \`${redeclared}\` section (BR-2551), and a project may only declare sections it leaves undeclared (BR-2546)`);
+        return err("invalid", `\`${at}.items.${redeclared}\`: the built-in ${name} type already declares its \`${redeclared}\` section, and a project may only declare sections it leaves undeclared (BR-2546)`);
+      }
+      // reason: the behaviour hash strips only the built-in declarations' markers, so it never moves with a project's config;
+      // a project declaration on a rule's 规则 section would put metadata the hash keeps (BR-2236, BR-2546)
+      if (name === "rule" && items.value["规则"] !== undefined) {
+        return err("invalid", `\`${at}.items.规则\`: a rule's behaviour hash leaves out only the built-in declarations' markers, so a project cannot declare the \`规则\` section (BR-2546, BR-2236)`);
       }
       types[types.indexOf(builtin)] = {
         ...builtin,
