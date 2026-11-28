@@ -256,16 +256,19 @@ describe("rule review prompt budget", () => {
 
   describe("the calls run at once, at most review_parallel of them (D-83)", () => {
     const limits = { timeoutMs: 60_000, kind: "land" as const };
-    const ok = `cat > /dev/null; sleep 1; echo '{"findings":[]}'`;
 
-    test("BR-2359: four calls of one second each take about one second with review_parallel 4 and about four with 1", async () => {
+    test("BR-2359: with review_parallel 4 all four calls are running before any ends; with 1 each ends before the next starts", async () => {
+      // reason: judged by the order of starts and ends, not by wall time, so a loaded machine gives the same answer (#334)
       const four = ["a", "b", "c", "d"];
-      let t = Date.now();
-      expect((await runReviews(ok, tmpdir(), four, limits, 4)).ok).toBe(true);
-      expect(Date.now() - t).toBeLessThan(3000);
-      t = Date.now();
-      expect((await runReviews(ok, tmpdir(), four, limits, 1)).ok).toBe(true);
-      expect(Date.now() - t).toBeGreaterThanOrEqual(4000);
+      const order = async (parallel: number): Promise<string> => {
+        const dir = mkdtempSync(join(tmpdir(), "canon-parallel-"));
+        const log = join(dir, "log");
+        const cmd = `cat > /dev/null; echo s >> ${log}; sleep 2; echo e >> ${log}; echo '{"findings":[]}'`;
+        expect((await runReviews(cmd, dir, four, limits, parallel)).ok).toBe(true);
+        return readFileSync(log, "utf8").split("\n").filter(Boolean).join("");
+      };
+      expect(await order(4)).toBe("sssseeee");
+      expect(await order(1)).toBe("sesesese");
     }, 60_000);
 
     test("BR-2359 BR-2216: a call that fails stops the calls still running with their children, and the review fails with the first failure", async () => {
