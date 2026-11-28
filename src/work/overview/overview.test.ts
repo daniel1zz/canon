@@ -141,8 +141,9 @@ describe("canon overview", () => {
     const json = JSON.parse(canon(many, "overview", "--json").out) as { ungated: Record<string, unknown>[] };
     expect(json.ungated.length).toBe(17);
     expect(json.ungated.find((u) => u["id"] === C(20))).toEqual({ id: C(20), title: "变更20", reason: "工具20", landed_at: null, kept_at: null });
-    const landed = json.ungated.find((u) => u["id"] === C(5))!;
-    expect({ ...landed, landed_at: typeof landed["landed_at"] }).toEqual({ id: C(5), title: "变更5", reason: "修 bug", landed_at: "string", kept_at: null });
+    const landed: Record<string, unknown> = { ...json.ungated.find((u) => u["id"] === C(5))! };
+    landed["landed_at"] = typeof landed["landed_at"];
+    expect(landed).toEqual({ id: C(5), title: "变更5", reason: "修 bug", landed_at: "string", kept_at: null });
   });
 
   test("BR-2625 BR-2626: an approval the main session kept for a reworded owner_gate in the last 7 days is listed after the none changes with the old and new text and the reason; an older one is not", () => {

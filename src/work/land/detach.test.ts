@@ -30,7 +30,7 @@ function follower(cwd: string, args: string[] = [], slow = true) {
   return Bun.spawn(["bun", CLI, "work", "land", ...args], { cwd, stdout: "pipe", stderr: "pipe", env });
 }
 
-async function result(p: ReturnType<typeof follower>) {
+async function result(p: { stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; exited: Promise<number> }) {
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { out, err, code };
 }
