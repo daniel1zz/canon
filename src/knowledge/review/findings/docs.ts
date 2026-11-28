@@ -1,11 +1,11 @@
 import { git } from "../../../kernel/git.ts";
 
 /** Which documents a finding is attached to and the text of each on main (BR-2453, BR-2479). */
-const ID = /^(BR|D|R)-\d+$/;
+const ID = /^(BR|D|R|F)-\d+$/;
 /** The overview is not a document with an id, but an `overview` finding's fix usually lands there (BR-2453). */
 export const OVERVIEW = "canon/architecture.md";
 
-/** The file of document `doc` on `main`: a rule, decision or release by its id, a standing instruction by its path. */
+/** The file of document `doc` on `main`: a rule, decision, release or feature by its id, a standing instruction by its path. */
 export function pathOn(cwd: string, main: string, doc: string): string | undefined {
   if (!ID.test(doc)) return doc;
   const names = git(cwd, "ls-tree", "-r", "--name-only", main, "canon/");
