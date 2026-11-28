@@ -560,7 +560,7 @@ describe("code layout (D-15)", () => {
     expect(kinds(layered, { codeRoot: "src", shared: ["src/auth"] })).toEqual([]);
   });
 
-  test("BR-2653 BR-2006 BR-2079 BR-2118: a domain whose rules, its subdomains' included, are all retired needs no code: no code list, a gone path or a missing code_root directory passes; one active rule or no rule at all does not", () => {
+  test("BR-2653 BR-2006 BR-2079 BR-2118: a domain whose rules, its subdomains' included, are all retired needs no code: no code list, a gone path, or a code_root directory missing or holding no file passes; one active rule or no rule at all does not", () => {
     const retired = (n: number) => ruleFile(n, "status: retired\n");
     const gone = repo({ "canon/rules/devlog/README.md": readme("devlog", "tools/devlog"), [`canon/rules/devlog/${br(1)}.md`]: retired(1), "canon/rules/devlog/feed/README.md": readme("devlog/feed"), [`canon/rules/devlog/feed/${br(2)}.md`]: retired(2), "canon/rules/billing/README.md": readme("billing", "src/billing") });
     expect(kinds(gone)).toEqual([]);

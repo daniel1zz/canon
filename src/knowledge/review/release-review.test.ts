@@ -141,7 +141,7 @@ describe("release check (BR-2411)", () => {
     expect(prompts()).toBe("1");
   });
 
-  test("BR-2412: when the second rename, the binary's, fails the release exits 4 with the new skills behind the link, and the next publish completes it", () => {
+  test("BR-2412: when the second rename, the binary's, fails the release exits 4 with the new skills behind the link and no temporary file left; publishing the same commit again completes it", () => {
     const { root, run } = releaseRepo({ findings: [] });
     expect(run().code).toBe(0);
     const first = sh(root, "rev-parse", "HEAD");
