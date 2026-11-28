@@ -9,12 +9,14 @@ function check(root: string, ...args: string[]) {
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
 
-test("BR-2256 BR-2257: Codex sizes use AGENTS and native skill descriptions, with override precedence", () => {
+test("BR-2256 BR-2257: Codex sizes use AGENTS and native skill descriptions, with override precedence, and leave .claude/rules/ out", () => {
   const root = project();
   writeFileSync(join(root, "CLAUDE.md"), "legacy text\n");
   writeFileSync(join(root, "AGENTS.md"), "规则\n");
   mkdirSync(join(root, ".agents/skills/a"), { recursive: true });
   writeFileSync(join(root, ".agents/skills/a/SKILL.md"), "---\nname: a\ndescription: 做 A\n---\nBody\n");
+  mkdirSync(join(root, ".claude/rules"), { recursive: true });
+  writeFileSync(join(root, ".claude/rules/claude-only.md"), "Claude Code loads this, Codex does not\n");
   writeFileSync(join(root, "canon/config.yaml"), "floor: \"true\"\ntests: []\nsession_text_budget: 1\n");
   const r = check(root, "--sizes", "--json");
   expect(r.code).toBe(0);
@@ -23,6 +25,9 @@ test("BR-2256 BR-2257: Codex sizes use AGENTS and native skill descriptions, wit
   expect(r.err).toContain("over session_text_budget 1 (AGENTS.md 7");
   expect(r.err).toContain("session-text .agents/skills/a/SKILL.md description: 5 bytes");
   expect(r.err).not.toContain("session-text CLAUDE.md");
+  // a Codex session does not load .claude/rules/, so neither the sizes nor the hint count it (BR-2256, BR-2257)
+  expect(r.err).not.toContain(".claude/rules/claude-only.md");
+  expect(r.err).not.toContain(", rules ");
   writeFileSync(join(root, "AGENTS.override.md"), "override\n");
   const override = check(root, "--sizes");
   expect(override.err).toContain("session-text AGENTS.override.md: 9 bytes");

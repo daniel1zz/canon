@@ -56,6 +56,16 @@ describe("reading an item's slots", () => {
     expect(items.map((i) => i.slots)).toEqual([{ example: "e3", text: "输入 → 结果" }, { text: "输入 → 结果" }]);
   });
 
+  test("BR-2546: an id slot takes an uppercase letter, then uppercase letters or digits, a hyphen and digits; nothing else", () => {
+    const declaration: ItemDeclaration = {
+      format: "(?:[{ref}] ){text}",
+      slots: { ref: { kind: "id" }, text: { kind: "text" } },
+      onMismatch: "note",
+    };
+    const items = reading(declaration, "- [BR-12] x\n- [F2-3] x\n- [br-12] x\n- [BR12] x\n- [2B-1] x\n- [BR-] x");
+    expect(items.map((i) => i.slots["ref"])).toEqual(["BR-12", "F2-3", undefined, undefined, undefined, undefined]);
+  });
+
   test("BR-2546: an ids slot takes ids separated by , ， or 、, with any space after the separator, a full-width one included", () => {
     const declaration: ItemDeclaration = {
       format: "{text}(?: → {refs})",

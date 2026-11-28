@@ -2,12 +2,13 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { project, startNew, ws } from "../testkit.ts";
+import { guideFor } from "../../invocation/guide.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) { rmSync(root, { recursive: true, force: true }); rmSync(`${root}.worktrees`, { recursive: true, force: true }); } });
 function cli(cwd: string, ...args: string[]) {
   const p = Bun.spawnSync(["bun", join(import.meta.dir, "../../invocation/main.ts"), ...args], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:s2" } });
-  return { code: p.exitCode, text: p.stdout.toString() + p.stderr.toString() };
+  return { code: p.exitCode, out: p.stdout.toString(), text: p.stdout.toString() + p.stderr.toString() };
 }
 
 /** A repository whose coordination database still names where it was before: `/old/<name>` and its worktrees. */
@@ -26,11 +27,13 @@ function moved() {
   return { root, OLD, ...s };
 }
 
-test("BR-2649: the brief finds the old location from a recorded worktree that is gone, rewrites every path, forgets the recorded process and says so once", () => {
+test("BR-2649 BR-2090: right after the work guide, the brief finds the old location from a recorded worktree that is gone, rewrites every path, forgets the recorded process and says so once", () => {
   const { root, OLD, change, worktree } = moved();
   const first = cli(root, "brief");
   expect(first.code).toBe(0);
   expect(first.text).toContain(`canon: this repository moved from ${OLD} to ${root}`);
+  // the work guide comes first (BR-2090); the relocation line is the next thing said, before anything else
+  expect(first.out).toStartWith(`${guideFor(root)}\ncanon: this repository moved from ${OLD} to ${root}`);
   const w = ws(root);
   try {
     expect(w.db.db.query<{ worktree: string; pid: number | null }, [string]>("SELECT worktree, pid FROM claims WHERE subject = ?").get(change)).toEqual({ worktree, pid: null });

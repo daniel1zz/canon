@@ -1,10 +1,14 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryNow, type MemorySources } from "../../kernel/machine.ts";
 import { mainCorpus } from "../session/session.ts";
 import { project, sh, startNew, ws } from "../testkit.ts";
 import { measure, readings, refusal } from "./capacity.ts";
+import { isGone, processOf } from "../claims/liveness.ts";
+import { fullRunsNow } from "../verify/slot.ts";
+import { must } from "../../invocation/command.ts";
 
 // reason: each case spawns canon several times; a loaded machine took longer than bun's 5 s default
 setDefaultTimeout(60_000);
@@ -13,7 +17,10 @@ const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) { rmSync(root, { recursive: true, force: true }); rmSync(`${root}.worktrees`, { recursive: true, force: true }); } });
 const env = (machine: string, actor = "agent:s1") => ({ ...process.env, CANON_ACTOR: actor, CANON_MACHINE: machine });
 function cli(cwd: string, machine: string, ...args: string[]) {
-  const p = Bun.spawnSync(["bun", join(import.meta.dir, "../../invocation/main.ts"), ...args], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: env(machine) });
+  return cliIn(cwd, env(machine), ...args);
+}
+function cliIn(cwd: string, e: NodeJS.ProcessEnv, ...args: string[]) {
+  const p = Bun.spawnSync(["bun", join(import.meta.dir, "../../invocation/main.ts"), ...args], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: e });
   return { code: p.exitCode, text: p.stdout.toString() + p.stderr.toString() };
 }
 const CALM = "normal,1,8";
@@ -70,6 +77,19 @@ test("BR-2526: the load limit is delegate_max_load_per_cpu times the CPUs, compa
   expect(over.code).toBe(1);
   expect(over.text).toContain("5-minute load 16.0 on 8 CPUs (limit 16)");
   expect(cli(f.root, "normal,15.96,8", "work", "delegate", f.changes[1]!, "--to", "w2").code).toBe(0);
+});
+
+test("BR-2526: a running full test run does not lower the delegate command's load limit; only the agenda's room judgement lowers it (BR-2581)", () => {
+  const f = fixture(1);
+  const machineDir = mkdtempSync(join(tmpdir(), "canon-machine-"));
+  roots.push(machineDir);
+  mkdirSync(join(machineDir, "full-runs"));
+  const me = processOf(process.pid)!;
+  writeFileSync(join(machineDir, "full-runs", `000000000001-${me.pid}.json`), JSON.stringify({ seq: 1, pid: me.pid, pidStart: me.start, subject: null, worktree: f.root, kind: "floor", queuedAt: Date.now(), startedAt: Date.now() }));
+  expect(must(fullRunsNow({ dir: join(machineDir, "full-runs"), gone: isGone }))).toHaveLength(1);
+  const r = cliIn(f.root, { ...env("normal,15,8"), CANON_MACHINE_DIR: machineDir }, "work", "delegate", f.changes[0]!, "--to", "w1");
+  expect(r.code).toBe(0);
+  expect(delegated(f.root)).toEqual([f.changes[0]!]);
 });
 
 test("BR-2526: delegations beyond delegate_max_workers are refused; a redelegation is never checked", () => {

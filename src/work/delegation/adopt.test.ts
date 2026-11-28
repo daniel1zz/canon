@@ -122,3 +122,14 @@ test("BR-2647: an owner whose recorded process is gone is offered at once withou
   expect(items.map((i) => i.key)).toEqual(["adopt:agent:s1"]);
   expect(items[0]!.next).not.toContain("--gone");
 });
+
+test("BR-2647: adopting only some of the owner's delegations leaves the item; adopting the rest removes it", () => {
+  const { root, change } = fixture();
+  const second = startNew(root, "Second worker task", "agent:s1");
+  expect(cli(root, "agent:s1", "work", "delegate", second.change, "--to", "w2").code).toBe(0);
+  quiet(root, "agent:s1", 8);
+  expect(cli(root, "agent:s2", "work", "adopt", change, "--from", "agent:s1", "--gone").code).toBe(0);
+  expect(due(root, "agent:s2").map((i) => i.key)).toEqual(["adopt:agent:s1"]);
+  expect(cli(root, "agent:s2", "work", "adopt", second.change, "--from", "agent:s1", "--gone").code).toBe(0);
+  expect(due(root, "agent:s2")).toEqual([]);
+});

@@ -195,6 +195,20 @@ describe("work land", () => {
     expect(changed.kind === "refused" && changed.message).not.toContain("nothing changed since");
   });
 
+  test("BR-2388 BR-2634: on the same content and main, a --finish landing that BR-2634 refuses ends there, before the repeated check", async () => {
+    const root = project();
+    const s = startNew(root, "Bad ref");
+    writeFileSync(join(s.worktree, "canon/changes/C-1-bad-ref.md"), "---\nid: C-1\ntitle: Bad ref\nowner_gate: \"none: t\"\nadvances: \"none: t\"\n---\n## 为什么\n\nSee D-99.\n\n## 要改什么\n\nX.\n\n## 任务\n\n- [ ] X\n");
+    sh(s.worktree, "commit", "-qam", "dangling");
+    const first = await land(ws(s.worktree), FAST, quiet);
+    expect(first.kind === "refused" && first.reason).toBe("check");
+    const finish = await land(ws(s.worktree), { ...FAST, finish: true }, quiet);
+    expect(finish.kind === "refused" && finish.reason).toBe("lessons");
+    expect(finish.kind === "refused" && finish.message).not.toContain("nothing changed since");
+    const last = ws(root).db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'land.refuse' ORDER BY id DESC LIMIT 1").get()!;
+    expect(JSON.parse(last.detail).repeat_of).toBeUndefined();
+  });
+
   test("BR-2388: canon check runs again before queueing: a finding gone without a new commit lets the landing queue", async () => {
     const root = project();
     const s = startNew(root, "Orders work");

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { project, sh, startNew, ws } from "../../testkit.ts";
 import { runLandingTests } from "./merged-tests.ts";
@@ -106,6 +106,21 @@ describe("the landing runs the related test files that have no report (BR-2542, 
     expect(r.code).toBe(0);
     expect(r.out + r.err).toContain("tested t/x.sh before landing, as it had no report of its content: pass");
     expect(rowsFor(root, "t/x.sh").some((x) => x.blob === blob && x.source === "test_command")).toBe(true);
+  }, TIMED);
+
+  test("BR-2542 BR-2634: a --finish landing that BR-2634 refuses for lessons ends there; the related test file it would run is not run", async () => {
+    const root = fixture(false);
+    const a = await edit(root, "A", "# mark a", "end", false);
+    const doc = join(a.worktree, "canon/changes", readdirSync(join(a.worktree, "canon/changes")).find((f) => f.startsWith(`${a.change}-`) || f === `${a.change}.md`)!);
+    writeFileSync(doc, readFileSync(doc, "utf8").replace("## 教训\n\n无。\n", "## 教训\n\n<lessons>\n"));
+    sh(a.worktree, "commit", "-qam", "lessons not filled");
+    const blob = sh(a.worktree, "rev-parse", "HEAD:t/x.sh").trim();
+    const r = await canonIn(a.worktree, "work", "land", "--finish");
+    expect(r.code).toBe(1);
+    expect(r.out + r.err).not.toContain("before landing");
+    const refused = ws(root).db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'land.refuse' ORDER BY id DESC LIMIT 1").get()!;
+    expect(JSON.parse(refused.detail).reason).toBe("lessons");
+    expect(rowsFor(root, "t/x.sh").some((x) => x.blob === blob)).toBe(false);
   }, TIMED);
 
   test("BR-2542: a related test file that fails before landing refuses with reason tests, its output in the message, nothing queued", async () => {

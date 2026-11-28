@@ -45,7 +45,7 @@ test("BR-2639 BR-2612: policies.agenda.slow_hours makes a delegated change slow 
   }
 });
 
-test("BR-2639 BR-2606: policies.agenda.interrupt_tiers decides which tiers interrupt; a P1 change does not when only P0 is listed", () => {
+test("BR-2639 BR-2606 BR-2527: policies.agenda.interrupt_tiers decides which tiers interrupt; a P1 change does not when only P0 is listed", () => {
   for (const [policies, interrupts] of [["", true], ["  agenda:\n    interrupt_tiers: [P0]\n", false]] as const) {
     const root = fresh(policies);
     // a change on main nobody started: it can start, so a listed tier interrupts (BR-2606)

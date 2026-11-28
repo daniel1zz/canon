@@ -268,6 +268,35 @@ describe("canon work land --stop (D-80)", () => {
     expect(r.code).toBe(4);
     expect(r.err).toContain("cannot signal the landing process 1");
   }, TIMED);
+
+  test("BR-2393 BR-2022: --stop exits 4 naming kill -KILL when a group the landing recorded as left after SIGKILL still has a process", async () => {
+    const h = heldProject();
+    const termed = `${h.root}.termed`;
+    const done = `${h.root}.done`;
+    // reason: a stand-in landing that, on SIGTERM, waits until the test has recorded its land.killed, as the real one records it before it ends (BR-2099)
+    const lander = Bun.spawn(["sh", "-c", `trap 'touch ${termed}; ${boundedLoop(`[ ! -e ${done} ]`)}; exit 143' TERM; ${runsUntilKilled}`], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+    const live = Bun.spawn(["sh", "-c", runsUntilKilled], { stdout: "ignore", stderr: "ignore", stdin: "ignore", detached: true });
+    try {
+      const w = ws(h.s.worktree);
+      await waitFor("the stand-in landing to start", () => processOf(lander.pid) !== undefined);
+      w.db.event("agent:a", "land.start", h.s.change, { pid: lander.pid, pid_start: processOf(lander.pid)!.start });
+      const stop = follower(h.s.worktree, ["--stop"], false);
+      await waitFor("the stand-in landing to get SIGTERM", () => existsSync(termed));
+      w.db.event("agent:a", "land.killed", h.s.change, { signal: "SIGTERM", left_running: [live.pid] });
+      writeFileSync(done, "");
+      const r = await result(stop);
+      expect(r.code).toBe(4);
+      expect(r.err).toContain(`kill -KILL -${live.pid}`);
+      expect(r.out).not.toContain("stopped the landing");
+    } finally {
+      lander.kill("SIGKILL");
+      try {
+        process.kill(-live.pid, "SIGKILL");
+      } catch {
+        // reason: the group may already be gone; this cleanup only makes sure nothing of it is left running
+      }
+    }
+  }, TIMED);
 });
 
 /**
