@@ -256,8 +256,13 @@ function stateOf(ws: Workspace, l: ListedChange, main: Change | undefined, branc
   if (!design) return done("ready-self", { notDelegatable: ["not worked out"] });
   const gaps = design.gaps(l.change, branches);
   if (!gaps.ok) return gaps;
-  return gaps.value.length === 0 ? done("ready-delegatable") : done("ready-self", { notDelegatable: gaps.value });
+  // reason: a worker cannot write rules (BR-2501), so a change that lists none has no design to hand over yet; the main session writes them on main first (BR-2571, C-731)
+  const all = [...gaps.value, ...(l.change.rules.length === 0 ? [NO_RULES] : [])];
+  return all.length === 0 ? done("ready-delegatable") : done("ready-self", { notDelegatable: all });
 }
+
+/** Why a change that lists no rules is not delegatable (BR-2571). */
+export const NO_RULES = "rules: is empty: write the rules it implements on main first, a worker cannot write rules (BR-2501)";
 
 interface Design {
   /** Why `change` cannot be delegated now, empty when it can (BR-2571 13, BR-2497). */

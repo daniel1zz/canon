@@ -22,7 +22,7 @@ const cli = (cwd: string, actor: string, ...args: string[]) => {
 };
 const HOUR = 3_600_000;
 const BODY = "\n## 为什么\n\nx\n\n## 要改什么\n\nx\n";
-const change = (n: number, status: string, extra = "", body = BODY) => `---\nid: C-${n}\ntitle: Change ${n}\nstatus: ${status}\n${extra.includes("rules:") ? "" : "rules: []\n"}${extra}---\n${body}`;
+const change = (n: number, status: string, extra = "", body = BODY) => `---\nid: C-${n}\ntitle: Change ${n}\nstatus: ${status}\n${extra.includes("rules:") ? "" : "rules: [BR-2]\n"}${extra}---\n${body}`;
 const rule = (id: string, status: string) => `---\nid: ${id}\ntitle: ${id}\nstatus: ${status}\nbusiness: x\n---\n\n## 规则\n\nIt holds.\n\n## 例子\n\n- a → b\n`;
 const release = `---\nid: R-2\ntitle: Release 2\nstatus: active\nfeatures: []\n---\n\n## 目标\n\nx\n\n## 用户\n\nx\n\n## 范围\n\nx\n\n## 不做\n\nx\n\n## 成功标准\n\n- S3 负责人逐条回答。（待负责人）\n\n## 故事地图切片\n\nx\n`;
 
@@ -148,11 +148,12 @@ describe("BR-2571: the primary state, by precedence, from facts only", () => {
     expect(s.get("C-3")!.state).toBe("waiting-owner");
   });
 
-  test("BR-2571: ready splits into delegatable and self: empty task sections or a rule not on main make it ready-self with the reasons", () => {
+  test("BR-2571: ready splits into delegatable and self: empty task sections, a rule not on main or no rules at all make it ready-self with the reasons", () => {
     const root = repo({
       "changes/C-1.md": change(1, "open", "rules: [BR-1]\n"),
       "changes/C-7.md": change(7, "open", "", "\n## 为什么\n\n<要解决什么问题。>\n\n## 要改什么\n\n<具体改动。>\n"),
       "changes/C-8.md": change(8, "open", "rules: [BR-30]\n"),
+      "changes/C-9.md": change(9, "open", "rules: []\n"),
     });
     const s = states(root);
     expect(s.get("C-1")!.state).toBe("ready-delegatable");
@@ -160,6 +161,8 @@ describe("BR-2571: the primary state, by precedence, from facts only", () => {
     expect(s.get("C-7")!.notDelegatable).toEqual(["## 为什么 is empty", "## 要改什么 is empty"]);
     expect(s.get("C-8")!.state).toBe("ready-self");
     expect(s.get("C-8")!.notDelegatable).toEqual(["BR-30 not on main"]);
+    expect(s.get("C-9")!.state).toBe("ready-self");
+    expect(s.get("C-9")!.notDelegatable).toEqual(["rules: is empty: write the rules it implements on main first, a worker cannot write rules (BR-2501)"]);
   });
 });
 
