@@ -27,6 +27,7 @@ function started(root: string, title: string, extra = "") {
 function fixture() {
   const root = project(); roots.push(root);
   writeFileSync(join(root, "canon/product.md"), "# Product\n\nShared work.\n");
+  mkdirSync(join(root, "canon/rules/x"), { recursive: true }); mkdirSync(join(root, "src/x"), { recursive: true }); writeFileSync(join(root, "src/x/.keep"), ""); writeFileSync(join(root, "canon/rules/x/README.md"), "---\ncode: [src/x]\n---\n# x\n\n## 术语\n\n- **x**：y\n\n## 业务\n\n- **x**：y\n"); writeFileSync(join(root, "canon/rules/x/BR-9.md"), "---\nid: BR-9\ntitle: BR-9\nstatus: planned\nbusiness: x\n---\n\n## 规则\n\nDo it.\n\n## 例子\n\n- Works.\n"); // reason: fixture changes list BR-9; a change with no rules is not delegatable (BR-2571)
   sh(root, "add", "-A"); sh(root, "commit", "-qm", "fixture");
   return root;
 }
@@ -34,7 +35,7 @@ function fixture() {
 function onMain(root: string, n: number) {
   const id = ["C", n].join("-");
   mkdirSync(join(root, "canon/changes"), { recursive: true });
-  writeFileSync(join(root, `canon/changes/${id}.md`), `---\nid: ${id}\ntitle: Ready ${n}\nstatus: open\nrules: []\nowner_gate: "none: t"\nadvances: "none: t"\n---\n\n## 为什么\n\nx\n\n## 要改什么\n\nx\n`);
+  writeFileSync(join(root, `canon/changes/${id}.md`), `---\nid: ${id}\ntitle: Ready ${n}\nstatus: open\nrules: [BR-9]\nowner_gate: "none: t"\nadvances: "none: t"\n---\n\n## 为什么\n\nx\n\n## 要改什么\n\nx\n`);
   sh(root, "add", "-A"); sh(root, "commit", "-qm", `ready ${id}`);
   return { change: id };
 }

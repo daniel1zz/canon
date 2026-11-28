@@ -162,7 +162,7 @@ describe("BR-2571: the primary state, by precedence, from facts only", () => {
     expect(s.get("C-8")!.state).toBe("ready-self");
     expect(s.get("C-8")!.notDelegatable).toEqual(["BR-30 not on main"]);
     expect(s.get("C-9")!.state).toBe("ready-self");
-    expect(s.get("C-9")!.notDelegatable).toEqual(["rules: is empty: write the rules it implements on main first, a worker cannot write rules (BR-2501)"]);
+    expect(s.get("C-9")!.notDelegatable).toEqual(["rules: is empty, write the rules it implements on main first, a worker cannot write rules per BR-2501"]);
   });
 });
 

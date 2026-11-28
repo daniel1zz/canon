@@ -262,7 +262,7 @@ function stateOf(ws: Workspace, l: ListedChange, main: Change | undefined, branc
 }
 
 /** Why a change that lists no rules is not delegatable (BR-2571). */
-export const NO_RULES = "rules: is empty: write the rules it implements on main first, a worker cannot write rules (BR-2501)";
+export const NO_RULES = "rules: is empty, write the rules it implements on main first, a worker cannot write rules per BR-2501";
 
 interface Design {
   /** Why `change` cannot be delegated now, empty when it can (BR-2571 13, BR-2497). */

@@ -21,11 +21,12 @@ const machine = (load5: number): Readings => () => ({ memory: { tight: false, te
 const CALM = machine(1);
 const slots = (): Slots => ({ dir: emptyQueue(), gone: () => false });
 const must = <T>(r: { ok: true; value: T } | { ok: false; error: { message: string } }): T => { if (!r.ok) throw new Error(r.error.message); return r.value; };
-const changeDoc = (n: number, front = "", what = "x") => `---\nid: C-${n}\ntitle: Work ${n}\nstatus: open\nrules: []\n${front}---\n\n## 为什么\n\nx\n\n## 要改什么\n\n${what}\n`;
+const changeDoc = (n: number, front = "", what = "x") => `---\nid: C-${n}\ntitle: Work ${n}\nstatus: open\nrules: [BR-9]\n${front}---\n\n## 为什么\n\nx\n\n## 要改什么\n\n${what}\n`;
 const ruleDoc = (id: string) => `---\nid: ${id}\ntitle: ${id}\nstatus: active\nbusiness: x\nuntested: fixture\n---\n\n## 规则\n\nDo it.\n\n## 例子\n\n- Works.\n`;
 function fresh(): string {
   const root = project(); roots.push(root);
   writeFileSync(join(root, "canon/product.md"), "# Product\n\nShared work.\n");
+  mkdirSync(join(root, "canon/rules/x"), { recursive: true }); mkdirSync(join(root, "src/x"), { recursive: true }); writeFileSync(join(root, "src/x/.keep"), ""); writeFileSync(join(root, "canon/rules/x/README.md"), "---\ncode: [src/x]\n---\n# x\n\n## 术语\n\n- **x**：y\n\n## 业务\n\n- **x**：y\n"); writeFileSync(join(root, "canon/rules/x/BR-9.md"), "---\nid: BR-9\ntitle: BR-9\nstatus: planned\nbusiness: x\n---\n\n## 规则\n\nDo it.\n\n## 例子\n\n- Works.\n"); // reason: fixture changes list BR-9; a change with no rules is not delegatable (BR-2571)
   sh(root, "add", "-A"); sh(root, "commit", "-qm", "product");
   return root;
 }
@@ -33,7 +34,7 @@ function onMain(root: string, files: Record<string, string>) {
   for (const [path, text] of Object.entries(files)) { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), text); }
   sh(root, "add", "-A"); sh(root, "commit", "-qm", "fixture");
 }
-const withRules = (n: number, rules: string, what = "x") => changeDoc(n, "", what).replace("rules: []", `rules: [${rules}]`);
+const withRules = (n: number, rules: string, what = "x") => changeDoc(n, "", what).replace("rules: [BR-9]", `rules: [${rules}]`);
 
 test("BR-2607: every change that can start is listed with both ways, a ready-self one with why it cannot be delegated, and the shared rules below it", () => {
   const root = fresh();

@@ -29,6 +29,7 @@ function fresh(): string {
   const root = project(); roots.push(root);
   mkdirSync(join(root, "canon"), { recursive: true });
   writeFileSync(join(root, "canon/product.md"), "# Product\n\nShared work.\n");
+  mkdirSync(join(root, "canon/rules/x"), { recursive: true }); mkdirSync(join(root, "src/x"), { recursive: true }); writeFileSync(join(root, "src/x/.keep"), ""); writeFileSync(join(root, "canon/rules/x/README.md"), "---\ncode: [src/x]\n---\n# x\n\n## 术语\n\n- **x**：y\n\n## 业务\n\n- **x**：y\n"); writeFileSync(join(root, "canon/rules/x/BR-9.md"), "---\nid: BR-9\ntitle: BR-9\nstatus: planned\nbusiness: x\n---\n\n## 规则\n\nDo it.\n\n## 例子\n\n- Works.\n"); // reason: fixture changes list BR-9; a change with no rules is not delegatable (BR-2571)
   sh(root, "add", "-A"); sh(root, "commit", "-qm", "product");
   return root;
 }
@@ -36,7 +37,7 @@ const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString(
 function finding(w: Workspace, minutes: number, tier: string | null = null, criterion = "contradiction", ids: readonly string[] = ["BR-1"]): number {
   return Number(w.db.db.query("INSERT INTO review_findings(identity, criterion, ids, docs, text, change, event, sha, opened_at, tier) VALUES (?, ?, ?, ?, 'x contradicts y', 'C-9', 1, 'abc', ?, ?)").run(`id-${Math.random()}`, criterion, JSON.stringify(ids), JSON.stringify(ids), minutesAgo(minutes), tier).lastInsertRowid);
 }
-const changeDoc = (n: number, status = "open", front = "") => `---\nid: C-${n}\ntitle: Work ${n}\nstatus: ${status}\nrules: []\n${front}---\n\n## 为什么\n\nx\n\n## 要改什么\n\nx\n`;
+const changeDoc = (n: number, status = "open", front = "") => `---\nid: C-${n}\ntitle: Work ${n}\nstatus: ${status}\nrules: [BR-9]\n${front}---\n\n## 为什么\n\nx\n\n## 要改什么\n\nx\n`;
 /** Change files committed on main: each ready to delegate unless its front matter says otherwise. */
 function onMain(root: string, docs: Record<number, string>) {
   mkdirSync(join(root, "canon/changes"), { recursive: true });
