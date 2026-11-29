@@ -510,7 +510,7 @@ describe("landings in one lane occupying the same lanes are tested together (BR-
     expect(batchCandidates(db2, lead2, 10, undefined, undefined, ["game"])).toEqual([]);
   });
 
-  test("BR-2678: two real landings in game run game's command once on the chain's top and both land; the member's land.ok has batched_by", async () => {
+  test("BR-2678 BR-2172 BR-2218: two real landings in game run game's command once on the chain's top and both land; the member's land.ok has batched_by", async () => {
     const { root, sync } = laned(["land_batch_max: 4"]);
     const a = change(root, "Game A", { "game/a.gd": "a\n" });
     const b = change(root, "Game B", { "game/b.gd": "b\n" });
@@ -569,7 +569,7 @@ describe("landings in one lane occupying the same lanes are tested together (BR-
     expect(lines(join(plain.sync, "log"))).toEqual(["start game", "end game", "start game", "end game"]);
   });
 
-  test("BR-2678 BR-2173: a member whose addition makes game's command fail is found by prefix bisection and refused with check; the one ahead lands, the one behind lands after", async () => {
+  test("BR-2678 BR-2173 BR-2378: a member whose addition makes game's command fail is found by prefix bisection and refused with check; the one ahead lands, the one behind lands after", async () => {
     const { root, sync } = laned(["land_batch_max: 4"]);
     const a = change(root, "Good A", { "game/a.gd": "a\n" });
     const b = change(root, "Bad B", { "game/lane-breaks": "x\n" });
@@ -599,7 +599,7 @@ describe("landings in one lane occupying the same lanes are tested together (BR-
     expect(ok).toEqual([a.change, c.change]);
   });
 
-  test("BR-2678 BR-2674: a member that occupies other lanes once on the chain goes back to the queue and lands on its own turn in all its lanes", async () => {
+  test("BR-2678 BR-2674 BR-2378: a member that occupies other lanes once on the chain goes back to the queue and lands on its own turn in all its lanes", async () => {
     const { root, sync } = laned(["land_batch_max: 4"]);
     const a = change(root, "Tools A", { "tools/a.py": "a\n" });
     const b = change(root, "Tools B", { "tools/special.py": "s\n" });
