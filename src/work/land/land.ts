@@ -125,8 +125,12 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
   if (!ws.config.floor) return early("no-floor", "canon/config.yaml has no `floor` command; nothing proves the tree is sound");
   // reason: while main fails its background floor only the fix lands, so nothing more is built on a broken main; main's own
   // config decides, so a change cannot turn the pause off for itself (BR-2644, D-164)
-  const paused = redMainPause(ws, wt, main, subject);
-  if (paused) return early("red-main", paused);
+  // reason: before the queue the branch's own changes are judged, from its merge base with main; a landing let through
+  // because the floor skips all it changes is judged again on its own diff after the rebase (BR-2644, BR-2164)
+  const paused = redMainPause(ws, wt, main, subject, undefined, "HEAD");
+  if (paused?.kind === "wait") return early("red-main", paused.message);
+  if (paused?.kind === "skip-only") say(`note: ${paused.note}; it is judged again after the rebase`);
+  const redSkipOnly = paused?.kind === "skip-only";
   const clean = isClean(wt);
   if (!clean.ok || !clean.value) return early("dirty", "the worktree has uncommitted changes; commit them first");
   // reason: a run canon work test left failing on this branch may be stale or an environment fluke, and the landing runs
@@ -320,7 +324,7 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     if (entered.kept) say(`back in the landing queue at the place it kept after ${KEPT_AFTER[entered.kept.after]} (queue entry ${entry}, ${Math.round(entered.kept.resolveMs / 1000)}s after it stopped)`);
     // The claim names this lander until the landing ends, so the session exiting meanwhile frees it to no one (BR-2142, issue #17).
     bound = lander ? bindToLander(ws.db, wt, ws.actor, lander) : undefined;
-    out = await queueAndLand(ws, opts, say, { entry, subject, branch: branch.value, running, close });
+    out = await queueAndLand(ws, opts, say, { entry, subject, branch: branch.value, running, close, redSkipOnly });
     // After the turn has ended, so a slow remote holds up no other landing; a failed push leaves this landing landed (BR-2259, BR-2260).
     if (out.kind === "landed") pushMain(ws, say);
     return out;
@@ -350,7 +354,7 @@ function waitWhileLocked(ws: Workspace, entry: number, say: Say): true {
   return true;
 }
 
-async function queueAndLand(ws: Workspace, opts: LandOptions, say: Say, t: { entry: number; subject: string | null; branch: string; running: Running; close: CloseCommit | undefined }): Promise<LandOutcome> {
+async function queueAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Promise<LandOutcome> {
   const wt = ws.root;
   // The claim stays renewed for as long as this landing waits and runs, so it cannot expire under it (BR-2108).
   const keep = setInterval(() => keepClaim(ws.db, wt, ws.actor, ws.config.claimLeaseMs), Math.min(60_000, Math.max(50, ws.config.claimLeaseMs / 3)));
@@ -361,7 +365,7 @@ async function queueAndLand(ws: Workspace, opts: LandOptions, say: Say, t: { ent
   }
 }
 
-async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: { entry: number; subject: string | null; branch: string; running: Running; close: CloseCommit | undefined }): Promise<LandOutcome> {
+async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Promise<LandOutcome> {
   const wt = ws.root;
   const main = ws.config.main;
   const { entry, subject } = t;
@@ -440,7 +444,10 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: { entr
   }
 }
 
-async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: { entry: number; subject: string | null; branch: string; running: Running; close: CloseCommit | undefined }): Promise<LandOutcome> {
+/** A landing whose turn has come: its queue entry, branch and what was decided before the queue. */
+type Turn = { entry: number; subject: string | null; branch: string; running: Running; close: CloseCommit | undefined; redSkipOnly: boolean };
+
+async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Promise<LandOutcome> {
   const wt = ws.root;
   const main = ws.config.main;
   const { entry, subject } = t;
@@ -491,6 +498,13 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: { entry: 
   // The commit the floor, canon check, the review and before_land prove; only this commit may become main (BR-2106).
   const tested = git(wt, "rev-parse", "HEAD");
   if (!tested.ok) return refuse("environment", tested.error.message);
+  // reason: let through the red-main pause because the floor skipped all it changed, the landing is judged again on its
+  // diff against main after the rebase, which is what would land (BR-2644)
+  if (t.redSkipOnly) {
+    const again = redMainPause(ws, wt, main, subject, base.value, tested.value);
+    if (again?.kind === "wait") return refuse("red-main", `after the rebase onto ${main} ${base.value.slice(0, 9)}: ${again.message}`);
+    if (again?.kind === "skip-only") say(`red main: ${again.note}`);
+  }
   // A worker's landing changed no design, the design is as delegated, no design request is pending and its epoch is
   // current (BR-2501, D-128); before the batch, so a leader refused here takes no members with it.
   const mine = withDesigner(ws, { subject, actor: ws.actor, epoch: landerOf(ws.db, entry)?.epoch ?? null });
