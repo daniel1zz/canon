@@ -149,7 +149,7 @@ export async function runTestFile(ws: Pick<Workspace, "root" | "db">, template: 
  * Runs one shell command in `root`, in a process group of its own so a stop reaches all it started (BR-2304), capturing
  * its exit code, time and combined output. `groups` holds the group's leader while it runs.
  */
-async function runShell(root: string, command: string, groups: Set<number>): Promise<Outcome> {
+export async function runShell(root: string, command: string, groups: Set<number>): Promise<Outcome> {
   const t0 = performance.now();
   // reason: a heavy step the command starts does not wait on this one again (BR-2630)
   const proc = Bun.spawn(["sh", "-c", command], { cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore", detached: true, env: heavyEnv() });
@@ -166,7 +166,7 @@ async function runShell(root: string, command: string, groups: Set<number>): Pro
 }
 
 /** Each ended file's `[wall ms, CPU ms]` (`[wall ms]` without CPU), for work.test, also when a run is stopped (BR-2472). */
-const fileTimesOf = (results: readonly { file: string; ms: number; cpuMs?: number }[]) => Object.fromEntries(results.map((r) => [r.file, r.cpuMs === undefined ? [r.ms] : [r.ms, r.cpuMs]]));
+export const fileTimesOf = (results: readonly { file: string; ms: number; cpuMs?: number }[]) => Object.fromEntries(results.map((r) => [r.file, r.cpuMs === undefined ? [r.ms] : [r.ms, r.cpuMs]]));
 
 /** A file runs at least this long before its waiting is worth saying (BR-2472). */
 export const WAIT_MIN_MS = 10_000;
@@ -190,12 +190,12 @@ export function waitingReport(results: readonly { file: string; ms: number; cpuM
   };
 }
 
-const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+export const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 /** Lines of a failing file's output shown under it; the rest is in the run itself. */
-const TAIL_LINES = 40;
+export const TAIL_LINES = 40;
 /** The most files that failed while others ran that are run alone again; more are not (BR-2303). */
 export const RERUN_MAX = 3;
-const EXIT_OF_SIGNAL: Readonly<Record<string, number>> = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
+export const EXIT_OF_SIGNAL: Readonly<Record<string, number>> = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 
 export interface WorkTestResult {
   /** Files with a final result, each counted once; a rerun alone does not add one (BR-2158). */
@@ -215,10 +215,12 @@ export interface WorkTestResult {
   readonly timedOut?: boolean;
   /** The test files that failed, when the run reached its summary (BR-2600). */
   readonly failedFiles?: readonly string[];
+  /** The changes a combined run could not test, as they do not apply onto main and the ones before them (BR-2680). */
+  readonly dropped?: readonly string[];
 }
 
 /** True when `canon work test` must exit 1: a test file, the type check or canon check failed. */
-export const workTestFailed = (r: WorkTestResult) => r.signal !== undefined || r.failed > 0 || (r.typecheck !== null && r.typecheck !== 0) || r.check > 0 || r.unmatched > 0;
+export const workTestFailed = (r: WorkTestResult) => r.signal !== undefined || (r.dropped?.length ?? 0) > 0 || r.failed > 0 || (r.typecheck !== null && r.typecheck !== 0) || r.check > 0 || r.unmatched > 0;
 
 /** What `workTest` needs from the machine, so tests can give a machine that is idle, busy or stopped (BR-2302, BR-2304). */
 export interface WorkTestDeps {
@@ -251,7 +253,7 @@ export const machineDeps: WorkTestDeps = {
   lane: machineLane,
 };
 
-const STOP_SIGNALS: readonly NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
+export const STOP_SIGNALS: readonly NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
 
 /**
  * `canon work test` end to end: select, explain, type-check (BR-2226), run, canon check (BR-2227), summarize.
@@ -262,17 +264,51 @@ export async function workTest(ws: Workspace, all: boolean, say: (line: string) 
   // reason: a missing test_command fails before anything waits (BR-2576, BR-2630)
   if (!ws.config.testCommand) return runWorkTest(ws, all, say, deps, only);
   const subject = claimOfWorktree(ws.db, ws.root)?.subject ?? null;
+  const turn = await takeTurn(ws, say, deps, { subject, only, all });
+  if (!turn.ok) return turn;
+  if ("stopped" in turn.value) return ok(turn.value.stopped);
+  const slot = turn.value.slot;
+  let result: Result<WorkTestResult> | undefined;
+  try {
+    result = await runWorkTest(ws, all, say, deps, only, slot);
+    return result;
+  } finally {
+    slot?.release(slotOutcome(result));
+  }
+}
+
+/** How a run gives its full-run slot back (BR-2578). */
+export const slotOutcome = (result: Result<WorkTestResult> | undefined) => (result?.ok && !workTestFailed(result.value) ? "passed" : result?.ok && result.value.signal !== undefined ? "stopped" : "failed");
+
+/** What a run waits for before its first command: the critical lane or a full-run slot, then the load (BR-2576, BR-2630, BR-2643). */
+export interface TurnRequest {
+  /** What the queue lines and events name: the change, or the changes of a combined run (BR-2681). */
+  readonly subject: string | null;
+  readonly only: readonly string[];
+  readonly all: boolean;
+  /** Writes the slot's events; by default one for `subject` (a combined run writes one per change, BR-2681). */
+  readonly record?: (kind: "test.full.wait" | "test.full.start" | "test.full.end", detail: Record<string, unknown>) => void;
+}
+
+export type Turn = { readonly slot: Slot | undefined } | { readonly stopped: WorkTestResult };
+
+/**
+ * Waits for this run's turn: named files of a change others wait on take the critical lane (BR-2643); a full run takes a
+ * full-run slot (BR-2576); every run then waits for the load (BR-2630). A stop signal while waiting ends the run with no test run.
+ */
+export async function takeTurn(ws: Workspace, say: (line: string) => void, deps: WorkTestDeps, req: TurnRequest): Promise<Result<Turn>> {
+  const { subject, only, all } = req;
   let stoppedWhileWaiting: NodeJS.Signals | undefined;
   const onWaitSignal = (sig: NodeJS.Signals) => {
     stoppedWhileWaiting = sig;
   };
   for (const s of STOP_SIGNALS) deps.signals.on(s, onWaitSignal);
   let slot: Slot | undefined;
-  const stopped = (what: string): Result<WorkTestResult> => {
+  const stopped = (what: string): Result<Turn> => {
     const sig = stoppedWhileWaiting!;
     say(`stopped by ${sig} while waiting for ${what}: no test ran`);
     deps.exit(EXIT_OF_SIGNAL[sig]!);
-    return ok({ files: 0, failed: 0, typecheck: null, check: 0, unmatched: 0, evidence: 0, signal: sig });
+    return ok({ stopped: { files: 0, failed: 0, typecheck: null, check: 0, unmatched: 0, evidence: 0, signal: sig } });
   };
   try {
     // reason: named files of a change others wait on skip the load and queue one at a time on this machine, so a long
@@ -290,13 +326,14 @@ export async function workTest(ws: Workspace, all: boolean, say: (line: string) 
       if (taken.value === "aborted") return stopped("the critical-path lane");
       slot = taken.value;
       slot.began();
-    } else {
+      return ok({ slot });
+    }
     // reason: named files are not a full run and take no slot (BR-2576)
     if (only.length === 0) {
       const taken = await acquireSlot(deps.slots, {
         subject, worktree: ws.root, kind: "work-test", max: ws.config.fullTestSlots, say,
         aborted: () => stoppedWhileWaiting !== undefined,
-        record: (kind, detail) => void ws.db.event(ws.actor, kind, subject, detail),
+        record: req.record ?? ((kind, detail) => void ws.db.event(ws.actor, kind, subject, detail)),
       });
       if (!taken.ok) return taken;
       if (taken.value === "aborted") return stopped("a full test run slot");
@@ -313,23 +350,21 @@ export async function workTest(ws: Workspace, all: boolean, say: (line: string) 
       return stopped("the machine load");
     }
     slot?.began();
-    }
+    return ok({ slot });
   } finally {
     for (const s of STOP_SIGNALS) deps.signals.off(s, onWaitSignal);
   }
-  let result: Result<WorkTestResult> | undefined;
-  try {
-    result = await runWorkTest(ws, all, say, deps, only, slot);
-    return result;
-  } finally {
-    slot?.release(result?.ok && !workTestFailed(result.value) ? "passed" : result?.ok && result.value.signal !== undefined ? "stopped" : "failed");
-  }
+}
+
+/** The refusal when `test_command` is not set (BR-2160). */
+export function noTestCommand(): Result<never> {
+  // reason: the hint must pass the {report} check a copied value meets next (BR-2160, review finding #4)
+  return err("invalid", `canon/config.yaml has no \`test_command\`: set the command that runs one test file, with ${FILE_PLACEHOLDER} where its path goes and ${REPORT_PLACEHOLDER} where it writes its JUnit XML report (e.g. test_command: "bun test ${FILE_PLACEHOLDER} --reporter=junit --reporter-outfile=${REPORT_PLACEHOLDER}")`);
 }
 
 async function runWorkTest(ws: Workspace, all: boolean, say: (line: string) => void, deps: WorkTestDeps, only: readonly string[], slot?: Slot): Promise<Result<WorkTestResult>> {
   if (!ws.config.testCommand) {
-    // reason: the hint must pass the {report} check a copied value meets next (BR-2160, review finding #4)
-    return err("invalid", `canon/config.yaml has no \`test_command\`: set the command that runs one test file, with ${FILE_PLACEHOLDER} where its path goes and ${REPORT_PLACEHOLDER} where it writes its JUnit XML report (e.g. test_command: "bun test ${FILE_PLACEHOLDER} --reporter=junit --reporter-outfile=${REPORT_PLACEHOLDER}")`);
+    return noTestCommand();
   }
   const sel = selectTests(ws, all, only);
   if (!sel.ok) return sel;
@@ -482,26 +517,10 @@ async function runWorkTest(ws: Workspace, all: boolean, say: (line: string) => v
   if (result0) return ok(result0);
   const failed = files.filter((f) => finalized.get(f)!.exitCode !== 0);
 
-  // The same check as `canon check`, on the worktree's files (BR-2227).
-  const read = readCorpus(ws.root, ws.config.types, ws.config);
-  const onBranches = changeIdsOnBranches(ws);
-  if (!onBranches.ok) return onBranches;
-  const onMain = listedBefore(ws);
-  if (!onMain.ok) return onMain;
-  const testFilesRead = testFilesFor(ws.root, ws.config);
-  if (!testFilesRead.ok) return testFilesRead;
-  const testFiles = testFilesRead.value;
-  const reports = reportsFor(ws.db, ws.root, ws.config, read.corpus, testFiles);
-  if (!reports.ok) return reports;
-  const arch = architectureBase(ws);
-  if (!arch.ok) return arch;
-  const input = { root: ws.root, ...read, testFiles, reports: reports.value, branchChanges: onBranches.value, backlogBase: onMain.value, architecture: arch.value, checkPolicy: ws.config.checkPolicy };
-  const findings = check(input);
-  for (const f of findings) say(`${f.rule.padEnd(18)} ${f.path}: ${f.message}`);
-  for (const n of staleReportNotes(input)) say(noteLine(n)); // never a failure (BR-2345)
-  for (const n of backlogNotes(input)) say(noteLine(n)); // never a failure (BR-2150, #112)
-  for (const n of checkNotes(input)) say(noteLine(n)); // never a failure (D-139)
-  say(findings.length === 0 ? "canon check: ok" : `canon check: ${findings.length} finding(s)`);
+  const checked = checkTree(ws, say);
+  if (!checked.ok) return checked;
+  const findings = checked.value.findings;
+  const read = checked.value.read;
   // reason: this run already has the reports the landing reads, so the rules it would leave 待重新执行 are said here; a note, never a failure (BR-2456, D-141)
   const missing = missingEvidence(ws, read.corpus, subject);
   if (!missing.ok) return missing;
@@ -537,6 +556,30 @@ async function runWorkTest(ws: Workspace, all: boolean, say: (line: string) => v
     fileTimes: fileTimesOf([...finalized.values()]), waitedFiles: waiting.files,
   });
   return ok(result);
+}
+
+/** The same check as `canon check`, on the files of `ws.root`, printing its findings and notes (BR-2227). */
+export function checkTree(ws: Workspace, say: (line: string) => void): Result<{ findings: readonly { rule: string }[]; read: ReturnType<typeof readCorpus> }> {
+  const read = readCorpus(ws.root, ws.config.types, ws.config);
+  const onBranches = changeIdsOnBranches(ws);
+  if (!onBranches.ok) return onBranches;
+  const onMain = listedBefore(ws);
+  if (!onMain.ok) return onMain;
+  const testFilesRead = testFilesFor(ws.root, ws.config);
+  if (!testFilesRead.ok) return testFilesRead;
+  const testFiles = testFilesRead.value;
+  const reports = reportsFor(ws.db, ws.root, ws.config, read.corpus, testFiles);
+  if (!reports.ok) return reports;
+  const arch = architectureBase(ws);
+  if (!arch.ok) return arch;
+  const input = { root: ws.root, ...read, testFiles, reports: reports.value, branchChanges: onBranches.value, backlogBase: onMain.value, architecture: arch.value, checkPolicy: ws.config.checkPolicy };
+  const findings = check(input);
+  for (const f of findings) say(`${f.rule.padEnd(18)} ${f.path}: ${f.message}`);
+  for (const n of staleReportNotes(input)) say(noteLine(n)); // never a failure (BR-2345)
+  for (const n of backlogNotes(input)) say(noteLine(n)); // never a failure (BR-2150, #112)
+  for (const n of checkNotes(input)) say(noteLine(n)); // never a failure (D-139)
+  say(findings.length === 0 ? "canon check: ok" : `canon check: ${findings.length} finding(s)`);
+  return ok({ findings, read });
 }
 
 /** The rules an open change executes with no evidence yet, as the landing's close commit would find them (BR-2456, BR-2241). */

@@ -6,21 +6,12 @@ import { heavyRun } from "./heavy-run.ts";
 import { backgroundRun, recordExit } from "../land/detach.ts";
 import { stopTest, testInBackground, TEST_RUN } from "./background.ts";
 import { failingOnMainToo, redMainTestLines } from "../watch/redmain.ts";
-import { claimOfWorktree } from "../claims/claims.ts";
-import { isWorker } from "../delegation/worker.ts";
-import type { Workspace } from "../workspace.ts";
+import { testActor } from "./test-actor.ts";
+import { combinedTest } from "./combined.ts";
 
 /** `canon work test`. */
 
-/**
- * The actor the run's events are written under (BR-2613): the worker holding this worktree's change when the session
- * running it is that worker's own session without --as, so its test runs are told apart from its main session's.
- */
-export function testActor(ws: Workspace): Workspace {
-  const claim = claimOfWorktree(ws.db, ws.root);
-  if (!claim || !isWorker(claim.actor) || claim.actor.split(":").slice(0, 2).join(":") !== ws.actor) return ws;
-  return { ...ws, actor: claim.actor };
-}
+export { testActor } from "./test-actor.ts";
 
 const test = takesMany(defineCommand({
   meta: { description: "Run the test files related to this change (changed tests, tests importing changed files, tests naming touched rules), one file per test_command run; --all runs every test file; named files run instead of selecting" },
@@ -28,11 +19,15 @@ const test = takesMany(defineCommand({
     all: { type: "boolean", description: "Run every test file, not only the related ones" },
     files: { type: "positional", required: false, description: "Test files to run instead of selecting; their reports are recorded (BR-2344)" },
     stop: { type: "boolean", description: "Stop this worktree's test run going on in the background and print how it ended" },
+    changes: { type: "string", description: "Test several open changes together: C-1,C-2,… (each claimed, its worktree committed); their selections run once on main with their commits applied in this order" },
   },
   async run({ args }) {
     const started = workspace();
     const only = args._.map(String);
     if (args.all && only.length > 0) fail({ code: "invalid", message: "name test files or pass --all, not both" });
+    const changes = args.changes === undefined ? undefined : String(args.changes).split(",").map((c) => c.trim()).filter(Boolean);
+    // reason: a combined run tests what each change selects; it names no files and is not --all (BR-2679)
+    if (changes !== undefined && (args.all || only.length > 0 || args.stop)) fail({ code: "invalid", message: "--changes takes no test files, no --all and no --stop" });
     const run = backgroundRun(process.env, process.ppid, TEST_RUN.env);
     if (run === undefined) {
       if (args.stop) {
@@ -42,14 +37,14 @@ const test = takesMany(defineCommand({
         process.exit(stopped.ok ? stopped.code : EXIT.ok);
       }
       // The run goes on in its own background process; this one only follows it and exits with its code (BR-2467).
-      process.exit(await testInBackground(started, [...(args.all ? ["--all"] : []), ...only]));
+      process.exit(await testInBackground(started, [...(args.all ? ["--all"] : []), ...(changes !== undefined ? ["--changes", changes.join(",")] : []), ...only]));
     }
     if (args.stop) fail({ code: "invalid", message: "--stop is not for the background test run itself" });
     recordExit(run);
     const ws = testActor(started);
     // A failing main is said before the run and again after it, on standard error, never changing the exit code (BR-2600).
     for (const line of redMainTestLines(ws.db, ws.actor)) console.error(line);
-    const r = must(await workTest(ws, Boolean(args.all), say, undefined, only));
+    const r = must(changes !== undefined ? await combinedTest(ws, changes, say) : await workTest(ws, Boolean(args.all), say, undefined, only));
     const onMain = failingOnMainToo(ws.db, r.failedFiles ?? []);
     if (onMain.length > 0) console.error(`failing on main too: ${onMain.join(", ")} (main's failures, not caused by this change)`);
     for (const line of redMainTestLines(ws.db, ws.actor)) console.error(line);
