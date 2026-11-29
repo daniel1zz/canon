@@ -43,7 +43,9 @@ export interface Entered {
  * ahead of every entry queued after it (BR-2177, BR-2368, D-29, D-75);
  * otherwise it gets a new entry at the tail. Looked up and taken in one transaction, so it is taken at most once.
  */
-export function enter(db: CoordDb, worktree: string, subject: string | null, actor: string, lander?: Proc, scoped = false): Entered {
+export function enter(db: CoordDb, worktree: string, subject: string | null, actor: string, lander?: Proc, scoped = false, lanes?: readonly string[]): Entered {
+  // reason: the lanes the landing occupies ride on queue.enter so the split can be checked before lanes run in parallel (BR-2673)
+  const onLanes = lanes === undefined ? {} : { lanes: [...lanes] };
   const tx = db.db.transaction((): Entered => {
     const t = iso(now());
     // reason: the landing's epoch is read from the claim once, here, and never again: a worker that accepts a new design
@@ -63,7 +65,7 @@ export function enter(db: CoordDb, worktree: string, subject: string | null, act
       const resolveMs = Date.parse(t) - Date.parse(kept.heartbeat);
       // reason: the row's result says why the place was kept: `conflict: ...`, `timeout`, `killed` (BR-2368) or an abandoned entry's `lander process gone` / `no heartbeat` (BR-2380); stats count them apart (BR-2155).
       const after = kept.result === "timeout" || kept.result === "killed" ? kept.result : ABANDONED_RESULTS.includes(kept.result ?? "") ? "abandoned" : "conflict";
-      db.event(actor, "queue.enter", subject, { worktree, kept_place: kept.id, resolve_ms: resolveMs, kept_after: after });
+      db.event(actor, "queue.enter", subject, { worktree, kept_place: kept.id, resolve_ms: resolveMs, kept_after: after, ...onLanes });
       return { id: kept.id, kept: { resolveMs, after } };
     }
     const r = db.db
@@ -71,7 +73,7 @@ export function enter(db: CoordDb, worktree: string, subject: string | null, act
       // reason: a scoped entry is solo, so no batch takes it as a member: its floor is not the batch's (BR-2399, BR-2172)
       .query("INSERT INTO queue(worktree, subject, state, enqueued_at, heartbeat, pid, pid_start, solo, scoped, actor, epoch) VALUES (?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(worktree, subject, t, t, lander?.pid ?? null, lander?.start ?? null, scoped ? 1 : 0, scoped ? 1 : null, actor, epoch);
-    db.event(actor, "queue.enter", subject, { worktree, ...(scoped ? { scoped: true } : {}) });
+    db.event(actor, "queue.enter", subject, { worktree, ...(scoped ? { scoped: true } : {}), ...onLanes });
     return { id: Number(r.lastInsertRowid) };
   });
   return tx.immediate();

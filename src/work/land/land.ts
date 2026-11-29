@@ -39,6 +39,7 @@ import { removeReviewTree } from "./checks/review-tree.ts";
 import { findingDetail, verifyChange } from "./checks/steps.ts";
 import { runLandingTests, tail, unreportedRelated } from "./checks/merged-tests.ts";
 import { floorScope, floorSkip, outsideSkipPaths, runFloor } from "./checks/floor.ts";
+import { classify, laneConfigOf, laneNames, occupancyLine } from "./lanes.ts";
 import { RAISED, criticalityDetail } from "../../knowledge/accept/criticality.ts";
 import { afterLand, closeLeftNote, closeSubject, finishLanding, reopen, acceptAddedDecisions, stampAddedReferences, type CloseCommit } from "./finish/finish.ts";
 import { batchDir, landBatch, landedInBatch } from "./batch/batch.ts";
@@ -317,7 +318,18 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     // A landing whose changes lie in one floor scope goes ahead of the full-floor landings not yet started (BR-2399, D-82).
     const forkPoint = git(wt, "merge-base", main, "HEAD");
     const scopedNow = forkPoint.ok && timingOf(wt) !== "after" && floorScope(wt, forkPoint.value, "HEAD") !== undefined;
-    const entered = enter(ws.db, wt, subject, ws.actor, lander, scopedNow);
+    // reason: the lanes are main's, so a change cannot pick its own (BR-2672); it only says them for now, landing stays one at a time (BR-2673, D-174)
+    const laneConfig = laneConfigOf(configAt(ws, main), wt);
+    if (!laneConfig.ok) return early("bad-config", `canon/config.yaml on ${main}: ${laneConfig.error.message}`);
+    let lanes: string[] | undefined;
+    if (laneConfig.value) {
+      if (!forkPoint.ok) return early("environment", `the lanes this landing occupies could not be worked out: ${forkPoint.error.message}`);
+      const occupied = classify(wt, laneConfig.value, ws.config, forkPoint.value, "HEAD");
+      if (!occupied.ok) return early("environment", occupied.error.message);
+      say(occupancyLine(occupied.value));
+      lanes = laneNames(laneConfig.value, occupied.value);
+    }
+    const entered = enter(ws.db, wt, subject, ws.actor, lander, scopedNow, lanes);
     entry = entered.id;
     // reason: recorded under the queue entry, so a leader batching this landing finds it too (BR-2543)
     if (opts.critical !== undefined) ws.db.event(ws.actor, RAISED, subject, { entry, reason: opts.critical });

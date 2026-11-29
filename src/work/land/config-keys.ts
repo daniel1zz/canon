@@ -1,5 +1,6 @@
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { configKey, readGroup, rawAt, type KeyContext, MINUTE, optionalString, positiveNumber, positiveValue, REL_DIR, relPath, stringValue, TUNABLE, optional, required } from "../../invocation/key.ts";
+import { LANE_NAME, LANE_PATH, readLanes, readLaneSharedPaths, type Lane } from "./lanes-config.ts";
 
 /** `policies.landing` (BR-2644, D-164): what landing does while main is failing. */
 export interface LandingPolicy {
@@ -109,6 +110,34 @@ export const landKeys = {
     },
     listed: 185,
     checked: 105,
+  }),
+  lanes: configKey<readonly Lane[]>({
+    key: "lanes",
+    doc: "Landing lanes by path: a list of {name, paths, command}. A landing occupies the lanes whose paths hold a path it changes or a test file test_select_command picks for it; only shared paths (canon/ documents other than canon/config.yaml and canon/templates, plus lane_shared_paths) occupy none, and a path in no lane, or canon/config.yaml, occupies all. Only with `floor_timing: after` and `test_select_command`; a landing reads main's (BR-2672, BR-2673, D-174).",
+    default: [],
+    schema: { type: ["array", "null"], items: { type: "object", required: ["name", "paths", "command"], additionalProperties: false, properties: { name: { type: "string", pattern: LANE_NAME.source }, paths: { type: "array", minItems: 1, items: { type: "string", pattern: LANE_PATH.source } }, command: { type: "string", pattern: "\\S" } } }, default: [] },
+    read: readLanes,
+    commands: (v) => v.map((l) => l.command),
+    // reason: no `needs`: an empty list is valid without floor_timing or test_select_command (BR-2672), which a schema dependency would refuse, so read checks both
+    flow: {
+      steps: ["land.queue"],
+      role: optional("[]（默认）：一条队列，一次一个合入者"),
+    },
+    listed: 186,
+    checked: 240,
+  }),
+  laneSharedPaths: configKey<readonly string[]>({
+    key: "lane_shared_paths",
+    doc: "Repo-relative paths that, with canon/ documents other than canon/config.yaml and canon/templates, are shared: changing them makes a landing occupy no lane; none may overlap a lane's paths (BR-2672, D-174). Empty by default.",
+    default: [],
+    schema: { type: ["array", "null"], items: { type: "string", pattern: LANE_PATH.source }, default: [] },
+    read: readLaneSharedPaths,
+    flow: {
+      steps: ["land.queue"],
+      role: optional("[]（默认）：只有 canon/ 下的文档是共享路径"),
+    },
+    listed: 187,
+    checked: 241,
   }),
   landBatchMax: configKey<number>({
     key: "land_batch_max",

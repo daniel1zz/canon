@@ -78,7 +78,7 @@ function landingCommand(chore: boolean) { return defineCommand({
     for (const line of redMainLandingLines(ws.db, ws.actor)) console.error(line);
     if (out.reason === "claimed") process.exit(EXIT.conflict);
     if (out.reason === "environment") process.exit(EXIT.env);
-    process.exit(out.reason === "dirty" || out.reason === "on-main" || out.reason === "no-floor" || out.reason === "no-claim" ? EXIT.usage : EXIT.refused);
+    process.exit(out.reason === "dirty" || out.reason === "on-main" || out.reason === "no-floor" || out.reason === "no-claim" || out.reason === "bad-config" ? EXIT.usage : EXIT.refused);
   },
 }); }
 const landCmd = landingCommand(false);
