@@ -323,6 +323,13 @@ describe("what the rule review prompt asks of untestable and contradiction (D-11
     expect(p).toContain("never ask to delete, narrow or widen a goal or commitment, nor to choose levels or tiers the text does not set.");
   });
 
+  test("BR-2671: untestable leaves a numbered example to canon check and judges only the rule's other text; the duplicate review prompt has no such line", () => {
+    const p = prompt();
+    expect(p).toContain("An example numbered [e<k>] in a rule's 例子 is not yours to judge");
+    expect(p).toContain("canon check reports each one no test title names as BR-n#e<k>");
+    expect(duplicatePrompt(["CLAUDE.md"], { files: [], skills: [] }, undefined)).not.toContain("numbered [e<k>]");
+  });
+
   test("BR-2474: a contradiction quotes both passages under the same conditions with two results that cannot both hold; differing but compatible requirements and silence are not one", () => {
     const p = prompt();
     expect(p).toContain("Quote both passages and name the conditions (an input, a sequence of inputs or a state history) and the two incompatible results.");

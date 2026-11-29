@@ -65,6 +65,8 @@ export interface Rule extends Base {
   readonly links?: Readonly<Record<string, string>>;
   /** A planned rule's `will_amend`: the active rules the change that activates it will also change (BR-2496, D-127). */
   readonly willAmend?: readonly string[];
+  /** The largest example number `canon rewrite` has given (`last_example`); a deleted example's number is never given again (BR-2664, D-144). */
+  readonly lastExample?: number;
 }
 
 /** A rule's `lists` entry: the constant `name` in `file` holds each of `items` as a string literal (BR-2180). */

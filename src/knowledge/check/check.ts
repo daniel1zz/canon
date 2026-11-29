@@ -24,6 +24,7 @@ import { linkFindings } from "../changes/deps.ts";
 import { staleLinks } from "../links/links.ts";
 import { duplicateHeadings, EXAMPLE_SECTION, hasPlaceholderLine, isPlaceholderLine, linesSaid, RULE_SECTION, section } from "../documents/templates.ts";
 import { itemFindings } from "../documents/items/report.ts";
+import { exampleNotes, exampleRefsIn, examplesOf } from "../documents/items/examples.ts";
 
 /**
  * `canon check`: the corpus-integrity half of the landing boundary (design §3). It checks outcomes only:
@@ -52,6 +53,7 @@ export type CheckRule =
   | "rule-no-statement" // an active or planned rule has no non-empty "## 规则" section
   | "rule-no-example" // an active or planned rule without `untested:` has no example in "## 例子"
   | "example-before-change" // a current rule's "## 例子" states how the product behaved before the change (BR-2301)
+  | "example-untested" // a changed rule's numbered example no running test names, or an example numbering canon did not give: only ever a note (BR-2670, D-139)
   | "rule-business-unmapped" // a rule this work added or changed names no business its domain lists: only ever a note (BR-2431, D-139)
   | "decision-rule-unlinked" // a decision's 决定 names, in a line this work wrote, a rule that does not name it back: only ever a note (BR-2469, D-139)
   | "domain-no-decision" // a domain this work adds that no current decision names: only ever a note (BR-2446, D-139)
@@ -162,6 +164,23 @@ export function domainNameNotes(input: CheckInput): Finding[] {
   return out;
 }
 
+/**
+ * The examples running tests name, `BR-n#e<k>` (BR-2670), read from the same report rows as BR-2005: a file's current
+ * row, or its older one when this change does not make the file relevant.
+ */
+function namedExamples(input: CheckInput): ReadonlySet<string> {
+  const out = new Set<string>();
+  const reports = input.reports;
+  if (!reports) return out;
+  const prefix = input.corpus.types.find((t) => t.name === "rule")!.prefix;
+  for (const file of input.testFiles) {
+    const row = reports.files.get(file);
+    if (!row || (!row.fresh && reports.relevant.has(file))) continue;
+    for (const c of row.cases) if (c.runs) for (const ref of exampleRefsIn(prefix, caseNames(c))) out.add(`${ref.rule}#e${ref.example}`);
+  }
+  return out;
+}
+
 /** What `canon check` finds: the findings, with the configurable checks set to refuse, whichever list computed them (BR-2641). */
 export function check(input: CheckInput): Finding[] {
   // reason: a project moves a configurable check between finding, note and off (BR-2641, D-164)
@@ -248,6 +267,11 @@ function rawFindings(input: CheckInput): Finding[] {
     }
     if (row.cases.length === 0) emptyReport.push(file);
     for (const c of row.cases) {
+      // reason: a test naming an example the rule no longer has would otherwise silently prove nothing (BR-2670)
+      for (const ref of exampleRefsIn(rulePrefix.slice(0, -1), caseNames(c))) {
+        const rule = rules.get(ref.rule);
+        if (rule && rule.status !== "retired" && !examplesOf(rule).numbers.includes(ref.example)) findings.push({ path: file, rule: "ref-dangling", message: `test names ${ref.rule}#e${ref.example}, which ${ref.rule} has no example e${ref.example}` });
+      }
       for (const ref of idsIn(caseNames(c))) {
         if (!ref.startsWith(rulePrefix)) continue;
         const rule = rules.get(ref);
@@ -325,6 +349,7 @@ function rawNotes(input: CheckInput): Finding[] {
     if (hasStraySource(d.body)) out.push({ path: d.path, rule: "source-not-sub-item", message: `${d.id}: “来源：” outside a source sub-item is not checked: write it as an indented sub-item that starts with 来源： (BR-2110)` });
   }
   for (const f of businessFindings(input.root, input.corpus, since)) out.push({ path: f.path, rule: "rule-business-unmapped", message: f.message });
+  for (const f of exampleNotes(input.root, input.corpus, since, namedExamples(input))) out.push({ path: f.path, rule: "example-untested", message: f.message });
   for (const f of commitmentFindings(input.root, input.corpus, since)) out.push({ path: f.path, rule: "decision-rule-unlinked", message: f.message });
   for (const f of revisionReasonFindings(input.root, input.corpus, since)) out.push({ path: f.path, rule: "decision-revision-reason", message: f.message });
   // reason: `architecture.refs` is what was there before this work, which is also what "a domain this work adds" means here (BR-2446, BR-2352)

@@ -43,7 +43,7 @@ const rows = (root: string) => db(root, (d) => d.db.query<{ change: string; tier
 const fixMain = (root: string, change = "C-9") => db(root, (d) => { recordFailure(d, { sha: "a".repeat(40), log: "/x.log", tail: "boom", green: null, files: [], reported: true }); d.db.query("UPDATE red_main SET change = ? WHERE id = 1").run(change); });
 
 describe("BR-2602: canon priority set", () => {
-  test("BR-2602: the main session sets P1 to P3 with a reason; the owner's words set P0 to P3; each success records priority.set", () => {
+  test("BR-2602#e1 BR-2602#e3: the main session sets P1 to P3 with a reason; the owner's words set P0 to P3; each success records priority.set", () => {
     const root = repo();
     const a = cli(root, MAIN_AGENT, "priority", "set", "C-5", "P1", "--reason", "阻塞 C-7");
     expect(a).toMatchObject({ code: 0, out: "C-5: P1 (by the main agent: 阻塞 C-7)\n" });
@@ -61,7 +61,7 @@ describe("BR-2602: canon priority set", () => {
     expect(rows(root).map((r) => [r.change, r.tier])).toEqual([["C-5", "P0"], ["C-6", "P3"]]);
   });
 
-  test("BR-2602: every refusal exits 1, leaves the tiers as they were and records priority.refuse with its reason", () => {
+  test("BR-2602#e2 BR-2602#e7 BR-2602#e8: every refusal exits 1, leaves the tiers as they were and records priority.refuse with its reason", () => {
     const root = repo();
     fixMain(root);
     const cases: [string, string[], string][] = [
@@ -83,7 +83,7 @@ describe("BR-2602: canon priority set", () => {
     expect(events(root, "priority.refuse").map((e) => [e.subject, e.detail["reason"]])).toEqual(cases.map(([, args, reason]) => [args[0], reason]));
   });
 
-  test("BR-2602: the main agent cannot lower or clear the owner's tier, may raise it, and the owner's tier stays as the floor", () => {
+  test("BR-2602#e4 BR-2602#e5 BR-2602#e6: the main agent cannot lower or clear the owner's tier, may raise it, and the owner's tier stays as the floor", () => {
     const root = repo();
     expect(cli(root, MAIN_AGENT, "priority", "set", "C-6", "P1", "--relayed", "C-6 要快").code).toBe(0);
     const lower = cli(root, MAIN_AGENT, "priority", "set", "C-6", "P3", "--reason", "x");
@@ -118,7 +118,7 @@ describe("BR-2602: canon priority set", () => {
     expect(events(root, "priority.set").at(-1)).toMatchObject({ subject: "C-6", detail: { tier: "P2", previous: "P0", by: "owner", cleared: true, relayed: "不急了" } });
   });
 
-  test("BR-2602: neither, both, or blank --reason and --relayed exit 2 and change nothing; so do a bad tier and a missing one", () => {
+  test("BR-2602#e9: neither, both, or blank --reason and --relayed exit 2 and change nothing; so do a bad tier and a missing one", () => {
     const root = repo();
     for (const args of [["C-5", "P1"], ["C-5", "P1", "--reason", "x", "--relayed", "y"], ["C-5", "P1", "--reason", "  "], ["C-5", "P1", "--relayed", ""], ["C-5", "P5", "--reason", "x"], ["C-5", "--reason", "x"], ["C-5", "P1", "--clear", "--reason", "x"]]) {
       expect({ args, code: cli(root, MAIN_AGENT, "priority", "set", ...args).code }).toEqual({ args, code: 2 });
@@ -128,7 +128,7 @@ describe("BR-2602: canon priority set", () => {
     expect(events(root, "priority.set")).toEqual([]);
   });
 
-  test("BR-2602 BR-2363: canon backlog urgent is the owner's P1, a mark written before tiers existed too; the main agent setting the same tier keeps the mark; the owner's later tier replaces it", () => {
+  test("BR-2602#e10 BR-2363: canon backlog urgent is the owner's P1, a mark written before tiers existed too; the main agent setting the same tier keeps the mark; the owner's later tier replaces it", () => {
     const root = repo();
     expect(cli(root, MAIN_AGENT, "backlog", "urgent", "C-8", "--relayed", "先合这个").code).toBe(0);
     const json = () => JSON.parse(cli(root, MAIN_AGENT, "change", "list", "--json").out) as { id: string; priority: string; priority_by: string | null }[];
@@ -157,7 +157,7 @@ describe("BR-2602: canon priority set", () => {
 });
 
 describe("BR-2603: the tier and who set it in canon change list and canon work status", () => {
-  test("BR-2603: change list writes every open change's tier, and who set it when one is set; --json has priority and priority_by", () => {
+  test("BR-2603#e1 BR-2603#e2 BR-2603#e3: change list writes every open change's tier, and who set it when one is set; --json has priority and priority_by", () => {
     const root = repo();
     fixMain(root);
     expect(cli(root, MAIN_AGENT, "priority", "set", "C-5", "P1", "--reason", "阻塞 C-7").code).toBe(0);
@@ -175,7 +175,7 @@ describe("BR-2603: the tier and who set it in canon change list and canon work s
     expect(Object.fromEntries(by)).toMatchObject({ "C-3": [null, null], "C-4": [null, null], "C-5": ["P1", "main-agent"], "C-6": ["P2", null], "C-7": ["P3", "owner"], "C-9": ["P0", "fix-main"] });
   });
 
-  test("BR-2603: work status lists each open change with a tier set under Priorities, with who, when and why; none when none is set", () => {
+  test("BR-2603#e1 BR-2603#e2: work status lists each open change with a tier set under Priorities, with who, when and why; none when none is set", () => {
     const root = repo();
     expect(cli(root, MAIN_AGENT, "work", "status").out).not.toContain("Priorities:");
     expect(JSON.parse(cli(root, MAIN_AGENT, "work", "status", "--json").out).priorities).toEqual([]);
@@ -191,7 +191,7 @@ describe("BR-2603: the tier and who set it in canon change list and canon work s
     expect(listed.every((p) => typeof p.at === "string")).toBe(true);
   });
 
-  test("BR-2603: a change that lands is no longer listed with its tier", () => {
+  test("BR-2603#e4: a change that lands is no longer listed with its tier", () => {
     const root = repo();
     expect(cli(root, MAIN_AGENT, "priority", "set", "C-5", "P1", "--reason", "x").code).toBe(0);
     db(root, (d) => finishEntry(d, enqueue(d, "/wt/C-5", "C-5", "x"), "landed", "sha"));

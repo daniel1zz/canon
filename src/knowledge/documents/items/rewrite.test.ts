@@ -27,7 +27,7 @@ const D9 = `canon/decisions/${id("D", 9)}.md`;
 const decision = (options: string) =>
   `---\nid: ${id("D", 9)}\ntitle: Chosen\nstatus: accepted\n---\n\n## 背景\n\nWhy.\n\n## 方案\n\n${options}\n\n## 决定\n\n采用：不动这里。\n`;
 const RULE = `canon/rules/demo/${id("BR", 9)}.md`;
-const rule = (examples: string) => `---\nid: ${id("BR", 9)}\ntitle: Demo\nstatus: active\n---\n\n## 规则\n\nA.\n\n## 例子\n\n${examples}\n`;
+const rule = (examples: string, last?: number) => `---\nid: ${id("BR", 9)}\ntitle: Demo\nstatus: active\n${last === undefined ? "" : `last_example: ${last}\n`}---\n\n## 规则\n\nA.\n\n## 例子\n\n${examples}\n`;
 const NEED = (n: number) => `${n} item(s) need a person: write their markers by hand`;
 
 describe("canon rewrite on a decision", () => {
@@ -86,7 +86,7 @@ describe("canon rewrite on a rule", () => {
     expect(r.code).toBe(0);
     expect(r.out).toBe(`${id("BR", 9)}: converted 2 item(s) (${RULE}; commit it with your change)\n`);
     const after = readFileSync(join(root, RULE), "utf8");
-    expect(after).toBe(rule("- [e2] 甲 → 乙\n- [e3] 丙 → 丁\n  接着说\n- [e4] 戊 → 己"));
+    expect(after).toBe(rule("- [e2] 甲 → 乙\n- [e3] 丙 → 丁\n  接着说\n- [e4] 戊 → 己", 4));
     const body = (t: string) => t.slice(t.indexOf("\n---\n") + 5);
     expect(behaviourHash(body(after))).toBe(behaviourHash(body(before)));
   });
@@ -96,7 +96,44 @@ describe("canon rewrite on a rule", () => {
     writeDoc(root, RULE, rule("同上面的配置：\n\n- 甲 → 乙"));
     const r = canon(root, "rewrite", id("BR", 9));
     expect(r.out).toBe(`${id("BR", 9)}: converted 1 item(s) (${RULE}; commit it with your change)\n  例子 item "同上面的配置：" not a list item\n${NEED(1)}\n`);
-    expect(readFileSync(join(root, RULE), "utf8")).toBe(rule("同上面的配置：\n\n- [e1] 甲 → 乙"));
+    expect(readFileSync(join(root, RULE), "utf8")).toBe(rule("同上面的配置：\n\n- [e1] 甲 → 乙", 1));
+  });
+
+  test("BR-2664: a deleted example's number is never given again: numbering starts after last_example, which then moves up", () => {
+    const root = project();
+    const before = rule("- [e1] 甲 → 乙\n- [e3] 丙 → 丁\n- 庚 → 辛", 4);
+    writeDoc(root, RULE, before);
+    const r = canon(root, "rewrite", id("BR", 9));
+    expect(r.code).toBe(0);
+    expect(readFileSync(join(root, RULE), "utf8")).toBe(rule("- [e1] 甲 → 乙\n- [e3] 丙 → 丁\n- [e5] 庚 → 辛", 5));
+    expect(canon(root, "rewrite", id("BR", 9)).out).toBe(`${id("BR", 9)}: nothing to convert\n`);
+  });
+
+  test("BR-2664: numbers written above last_example raise it to the largest; a smaller last_example is never lowered", () => {
+    const root = project();
+    writeDoc(root, RULE, rule("- [e7] 甲 → 乙\n- 丙 → 丁", 2));
+    canon(root, "rewrite", id("BR", 9));
+    expect(readFileSync(join(root, RULE), "utf8")).toBe(rule("- [e7] 甲 → 乙\n- [e8] 丙 → 丁", 8));
+    const two = project();
+    writeDoc(two, RULE, rule("- [e1] 甲 → 乙", 6));
+    expect(canon(two, "rewrite", id("BR", 9)).out).toBe(`${id("BR", 9)}: nothing to convert\n`);
+    expect(readFileSync(join(two, RULE), "utf8")).toBe(rule("- [e1] 甲 → 乙", 6));
+  });
+
+  test("BR-2664: last_example that is not a positive integer is file-invalid, and canon doc set refuses to write it", () => {
+    for (const bad of ["0", "x", "-1"]) {
+      const root = project();
+      writeDoc(root, RULE, rule("- [e1] 甲 → 乙").replace("status: active\n", `status: active\nlast_example: ${bad}\n`));
+      const r = canon(root, "check");
+      expect(r.out + r.err).toContain("last_example");
+      expect(r.out).toContain("file-invalid");
+    }
+    const root = project();
+    writeDoc(root, RULE, rule("- [e1] 甲 → 乙", 1));
+    const set = canon(root, "doc", "set", id("BR", 9), "last_example", "9");
+    expect(set.code).not.toBe(0);
+    expect(set.err).toContain("canon rewrite");
+    expect(readFileSync(join(root, RULE), "utf8")).toBe(rule("- [e1] 甲 → 乙", 1));
   });
 });
 

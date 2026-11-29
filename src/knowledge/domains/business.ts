@@ -49,7 +49,7 @@ export function inAChange(root: string): boolean {
 }
 
 /** The rule files this work added or changed: differences from its base, plus files not tracked yet (BR-2431, as BR-2344). */
-function workRuleFiles(root: string, base: string): ReadonlySet<string> {
+export function workRuleFiles(root: string, base: string): ReadonlySet<string> {
   const out = new Set<string>();
   for (const call of [git(root, "diff", "--name-only", base, "--", "canon/rules"), git(root, "ls-files", "--others", "--exclude-standard", "--", "canon/rules")]) {
     if (!call.ok) continue;

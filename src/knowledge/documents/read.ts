@@ -132,6 +132,11 @@ export function readCorpus(root: string, types: readonly DocType[] = BUILTIN_TYP
         problems.push({ path: rel(full), message: links });
         continue;
       }
+      const lastExample = p.meta["last_example"];
+      if (lastExample !== undefined && !(typeof lastExample === "number" && Number.isInteger(lastExample) && lastExample > 0)) {
+        problems.push({ path: rel(full), message: "`last_example` must be a positive integer: the largest example number canon rewrite has given (BR-2664)" });
+        continue;
+      }
       // reason: a declared future change is part of the planned rule only; once active it is plain text again (BR-2496, D-127)
       const willAmend = p.meta["will_amend"];
       if (willAmend !== undefined && (!Array.isArray(willAmend) || willAmend.length === 0 || willAmend.some((x) => typeof x !== "string" || x.trim() === ""))) {
@@ -158,6 +163,7 @@ export function readCorpus(root: string, types: readonly DocType[] = BUILTIN_TYP
         ...(tags.feature !== undefined ? { feature: tags.feature } : {}),
         ...(Object.keys(links).length > 0 ? { links } : {}),
         ...(willAmend !== undefined ? { willAmend: (willAmend as string[]).map((x) => x.trim()) } : {}),
+        ...(lastExample !== undefined ? { lastExample: lastExample as number } : {}),
       });
     }
     for (const sub of listDirs(dir)) walk(`${domain}/${sub}`, domain);

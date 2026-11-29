@@ -32,7 +32,12 @@ interface Edit {
 type Outcome = { readonly kind: "edit"; readonly edit: Edit } | { readonly kind: "list"; readonly reason: string } | { readonly kind: "keep" };
 
 /** The conversion of one declared section: every item's outcome, given its draft and how it reads now. */
-type Converter = (items: readonly { readonly draft: Draft; readonly read: ReadItem }[]) => Outcome[];
+type Converter = (items: readonly { readonly draft: Draft; readonly read: ReadItem }[], context: Context) => Outcome[];
+
+/** What a conversion reads besides the section: a rule's `last_example`, 0 when it has none (BR-2664). */
+interface Context {
+  readonly lastExample: number;
+}
 
 const insertAt = (draft: Draft, insert: string): Outcome => {
   const first = draft.parts[0]!;
@@ -73,9 +78,15 @@ const options: Converter = (items) =>
     return "verdict" in found ? insertAt(draft, `[${found.verdict}] `) : { kind: "list", reason: found.reason };
   });
 
-/** A rule's `例子` (BR-2662): each unnumbered list item gets the next `[e<k>] ` after the largest number already there. */
-const examples: Converter = (items) => {
-  let next = Math.max(0, ...items.flatMap(({ read }) => (read.slots["example"] === undefined ? [] : [Number(read.slots["example"].slice(1))]))) + 1;
+/** The example numbers a rule's `例子` items carry (BR-2662). */
+const numbersOf = (items: readonly ReadItem[]): number[] => items.flatMap((read) => (read.slots["example"] === undefined ? [] : [Number(read.slots["example"].slice(1))]));
+
+/**
+ * A rule's `例子` (BR-2662): each unnumbered list item gets the next `[e<k>] ` after both `last_example` and the largest
+ * number already there, so a deleted example's number is never given to another (BR-2664, D-144).
+ */
+const examples: Converter = (items, context) => {
+  let next = Math.max(context.lastExample, ...numbersOf(items.map((i) => i.read))) + 1;
   return items.map(({ draft, read }) => {
     if (read.slots["example"] !== undefined) return { kind: "keep" };
     // reason: a line before the first list item may be an introduction or an example; only a person can tell (BR-2664)
@@ -137,6 +148,33 @@ function bodyStartOf(lines: readonly string[]): number {
   return close < 0 ? 0 : close + 1;
 }
 
+const LAST_EXAMPLE = /^last_example:\s*(\S*)\s*$/;
+
+/** A rule's `last_example` from its front matter lines, 0 when it has none (`canon check` refuses a bad one, BR-2664). */
+function lastExampleOf(lines: readonly string[], bodyStart: number): number {
+  for (const l of lines.slice(1, Math.max(0, bodyStart - 1))) {
+    const m = LAST_EXAMPLE.exec(l);
+    if (m) return Number(m[1]) || 0;
+  }
+  return 0;
+}
+
+/**
+ * Raises `last_example` to the largest number the rule's examples now carry, in place: only that line changes, or it is
+ * added at the front matter's end; a larger recorded number stays (BR-2664). Edits `lines`.
+ */
+function recordLastExample(lines: string[], bodyStart: number, declaration: ItemDeclaration): void {
+  if (bodyStart === 0) return;
+  const range = sectionRange(lines, bodyStart, "## 例子");
+  if (range === undefined) return;
+  const drafts = sectionDrafts(lines.slice(range.start, range.end).join("\n"), declaration);
+  const largest = Math.max(0, ...numbersOf(drafts.map((d) => readItem(d, declaration))));
+  if (largest <= lastExampleOf(lines, bodyStart)) return;
+  const at = lines.findIndex((l, i) => i > 0 && i < bodyStart - 1 && LAST_EXAMPLE.test(l));
+  if (at >= 0) lines[at] = `last_example: ${largest}`;
+  else lines.splice(bodyStart - 1, 0, `last_example: ${largest}`);
+}
+
 /** Every item and sub-item that does not read in full, with the line its first part is on (BR-2547, BR-2549). */
 function problems(drafts: readonly Draft[], items: readonly ReadItem[]): { line: number; raw: string; reason: string }[] {
   const out: { line: number; raw: string; reason: string }[] = [];
@@ -167,7 +205,7 @@ export function rewriteDocument(file: string, typeName: string, declarations: Re
     const edits: Edit[] = [];
     const listedLines = new Set<number>();
     if (converter !== undefined) {
-      converter(items).forEach((outcome, i) => {
+      converter(items, { lastExample: lastExampleOf(lines, bodyStart) }).forEach((outcome, i) => {
         const { draft, read } = items[i]!;
         if (outcome.kind === "edit") edits.push(outcome.edit);
         else if (outcome.kind === "list") {
@@ -191,9 +229,10 @@ export function rewriteDocument(file: string, typeName: string, declarations: Re
     }
     lines.splice(range.start, after.length, ...after);
   }
+  if (typeName === "rule" && declarations["例子"] !== undefined) recordLastExample(lines, bodyStart, declarations["例子"]);
   const text = lines.join("\n");
   if (typeName === "rule") {
-    const body = (t: string) => t.split("\n").slice(bodyStart).join("\n");
+    const body = (t: string) => t.split("\n").slice(bodyStartOf(t.split("\n"))).join("\n");
     // reason: a rewrite only adds or changes declared markers, which the hash leaves out; a moved hash is canon's own bug (BR-2664, BR-2236)
     if (behaviourHash(body(file)) !== behaviourHash(body(text))) throw new Error("canon bug: rewriting changed the rule's behaviour hash; nothing was written");
   }

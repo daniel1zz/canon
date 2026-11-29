@@ -140,6 +140,7 @@ const OWNED_BY: Readonly<Record<string, string>> = {
   shipped_at: "canon release ship",
   merged_into: "canon release drop --into",
   chore: "canon chore land",
+  last_example: "canon rewrite",
   release: "canon change link", feature: "canon change link", issues: "canon change link", depends_on: "canon change link", done_by: "canon change link --done-by",
 };
 
