@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { land } from "./land.ts";
-import { enter, enterGate, finishEntry, laneView, tryTurn } from "./queue/queue.ts";
+import { batchCandidates, enter, enterGate, finishEntry, laneView, tryTurn } from "./queue/queue.ts";
 import { lanesLine } from "../reminders/agenda.ts";
 import { selfProcess } from "../claims/liveness.ts";
 import { FAST, processReaper, project, sh, startNew, ws } from "../testkit.ts";
@@ -46,7 +46,8 @@ afterAll(() => {
 /**
  * The lane command of these tests: logs its start and end to `<sync>/log`, writes a JUnit report naming its lane's test
  * file, holds while `<sync>/hold-<lane>` exists until the test writes `<sync>/go-<lane>`, and fails (the test failing in
- * its report) when the tree has `game/fail-lane` or `game/flaky-lane`.
+ * its report) when the tree has `game/fail-lane` or `game/flaky-lane`; with `game/lane-breaks` it exits 1 with no failing
+ * test in its report, so only the lane's run fails, never a test file run alone.
  */
 const LANE_SH = [
   'lane="$1"; report="$2"; sync="$3"',
@@ -58,6 +59,7 @@ const LANE_SH = [
   'if [ -n "$fail" ]; then tc="<testcase classname=\\"c\\" name=\\"t\\" file=\\"$file\\"><failure message=\\"x\\"/></testcase>"; else tc="<testcase classname=\\"c\\" name=\\"t\\" file=\\"$file\\"/>"; fi',
   'printf "<testsuites><testsuite name=\\"s\\">%s</testsuite></testsuites>" "$tc" > "$report"',
   'echo "end $lane" >> "$sync/log"',
+  'if [ "$lane" = game ] && [ -e game/lane-breaks ]; then exit 1; fi',
   '[ -z "$fail" ]',
   "",
 ].join("\n");
@@ -77,8 +79,11 @@ const SELECT = [
   "",
 ].join("\n");
 
-/** A project with lanes game and tools whose commands are lane.sh, a before_land hook logging its stage, and a sync directory. */
-function laned(): { root: string; sync: string } {
+/**
+ * A project with lanes game and tools whose commands are lane.sh, a before_land hook logging its stage, and a sync
+ * directory; `extra` adds config lines (e.g. `land_batch_max: 4`).
+ */
+function laned(extra: readonly string[] = []): { root: string; sync: string } {
   const root = project();
   roots.push(root);
   const sync = mkdtempSync(join(tmpdir(), "canon-lane-sync-"));
@@ -101,6 +106,7 @@ function laned(): { root: string; sync: string } {
     "floor_max_age_minutes: 600",
     "hooks:",
     `  before_land: "echo \\"$CANON_HOOK_STAGE $CANON_LANE_BASE\\" >> ${sync}/hooks"`,
+    ...extra,
     'lane_shared_paths: ["docs/"]',
     "lanes:",
     "  - name: game",
@@ -467,5 +473,209 @@ describe("only the affected lanes pause while main is failing (BR-2677)", () => 
     if (before.out.kind === "refused") expect(before.out.message).toContain(`the fix is ${fix.change}, not landed yet`);
     expect((await landHere(fix.worktree)).out.kind).toBe("landed");
     expect((await landHere(other.worktree)).out.kind).toBe("landed");
+  });
+});
+
+describe("landings in one lane occupying the same lanes are tested together (BR-2678)", () => {
+  /** Holds lane `lane` with an entry of this process until the returned function finishes it, so landings queue behind it. */
+  function holdLane(root: string, lane: string) {
+    const db = ws(root).db;
+    const holder = enter(db, `/wt/holder-${lane}`, null, "agent:x", selfProcess() ?? undefined, false, [lane]).id;
+    expect(tryTurn(db, holder).mine).toBe(true);
+    return () => finishEntry(db, holder, "landed", "x");
+  }
+  const queued = (root: string, subjects: string[]) => () => subjects.every((s) => events(root, "queue.enter").some((e) => e.subject === s));
+
+  test("BR-2678: the queue behind a leader is its lane's: other lanes are passed over, the first entry with other lanes stops the batch", () => {
+    const root = project();
+    const db = ws(root).db;
+    const me = selfProcess() ?? undefined;
+    const add = (lanes: string[] | undefined) => enter(db, `/wt/${Math.random()}`, null, "agent:a", me, false, lanes).id;
+    const lead = add(["game"]);
+    const tools = add(["tools"]);
+    const game1 = add(["game"]);
+    const both = add(["game", "tools"]);
+    add(["game"]);
+    expect(tryTurn(db, lead).mine).toBe(true);
+    expect(tryTurn(db, tools).mine).toBe(true);
+    expect(batchCandidates(db, lead, 10, undefined, undefined, ["game"]).map((c) => c.id)).toEqual([game1]);
+    expect(both).toBeGreaterThan(game1);
+    // an entry queued without lanes holds every lane, so it stops the batch too
+    const root2 = project();
+    const db2 = ws(root2).db;
+    const lead2 = enter(db2, "/wt/l", null, "agent:a", me, false, ["game"]).id;
+    enter(db2, "/wt/o", null, "agent:a", me, false, undefined);
+    enter(db2, "/wt/g", null, "agent:a", me, false, ["game"]);
+    expect(tryTurn(db2, lead2).mine).toBe(true);
+    expect(batchCandidates(db2, lead2, 10, undefined, undefined, ["game"])).toEqual([]);
+  });
+
+  test("BR-2678: two real landings in game run game's command once on the chain's top and both land; the member's land.ok has batched_by", async () => {
+    const { root, sync } = laned(["land_batch_max: 4"]);
+    const a = change(root, "Game A", { "game/a.gd": "a\n" });
+    const b = change(root, "Game B", { "game/b.gd": "b\n" });
+    const release = holdLane(root, "game");
+    const first = landProcess(a.worktree);
+    await until(queued(root, [a.change]));
+    const second = landProcess(b.worktree);
+    await until(queued(root, [a.change, b.change]));
+    release();
+    const [ra, rb] = await Promise.all([first, second]);
+    expect(ra.code).toBe(0);
+    expect(rb.code).toBe(0);
+    expect(lines(join(sync, "log"))).toEqual(["start game", "end game"]);
+    expect(events(root, "batch.start")).toMatchObject([{ subject: a.change, members: [{ change: b.change }] }]);
+    const ok = events(root, "land.ok");
+    const leader = ok.find((e) => e.subject === a.change)!;
+    const member = ok.find((e) => e.subject === b.change)!;
+    expect(leader).toMatchObject({ lanes: ["game"], floor_deferred: true, lane_runs: 1 });
+    expect(member).toMatchObject({ lanes: ["game"], floor_deferred: true, lane_base: leader["lane_base"] });
+    expect(typeof member["batched_by"]).toBe("number");
+    // each keeps its own commits: the member's sits on the leader's, and main is the chain's top
+    expect(member["base"]).toBe(leader["sha"]);
+    expect(sh(root, "rev-parse", "main")).toBe(member["sha"] as string);
+    expect(events(root, "gate.ok")).toHaveLength(1);
+    expect(sh(b.worktree, "rev-parse", "HEAD")).toBe(member["sha"] as string);
+  });
+
+  test("BR-2678: a landing occupying game and tools does not join a game-only leader's batch; without land_batch_max each lands alone", async () => {
+    const { root, sync } = laned(["land_batch_max: 4"]);
+    const a = change(root, "Game", { "game/a.gd": "a\n" });
+    const b = change(root, "Both", { "game/b.gd": "b\n", "tools/b.py": "b\n" });
+    const release = holdLane(root, "game");
+    const first = landProcess(a.worktree);
+    await until(queued(root, [a.change]));
+    const second = landProcess(b.worktree);
+    await until(queued(root, [a.change, b.change]));
+    release();
+    const [ra, rb] = await Promise.all([first, second]);
+    expect(ra.code).toBe(0);
+    expect(rb.code).toBe(0);
+    expect(events(root, "batch.start")).toEqual([]);
+    expect(lines(join(sync, "log"))).toEqual(["start game", "end game", "start game", "end game", "start tools", "end tools"]);
+
+    const plain = laned();
+    const c = change(plain.root, "Game C", { "game/c.gd": "c\n" });
+    const d = change(plain.root, "Game D", { "game/d.gd": "d\n" });
+    const free = holdLane(plain.root, "game");
+    const third = landProcess(c.worktree);
+    await until(queued(plain.root, [c.change]));
+    const fourth = landProcess(d.worktree);
+    await until(queued(plain.root, [c.change, d.change]));
+    free();
+    const [rc, rd] = await Promise.all([third, fourth]);
+    expect([rc.code, rd.code]).toEqual([0, 0]);
+    expect(events(plain.root, "batch.start")).toEqual([]);
+    expect(lines(join(plain.sync, "log"))).toEqual(["start game", "end game", "start game", "end game"]);
+  });
+
+  test("BR-2678 BR-2173: a member whose addition makes game's command fail is found by prefix bisection and refused with check; the one ahead lands, the one behind lands after", async () => {
+    const { root, sync } = laned(["land_batch_max: 4"]);
+    const a = change(root, "Good A", { "game/a.gd": "a\n" });
+    const b = change(root, "Bad B", { "game/lane-breaks": "x\n" });
+    const c = change(root, "Good C", { "game/c.gd": "c\n" });
+    const release = holdLane(root, "game");
+    const pa = landProcess(a.worktree);
+    await until(queued(root, [a.change]));
+    const pb = landProcess(b.worktree);
+    await until(queued(root, [a.change, b.change]));
+    const pc = landProcess(c.worktree);
+    await until(queued(root, [a.change, b.change, c.change]));
+    release();
+    const [ra, rb, rc] = await Promise.all([pa, pb, pc]);
+    expect(ra.code).toBe(0);
+    expect(rb.code).toBe(1);
+    expect(rb.out + rb.err).toContain(`a lane's command failed once ${b.change} joined the batch of ${a.change}`);
+    expect(rb.out + rb.err).toContain("lane game:");
+    expect(rc.code).toBe(0);
+    expect(events(root, "land.refuse").find((e) => e.subject === b.change)).toMatchObject({ reason: "check" });
+    // the top (A+B+C) fails, A alone passes, A+B fails: three runs in the batch, then C alone once more
+    expect(events(root, "batch.fail")).toMatchObject([{ subject: a.change, lane_runs: 3 }]);
+    expect(lines(join(sync, "log")).filter((l) => l === "start game")).toHaveLength(4);
+    const drops = events(root, "batch.drop");
+    expect(drops.find((d) => d.subject === b.change)).toMatchObject({ reason: "lane-command" });
+    expect(drops.find((d) => d.subject === c.change)).toMatchObject({ reason: "behind" });
+    const ok = events(root, "land.ok").map((e) => e.subject);
+    expect(ok).toEqual([a.change, c.change]);
+  });
+
+  test("BR-2678 BR-2674: a member that occupies other lanes once on the chain goes back to the queue and lands on its own turn in all its lanes", async () => {
+    const { root, sync } = laned(["land_batch_max: 4"]);
+    const a = change(root, "Tools A", { "tools/a.py": "a\n" });
+    const b = change(root, "Tools B", { "tools/special.py": "s\n" });
+    const release = holdLane(root, "tools");
+    const first = landProcess(a.worktree);
+    await until(queued(root, [a.change]));
+    const second = landProcess(b.worktree);
+    await until(queued(root, [a.change, b.change]));
+    // reason: main's test_select_command now picks a game test for tools/special.py, so B occupies game too on the chain
+    writeFileSync(join(root, "select.sh"), readFileSync(join(root, "select.sh"), "utf8").replace("exit 0", 'case "$paths" in *tools/special*) printf "game/tests/a_test.gd\\tgame\\n";; esac\nexit 0'));
+    sh(root, "commit", "-qam", "special picks game");
+    release();
+    const [ra, rb] = await Promise.all([first, second]);
+    expect(ra.code).toBe(0);
+    expect(rb.code).toBe(0);
+    expect(events(root, "batch.drop")).toMatchObject([{ subject: b.change, reason: "lanes-differ", lanes: ["game", "tools"] }]);
+    expect(events(root, "land.ok").find((e) => e.subject === b.change)).toMatchObject({ lanes: ["game", "tools"] });
+    expect(events(root, "land.ok").find((e) => e.subject === b.change)).not.toHaveProperty("batched_by");
+    expect(lines(join(sync, "log"))).toEqual(["start tools", "end tools", "start game", "end game", "start tools", "end tools"]);
+  });
+
+  test("BR-2678 BR-2676: main moving without touching game while the batch tests rebases the whole chain in the gate, checks its top again, and both land", async () => {
+    const { root, sync } = laned(["land_batch_max: 4"]);
+    const a = change(root, "Game A", { "game/a.gd": "a\n" });
+    const b = change(root, "Game B", { "game/b.gd": "b\n" });
+    const release = holdLane(root, "game");
+    const first = landProcess(a.worktree);
+    await until(queued(root, [a.change]));
+    const second = landProcess(b.worktree);
+    await until(queued(root, [a.change, b.change]));
+    writeFileSync(join(sync, "hold-game"), "");
+    release();
+    await until(() => existsSync(join(sync, "started-game")));
+    // reason: docs/ is a shared path, so this main change touches no lane: the gate rebases the chain and checks it again
+    commitFile(root, "docs/guide.md", "# guide\n");
+    const moved = sh(root, "rev-parse", "main");
+    writeFileSync(join(sync, "go-game"), "");
+    const [ra, rb] = await Promise.all([first, second]);
+    expect(ra.code).toBe(0);
+    expect(rb.code).toBe(0);
+    expect(events(root, "gate.ok")).toMatchObject([{ rechecked: true, base: moved }]);
+    const ok = events(root, "land.ok");
+    const leader = ok.find((e) => e.subject === a.change)!;
+    const member = ok.find((e) => e.subject === b.change)!;
+    expect(leader["base"]).toBe(moved);
+    expect(member["base"]).toBe(leader["sha"]);
+    expect(sh(root, "rev-parse", "main")).toBe(member["sha"] as string);
+    expect(sh(root, "show", "--format=", "--name-only", "main")).toContain("game/b.gd");
+    expect(lines(join(sync, "log")).filter((l) => l === "start game")).toHaveLength(1);
+  });
+
+  test("BR-2678 BR-2676: main gaining a game change while the batch tests makes the whole batch's result stale; it goes back to the head of game, is tested again and both land", async () => {
+    const { root, sync } = laned(["land_batch_max: 4"]);
+    const a = change(root, "Game A", { "game/a.gd": "a\n" });
+    const b = change(root, "Game B", { "game/b.gd": "b\n" });
+    const release = holdLane(root, "game");
+    const first = landProcess(a.worktree);
+    await until(queued(root, [a.change]));
+    const second = landProcess(b.worktree);
+    await until(queued(root, [a.change, b.change]));
+    writeFileSync(join(sync, "hold-game"), "");
+    release();
+    await until(() => existsSync(join(sync, "started-game")));
+    // reason: written to main without a landing, the only way main gains a game change while this batch holds game
+    commitFile(root, "game/z.gd", "z\n");
+    const moved = sh(root, "rev-parse", "main");
+    writeFileSync(join(sync, "go-game"), "");
+    const [ra, rb] = await Promise.all([first, second]);
+    expect(ra.code).toBe(0);
+    expect(rb.code).toBe(0);
+    expect(events(root, "gate.stale")).toMatchObject([{ subject: a.change, lane: "game", path: "game/z.gd" }]);
+    expect(events(root, "batch.end").map((e) => e["leader"])).toEqual(["redo", "landed"]);
+    expect(events(root, "batch.drop")).toMatchObject([{ subject: b.change, reason: "stale" }]);
+    const ok = events(root, "land.ok");
+    expect(ok.find((e) => e.subject === a.change)).toMatchObject({ lane_base: moved, base: moved });
+    expect(ok.find((e) => e.subject === b.change)).toMatchObject({ lane_base: moved });
+    expect(lines(join(sync, "log")).filter((l) => l === "start game")).toHaveLength(2);
   });
 });

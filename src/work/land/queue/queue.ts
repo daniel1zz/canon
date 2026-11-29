@@ -128,14 +128,26 @@ export interface Turn {
   readonly batched?: { readonly leader: number; readonly head: string };
   /** The leader landed this entry in its batch: `sha` is the commit of this change on main (BR-2172). */
   readonly landedBy?: { readonly leader: number; readonly sha: string; readonly head: string };
-  /** The leader refused this entry in its batch: the floor failed once this change joined the chain (BR-2173). */
-  readonly refusedBy?: { readonly leader: number; readonly reason: "floor"; readonly message: string };
+  /** The leader refused this entry in its batch: the floor (BR-2173), or with lanes a lane's command (BR-2678), failed once this change joined the chain. */
+  readonly refusedBy?: { readonly leader: number; readonly reason: BatchRefusalReason; readonly message: string };
   /** With lanes, how many entries ahead hold each lane this entry occupies, in its own lane order (BR-2674). */
   readonly aheadIn?: readonly { readonly lane: string; readonly ahead: number }[];
 }
 
 /** How a batch refusal is kept in the queue row's `result`, so the member's own lander can read it back (BR-2173). */
 const REFUSED_IN_BATCH = "refused in batch: ";
+/** The same for a lane's command failing in a lane batch, which refuses with `check` like a lane failing alone (BR-2678, BR-2675). */
+const REFUSED_IN_LANE_BATCH = "refused in lane batch: ";
+
+/** Why a leader refused a member in its batch: its floor (BR-2173) or a lane's command (BR-2678). */
+export type BatchRefusalReason = "floor" | "check";
+
+/** The refusal a queue row's `result` holds when a leader refused it in its batch, if it does. */
+function readBatchRefusal(result: string | null): { readonly reason: BatchRefusalReason; readonly message: string } | undefined {
+  if (result?.startsWith(REFUSED_IN_BATCH)) return { reason: "floor", message: result.slice(REFUSED_IN_BATCH.length) };
+  if (result?.startsWith(REFUSED_IN_LANE_BATCH)) return { reason: "check", message: result.slice(REFUSED_IN_LANE_BATCH.length) };
+  return undefined;
+}
 
 /**
  * Who lands first among waiting entries: the tier first (BR-2605, D-155), P0 before P1, P2 and P3; within a tier the
@@ -212,7 +224,8 @@ export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, 
     // A stale time of 0 has no window to be frozen for: every heartbeat is older than it, so the grace never applies.
     const frozen = staleMs > 0 && !!own && own.heartbeat < iso(new Date(now().getTime() - staleMs));
     if (own?.state === "landed" && own.batch !== null && own.result && own.head) return { mine: false, ahead: 0, landedBy: { leader: own.batch, sha: own.result, head: own.head } };
-    if (own?.state === "failed" && own.batch !== null && own.result?.startsWith(REFUSED_IN_BATCH)) return { mine: false, ahead: 0, refusedBy: { leader: own.batch, reason: "floor", message: own.result.slice(REFUSED_IN_BATCH.length) } };
+    const refusedInBatch = own?.state === "failed" && own.batch !== null ? readBatchRefusal(own.result) : undefined;
+    if (refusedInBatch) return { mine: false, ahead: 0, refusedBy: { leader: own!.batch!, ...refusedInBatch } };
     // reason: a batched entry stays 'waiting' with `batch` set, since the state column's CHECK constraint predates batches (D-26).
     // A member the leader has locked in just before moving main is 'landing' with `batch` set (BR-2172, issue #42).
     if ((own?.state === "waiting" || own?.state === "landing") && own.batch !== null && own.head) {
@@ -419,18 +432,26 @@ export interface BatchCandidate {
  * that may not, so no entry is tested ahead of an earlier one (BR-2020, BR-2172). An entry that took its kept place
  * back while the leader held the turn is earlier in order than the leader, and comes first (BR-2178).
  */
-export function batchCandidates(db: CoordDb, leader: number, max: number, staleMs = QUEUE_STALE_MS, priority: Priority = NO_PRIORITY): BatchCandidate[] {
+export function batchCandidates(db: CoordDb, leader: number, max: number, staleMs = QUEUE_STALE_MS, priority: Priority = NO_PRIORITY, lanes?: readonly string[]): BatchCandidate[] {
   const rows = db.db
-    .query<{ id: number; worktree: string; subject: string | null; state: string; batch: number | null; solo: number | null; heartbeat: string; pid: number | null; pid_start: string | null }, [number]>(
-      "SELECT id, worktree, subject, state, batch, solo, heartbeat, pid, pid_start FROM queue WHERE id != ? AND state IN ('waiting','landing') ORDER BY id",
+    .query<{ id: number; worktree: string; subject: string | null; state: string; batch: number | null; solo: number | null; heartbeat: string; pid: number | null; pid_start: string | null; lanes: string | null }, [number]>(
+      "SELECT id, worktree, subject, state, batch, solo, heartbeat, pid, pid_start, lanes FROM queue WHERE id != ? AND state IN ('waiting','landing') ORDER BY id",
     )
     .all(leader)
     // reason: members are taken in landing order, priorities included, so none is tested ahead of one that lands before it (BR-2232).
     .sort((a, b) => (landsBefore(a, b, priority) ? -1 : landsBefore(b, a, priority) ? 1 : 0));
   const fresh = iso(new Date(now().getTime() - staleMs));
   const out: BatchCandidate[] = [];
+  const same = (raw: string | null) => {
+    const l = laneList(raw);
+    return l !== null && lanes !== undefined && l.length === lanes.length && l.every((x) => lanes.includes(x));
+  };
   for (const r of rows) {
     if (out.length >= max) break;
+    // reason: with lanes the queue behind the leader is its lane's: an entry sharing no lane with it is in another lane's
+    // queue and is passed over; one sharing a lane but not exactly the same lanes stops the batch, so none overtakes it (BR-2678, BR-2674)
+    if (lanes !== undefined && !sharesLane(lanes, laneList(r.lanes))) continue;
+    if (lanes !== undefined && !same(r.lanes)) break;
     if (r.state !== "waiting" || r.batch !== null || r.solo !== 0 || r.heartbeat < fresh || r.pid === null || r.pid_start === null) break;
     if (isGone({ pid: r.pid, start: r.pid_start }) !== false) break;
     out.push({ id: r.id, worktree: r.worktree, subject: r.subject });
@@ -452,17 +473,18 @@ export function leaveBatch(db: CoordDb, entryId: number): boolean {
 }
 
 /** The batch refusal a leader left on this entry, if any (BR-2173): the message its own lander reports. */
-export function batchRefusal(db: CoordDb, entryId: number): string | undefined {
+export function batchRefusal(db: CoordDb, entryId: number): { readonly reason: BatchRefusalReason; readonly message: string } | undefined {
   const r = db.db.query<{ state: string; result: string | null }, [number]>("SELECT state, result FROM queue WHERE id = ?").get(entryId);
-  return r?.state === "failed" && r.result?.startsWith(REFUSED_IN_BATCH) ? r.result.slice(REFUSED_IN_BATCH.length) : undefined;
+  return r?.state === "failed" ? readBatchRefusal(r.result) : undefined;
 }
 
 /**
- * Refuses a member of `leader`'s batch whose addition made the floor fail (BR-2173); its own lander reads the message
- * back on its next try for the turn. False when it had left the batch meanwhile.
+ * Refuses a member of `leader`'s batch whose addition made the floor (BR-2173) or a lane's command (`check`, BR-2678)
+ * fail; its own lander reads the message back on its next try for the turn. False when it had left the batch meanwhile.
  */
-export function refuseInBatch(db: CoordDb, leader: number, entryId: number, message: string): boolean {
-  return db.db.query("UPDATE queue SET state = 'failed', result = ? WHERE id = ? AND state = 'waiting' AND batch = ?").run(`${REFUSED_IN_BATCH}${message}`, entryId, leader).changes > 0;
+export function refuseInBatch(db: CoordDb, leader: number, entryId: number, message: string, reason: BatchRefusalReason = "floor"): boolean {
+  const prefix = reason === "check" ? REFUSED_IN_LANE_BATCH : REFUSED_IN_BATCH;
+  return db.db.query("UPDATE queue SET state = 'failed', result = ? WHERE id = ? AND state = 'waiting' AND batch = ?").run(`${prefix}${message}`, entryId, leader).changes > 0;
 }
 
 /** Whether an entry is still in a batch (not killed or abandoned meanwhile). */

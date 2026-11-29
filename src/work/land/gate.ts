@@ -14,10 +14,12 @@ type Reason = Extract<LandOutcome, { kind: "refused" }>["reason"];
 
 /** How a landing left the gate (BR-2676). */
 export type GateResult =
-  | { readonly kind: "moved"; readonly base: string; readonly head: string; readonly snapshots: Extract<GuardedMove, { kind: "moved" }>["snapshots"] }
-  /** Main gained a change that touches one of its lanes since the lane test base: the segment is redone. */
+  /** `head` is the landing's own commit on main; `top` is what main moved to, the chain's top for a batch, else `head`. */
+  | { readonly kind: "moved"; readonly base: string; readonly head: string; readonly top: string; readonly snapshots: Extract<GuardedMove, { kind: "moved" }>["snapshots"] }
+  /** Main gained a change that touches one of its lanes since the lane test base, or a batch's chain no longer stands as tested: the segment is redone. */
   | { readonly kind: "stale" }
-  | { readonly kind: "refused"; readonly reason: Reason; readonly message: string; readonly findings?: readonly Finding[] }
+  /** `staleSubject` is the landing whose delegation epoch changed just before main moved (BR-2501); `moving` is a failed compare-and-swap itself. */
+  | { readonly kind: "refused"; readonly reason: Reason; readonly message: string; readonly findings?: readonly Finding[]; readonly staleSubject?: string | null; readonly moving?: true }
   /** Another lander marked this entry abandoned while it was silent (BR-2144). */
   | { readonly kind: "lost"; readonly state: string };
 
@@ -33,6 +35,23 @@ export interface GateInput {
   readonly held: readonly string[];
   readonly running: Running;
   readonly me: WorkerLanding;
+  /** The members this landing tested with it in its lane, when it leads a lane batch (BR-2678). */
+  readonly batch?: GateBatch;
+}
+
+/** A lane batch at the gate (BR-2678): the whole chain is judged and moves main at once. */
+export interface GateBatch {
+  /** The temporary worktree holding the chain; canon check and before_land run again in it, on the chain's top. */
+  readonly dir: string;
+  /** The chain's top as its lanes tested it. */
+  readonly top: string;
+  /** Puts the members back on top of the leader's rebased commit `leader`, in order: the new top, or why the chain no longer stands. */
+  readonly restack: (leader: string) => { readonly kind: "ok"; readonly top: string } | { readonly kind: "redo"; readonly why: string };
+  /** Locks the members in just before main moves (BR-2172); false with why when one changed or left while the batch waited. */
+  readonly lock: () => { readonly ok: true } | { readonly ok: false; readonly why: string };
+  readonly unlock: () => void;
+  /** Every landing of the chain, the leader first, for the delegation check as main moves (BR-2501). */
+  readonly landers: readonly WorkerLanding[];
 }
 
 /**
@@ -60,7 +79,14 @@ export async function throughGate(ws: Workspace, say: Say, g: GateInput): Promis
   }
   let onto = g.laneBase;
   let head = g.head;
+  let top = g.batch?.top ?? g.head;
   let rechecked = false;
+  // reason: a lane batch whose chain no longer stands as tested goes back to the head of its lane as a whole, like a stale result (BR-2678)
+  const redo = (why: string, now: string): GateResult => {
+    say(`canon: gate: ${why}; the batch goes back to the head of its lane to redo its segment (BR-2678)`);
+    ws.db.event(ws.actor, "gate.stale", g.subject, { entry: g.entry, why, lane_base: g.laneBase, main: now, ms: Date.now() - t0 });
+    return { kind: "stale" };
+  };
   for (;;) {
     const tip = git(g.wt, "rev-parse", main);
     if (!tip.ok) return { kind: "refused", reason: "environment", message: tip.error.message };
@@ -81,6 +107,12 @@ export async function throughGate(ws: Workspace, say: Say, g: GateInput): Promis
       if (!rebased.ok) return { kind: "refused", reason: "environment", message: rebased.error.message };
       head = rebased.value;
       onto = now;
+      top = head;
+      if (g.batch) {
+        const stacked = g.batch.restack(head);
+        if (stacked.kind === "redo") return redo(stacked.why, now);
+        top = stacked.top;
+      }
     }
     if (now !== g.laneBase) {
       // reason: the lanes are main's as it is now, as when the landing queued (BR-2672)
@@ -94,23 +126,31 @@ export async function throughGate(ws: Workspace, say: Say, g: GateInput): Promis
         return { kind: "stale" };
       }
       say(`canon: gate: ${main} moved since the lane test base ${g.laneBase.slice(0, 9)} without touching ${g.held.length > 0 ? `lane(s) ${g.held.join(", ")}` : "any lane this landing occupies"}; running canon check and before_land again on the rebased tree`);
-      const again = await gateRecheck(ws, say, { wt: g.wt, main: now, head, laneBase: g.laneBase, subject: g.subject, branch: g.branch, running: g.running });
+      // reason: a lane batch is checked again once, on the chain's top: that tree becomes main (BR-2678, BR-2676)
+      const again = await gateRecheck(ws, say, { wt: g.batch?.dir ?? g.wt, main: now, head: top, laneBase: g.laneBase, subject: g.subject, branch: g.branch, running: g.running });
+      // reason: on a batch's top the failure may be any member's, and D-42 refuses only the one at fault: the batch redoes its
+      // segment on this main, where each member's own steps on its link find which one it is (BR-2678, BR-2173)
+      if (!again.ok && g.batch) return redo(`canon check or before_land failed on the chain's top rebased onto ${main} ${now.slice(0, 9)} (${again.reason})`, now);
       if (!again.ok) return { kind: "refused", reason: again.reason, message: again.message, ...(again.findings ? { findings: again.findings } : {}) };
       rechecked = true;
     }
     // reason: a lander silent past the stale time may have been skipped meanwhile; it must not move main (BR-2144)
     const held = holdsTurn(ws.db, g.entry);
     if (!held.held) return { kind: "lost", state: held.state };
-    const moved = moveMainGuarded(ws, now, head, [g.me]);
-    if (moved.kind === "stale") return { kind: "refused", reason: "delegation", message: moved.message };
+    // reason: a member that changed or left while the batch waited at the gate is no longer what was tested (BR-2106, BR-2678)
+    const locked = g.batch?.lock();
+    if (locked && !locked.ok) return redo(locked.why, now);
+    const moved = moveMainGuarded(ws, now, top, g.batch?.landers ?? [g.me]);
+    if (moved.kind !== "moved") g.batch?.unlock();
+    if (moved.kind === "stale") return { kind: "refused", reason: "delegation", message: moved.message, staleSubject: moved.subject };
     // reason: main moved without the gate (an automatic revert, BR-2536) between the read and the swap: start over from the rebase (BR-2676)
     const after = moved.kind === "failed" && moved.reason === "main-moved" ? git(g.wt, "rev-parse", main) : undefined;
     if (after?.ok && after.value !== now) {
       say(`canon: gate: ${main} moved while this landing was in the gate; starting over from the rebase`);
       continue;
     }
-    if (moved.kind === "failed") return { kind: "refused", reason: moved.reason, message: moved.message };
+    if (moved.kind === "failed") return { kind: "refused", reason: moved.reason, message: moved.message, moving: true };
     ws.db.event(ws.actor, "gate.ok", g.subject, { entry: g.entry, lanes: [...g.held], lane_base: g.laneBase, base: now, ms: Date.now() - t0, rechecked });
-    return { kind: "moved", base: now, head, snapshots: moved.snapshots };
+    return { kind: "moved", base: now, head, top, snapshots: moved.snapshots };
   }
 }

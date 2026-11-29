@@ -21,9 +21,10 @@ export interface LaneFailure {
  * (BR-2675). Each waits for the machine load like the landing's other tests (BR-2630) and takes no full-run slot
  * (BR-2576, D-174); a command with `{report}` that fails has its failing test files run once more alone with
  * `test_command` (BR-2303), and when all of them pass the lane passes and they are recorded as flaky (BR-2534). The first
- * lane that fails ends it: the later lanes do not run.
+ * lane that fails ends it: the later lanes do not run. `tag` names the logs of one run of a lane batch's chain apart, so a
+ * prefix tested while bisecting keeps its own log (BR-2678).
  */
-export async function runLanes(ws: Workspace, say: Say, v: { wt: string; entry: number; subject: string | null; lanes: readonly Lane[]; running: Running }): Promise<LaneFailure | undefined> {
+export async function runLanes(ws: Workspace, say: Say, v: { wt: string; entry: number; subject: string | null; lanes: readonly Lane[]; running: Running; tag?: string }): Promise<LaneFailure | undefined> {
   const config = readConfig(v.wt);
   if (!config.ok) return { lane: v.lanes[0]?.name ?? "", message: `the lanes' commands cannot run: canon/config.yaml of the landing tree cannot be read: ${config.error.message}` };
   for (const lane of v.lanes) {
@@ -32,7 +33,7 @@ export async function runLanes(ws: Workspace, say: Say, v: { wt: string; entry: 
     // background floor holding the slot would stop every lane (BR-2630, BR-2576, D-174)
     const gated = await v.running.gate?.();
     if (gated && !gated.ok) return { lane: lane.name, message: `lane ${lane.name}: ${gated.error.message}` };
-    const log = join(dirname(ws.db.db.filename), "logs", `land-${v.entry}-lane-${lane.name}.log`);
+    const log = join(dirname(ws.db.db.filename), "logs", `land-${v.entry}-lane-${lane.name}${v.tag ?? ""}.log`);
     mkdirSync(dirname(log), { recursive: true });
     const fd = openSync(log, "w");
     const notes: string[] = [];
@@ -68,7 +69,7 @@ export async function runLanes(ws: Workspace, say: Say, v: { wt: string; entry: 
       }
     }
     const ms = Math.round(performance.now() - t0);
-    ws.db.event(ws.actor, "lane.test", v.subject, { entry: v.entry, lane: lane.name, command: lane.command, ms, exit: code, log, ...(flaky.length > 0 ? { flaky } : {}) });
+    ws.db.event(ws.actor, "lane.test", v.subject, { entry: v.entry, lane: lane.name, command: lane.command, ms, exit: code, log, ...(v.tag !== undefined ? { batch: true } : {}), ...(flaky.length > 0 ? { flaky } : {}) });
     if (flaky.length > 0) {
       const sha = git(v.wt, "rev-parse", "HEAD");
       ws.db.event(ws.actor, "floor.flaky", v.subject, { sha: sha.ok ? sha.value : null, files: flaky, log, lane: lane.name });

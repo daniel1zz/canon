@@ -216,7 +216,7 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
       // so its close commit is taken back here as the refusal would have done (BR-2173, BR-2018, #98).
       const refused = batchRefusal(ws.db, entry);
       if (refused !== undefined) {
-        ws.db.event(ws.actor, "land.refuse", subject, { reason: "floor", message: refused.slice(0, 2000), signal });
+        ws.db.event(ws.actor, "land.refuse", subject, { reason: refused.reason, message: refused.message.slice(0, 2000), signal });
         if (close) reopen(wt, close, say);
       }
     }
@@ -610,6 +610,23 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
     const batched = await landBatch(ws, opts, say, { ...t, base: base.value, head: tested.value, before: before.value });
     if (batched?.kind === "landed") return finishLanding(ws, opts, say, { entry, subject, sha: tested.value });
     if (batched?.kind === "lost") return batched.outcome;
+    // reason: only a lane batch goes back from the gate (BR-2678); without lanes this cannot happen, and saying so beats a silent retry
+    if (batched?.kind === "again") return refuse("environment", "a batch without lanes went back to redo a lane segment, which only a lane batch does");
+    if (batched) return refuse(batched.reason, batched.message, batched.findings);
+  }
+  // reason: with lanes the entries right behind it in its lane that occupy exactly its lanes are tested with it, each lane's
+  // command once on the chain's top (BR-2678); an entry holding no lane runs no lane command, so there is nothing to share
+  if (ws.config.landBatchMax > 1 && held !== undefined && held.length > 0 && laneConfig?.ok && laneConfig.value) {
+    const batched = await landBatch(ws, opts, say, { ...t, base: base.value, head: tested.value, before: before.value, lanes: { config: laneConfig.value, held } });
+    if (batched?.kind === "landed") return finishLanding(ws, opts, say, { entry, subject, sha: batched.sha ?? tested.value });
+    if (batched?.kind === "lost") return batched.outcome;
+    if (batched?.kind === "again") {
+      // reason: the gate sent the batch back to the head of its lane: redone from the branch as it was, like a stale result (BR-2676, BR-2244)
+      const back = putBack(wt, before.value, t.close, stampedBefore);
+      if (!back.ok) return refuse("environment", `the lane batch went back to redo its segment and the worktree could not be put back to ${before.value.slice(0, 9)}: ${back.error.message}`);
+      if (!requeue(ws.db, entry, held)) return lostTurn(ws, subject, wt, holdsTurn(ws.db, entry).state, "before-main");
+      return "again";
+    }
     if (batched) return refuse(batched.reason, batched.message, batched.findings);
   }
 

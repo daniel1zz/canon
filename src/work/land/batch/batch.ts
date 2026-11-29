@@ -14,6 +14,10 @@ import { batchCandidates, finishEntry, holdsTurn, inBatch, joinBatch, landBatche
 import { lostTurn, priorityNow } from "../queue/wait.ts";
 import { ownDiffId, rebaseInProgress } from "../worktree-state.ts";
 import { closeRetired } from "../../../knowledge/review/findings/findings.ts";
+import { classify, laneNames, type LaneConfig } from "../lanes.ts";
+import { runLanes } from "../lane-tests.ts";
+import { throughGate, type GateBatch } from "../gate.ts";
+import { ensureWatcher } from "../../watch/watch.ts";
 
 /** The temporary worktree a batch led by queue entry `entry` is tested in. */
 export const batchDir = (ws: Workspace, entry: number) => join(dirname(ws.db.db.filename), "batch", String(entry));
@@ -38,13 +42,18 @@ interface Link {
  * `steps` and `rebase` are the member's own; `floor` is the change whose addition made the floor fail; `behind` is sent
  * back only because one ahead of it left; `changed` is a worktree that moved after joining; `lander-gone` is a member
  * whose lander ended; `leader-refused` and `leader-lost-turn` end the batch for the leader; `batch-failed` is a batch
- * that could not be tested or locked (see `batch.fail`); `main-not-moved` is a lost compare-and-swap on main.
+ * that could not be tested or locked (see `batch.fail`); `main-not-moved` is a lost compare-and-swap on main. In a lane
+ * batch (BR-2678): `lane-command` is the change whose addition made a lane's command fail, `lanes-differ` a member that
+ * occupies other lanes on the chain than the leader, and `stale` a batch sent back from the gate to redo its segment.
  */
-export type DropReason = "steps" | "rebase" | "floor" | "behind" | "changed" | "lander-gone" | "leader-refused" | "leader-lost-turn" | "batch-failed" | "main-not-moved";
+export type DropReason = "steps" | "rebase" | "floor" | "behind" | "changed" | "lander-gone" | "leader-refused" | "leader-lost-turn" | "batch-failed" | "main-not-moved" | "lane-command" | "lanes-differ" | "stale";
 
 /** What a batch did for its leader (BR-2172, BR-2173). */
 export type BatchOutcome =
-  | { readonly kind: "landed" }
+  /** `sha` is the leader's own commit on main when the gate rebased it (BR-2678); without lanes it is the leader's tested HEAD. */
+  | { readonly kind: "landed"; readonly sha?: string }
+  /** A lane batch the gate sent back to the head of its lane: the leader redoes its segment (BR-2678, BR-2676). */
+  | { readonly kind: "again" }
   | { readonly kind: "refused"; readonly reason: Extract<LandOutcome, { kind: "refused" }>["reason"]; readonly message: string; readonly findings?: StepFailure["findings"] }
   | { readonly kind: "lost"; readonly outcome: LandOutcome };
 
@@ -57,8 +66,12 @@ export type BatchOutcome =
  * prefixes (BR-2173): the change whose addition makes it fail is refused, the passing prefix lands, and the ones
  * after it go back to the queue. Returns undefined when nothing joined or the batch could not be tested at all
  * (the leader then lands alone); "refused" when the leader itself is refused.
+ *
+ * With `lanes` (BR-2678) it is a lane batch: only the entries right behind it in its lane that occupy exactly its lanes
+ * join, each member's lanes are worked out again on the chain, the lanes' commands stand in for the floor (each once on
+ * the top, bisected by prefix when one fails), and main moves through the gate with the whole chain (BR-2676).
  */
-export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: { entry: number; subject: string | null; branch: string; running: Running; base: string; head: string; before: string }): Promise<BatchOutcome | undefined> {
+export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: { entry: number; subject: string | null; branch: string; running: Running; base: string; head: string; before: string; lanes?: { readonly config: LaneConfig; readonly held: readonly string[] } }): Promise<BatchOutcome | undefined> {
   const main = ws.config.main;
   const deletesConfig = (cwd: string, head: string) => {
     const d = git(cwd, "diff", "--name-only", "--diff-filter=D", t.base, head, "--", "canon/config.yaml");
@@ -66,7 +79,11 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
   };
   if (deletesConfig(ws.root, t.head)) return undefined;
   const members: { id: number; subject: string | null; worktree: string; branch: string; joined: string }[] = [];
-  for (const c of batchCandidates(ws.db, t.entry, ws.config.landBatchMax - 1, ws.config.landerStaleMs, priorityNow(ws))) {
+  const laned = t.lanes;
+  // reason: in a lane batch the lanes' commands are what runs once on the chain's top and is bisected, in place of the floor (BR-2678)
+  const tested = laned ? "a lane's command" : "the floor";
+  const runsKey = laned ? "lane_runs" : "floors";
+  for (const c of batchCandidates(ws.db, t.entry, ws.config.landBatchMax - 1, ws.config.landerStaleMs, priorityNow(ws), laned?.held)) {
     const head = git(c.worktree, "rev-parse", "HEAD");
     const branch = git(c.worktree, "rev-parse", "--abbrev-ref", "HEAD");
     const clean = isClean(c.worktree);
@@ -80,10 +97,10 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
   let run = 0;
   let ended = false;
   // One `batch.end` per batch that started, whichever way it ended (BR-2378); a leader killed mid-batch leaves a `batch.start` without it.
-  const end = (leader: "landed" | "refused" | "lost-turn" | "alone" | "error", reason?: string) => {
+  const end = (leader: "landed" | "refused" | "lost-turn" | "alone" | "redo" | "error", reason?: string) => {
     if (ended) return;
     ended = true;
-    ws.db.event(ws.actor, "batch.end", t.subject, { entry: t.entry, leader, ...(reason ? { reason } : {}), landed: landedMembers, sent_back: sentBack, floors: run });
+    ws.db.event(ws.actor, "batch.end", t.subject, { entry: t.entry, leader, ...(reason ? { reason } : {}), landed: landedMembers, sent_back: sentBack, [runsKey]: run, ...(laned ? { lanes: [...laned.held] } : {}) });
   };
   const name = (m: { subject: string | null; entry?: number; id?: number }) => m.subject ?? `entry ${m.entry ?? m.id}`;
   const names = (list: readonly { subject: string | null; id?: number; entry?: number }[]) => list.map(name).join(", ");
@@ -183,6 +200,17 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         sendBack([m], "steps", { step: "delegation" });
         continue;
       }
+      if (laned) {
+        // reason: a member's lanes are worked out again on the chain, as a landing's are on its rebased tree (BR-2674); one
+        // occupying other lanes than the leader would land without its own lanes' commands, so it waits for its own turn (BR-2678)
+        const occupied = classify(dir, laned.config, ws.config, prev, top.value);
+        const now = occupied.ok ? laneNames(laned.config, occupied.value) : undefined;
+        if (now === undefined || now.length !== laned.held.length || !now.every((l) => laned.held.includes(l))) {
+          say(`batch: ${name(m)} ${now === undefined ? `: its lanes on the chain could not be worked out (${occupied.ok ? "" : occupied.error.message})` : `occupies ${now.length > 0 ? now.join(", ") : "no lane"} on the chain, not ${laned.held.join(", ")}`}; it goes back to the queue`);
+          sendBack([m], "lanes-differ", now === undefined ? {} : { lanes: now });
+          continue;
+        }
+      }
       const steps = await check(link);
       if (!steps.ok) {
         // reason: its refusal here may depend on changes ahead of it that are not on main yet, and the review is a sample;
@@ -195,13 +223,27 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       links.push(link);
     }
 
+    /** Whether a member's worktree is no longer as it joined, it left the batch, or its delegation changed (BR-2106, BR-2501). */
+    const memberMoved = (l: Link) => {
+      const now = git(l.worktree, "rev-parse", "HEAD");
+      const clean = isClean(l.worktree);
+      return !now.ok || now.value !== l.joined || !clean.ok || !clean.value || !inBatch(ws.db, l.entry, t.entry) || staleEpoch(ws.db, lander(l)) !== undefined;
+    };
     // Settle on the longest prefix of the chain whose top passed the floor; `passed` holds the prefix lengths tested green.
     const passed = new Set<number>();
     let n = links.length;
+    const laneList = laned ? laned.config.lanes.filter((l) => laned.held.includes(l.name)) : [];
     const floorOn = async (len: number): Promise<{ ok: boolean; log: string; skipped: boolean }> => {
       const tip = links[len - 1]!.head;
       const co = git(dir, "checkout", "-q", "--detach", tip);
       if (!co.ok) return { ok: false, log: co.error.message, skipped: false };
+      if (laned) {
+        // reason: each held lane's command runs once on the prefix's top; a failure is bisected like a floor's (BR-2678, D-42)
+        run++;
+        if (len > 1) say(`batch: lane command(s) on ${names(links.slice(0, len))} (${tip.slice(0, 9)})`);
+        const failed = await runLanes(ws, say, { wt: dir, entry: t.entry, subject: t.subject, lanes: laneList, running: t.running, tag: `-batch${run > 1 ? `-${run}` : ""}` });
+        return { ok: failed === undefined, log: failed?.message ?? "", skipped: false };
+      }
       const skip = floorSkip(dir, t.base, tip, say);
       if (skip) {
         say(`floor: skipped — all ${skip.paths.length} changed path(s) of the batch are under floor_skip_paths (${skip.under.join(", ")})`);
@@ -234,16 +276,18 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
           }
         }
         const culprit = links[hi - 1]!;
-        ws.db.event(ws.actor, "batch.fail", t.subject, { entry: t.entry, why: `the floor failed once ${name(culprit)} joined`, members: links.slice(1).map((l) => l.entry), culprit: culprit.entry, floors: run });
+        ws.db.event(ws.actor, "batch.fail", t.subject, { entry: t.entry, why: `${tested} failed once ${name(culprit)} joined`, members: links.slice(1).map((l) => l.entry), culprit: culprit.entry, [runsKey]: run });
+        // reason: a lane's command failing refuses with check, as it does for a landing alone (BR-2675, BR-2678)
+        const reason = laned ? "check" : "floor";
         if (hi === 1) {
           sendBack(links.slice(1).map((l) => ({ entry: l.entry })), "leader-refused");
-          end("refused", "floor");
-          return { kind: "refused", reason: "floor", message: failLog };
+          end("refused", reason);
+          return { kind: "refused", reason, message: failLog };
         }
         sendBack(links.slice(hi).map((l) => ({ entry: l.entry })), "behind", { culprit: culprit.entry });
-        noteDrop({ entry: culprit.entry }, "floor"); // refused below, so it does not go back to waiting
-        refuseInBatch(ws.db, t.entry, culprit.entry, `the floor failed once ${name(culprit)} joined the batch of ${name(leader)}:\n${failLog}`);
-        say(`batch: the floor fails once ${name(culprit)} joins; it is refused, ${links.length > hi ? `${names(links.slice(hi))} go back to the queue, ` : ""}${names(links.slice(0, hi - 1))} land`);
+        noteDrop({ entry: culprit.entry }, laned ? "lane-command" : "floor"); // refused below, so it does not go back to waiting
+        refuseInBatch(ws.db, t.entry, culprit.entry, `${tested} failed once ${name(culprit)} joined the batch of ${name(leader)}:\n${failLog}`, reason);
+        say(`batch: ${tested} fails once ${name(culprit)} joins; it is refused, ${links.length > hi ? `${names(links.slice(hi))} go back to the queue, ` : ""}${names(links.slice(0, hi - 1))} ${laned ? "go on to the gate" : "land"}`);
         n = hi - 1;
         if (!passed.has(n)) continue;
       } else passed.add(n);
@@ -257,11 +301,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         end("refused", "moved-during-land");
         return { kind: "refused", reason: "moved-during-land", message: `the worktree changed during the batch, so what was tested is not what would land; ${names(links.slice(1, n))} went back to the queue; land again` };
       }
-      const changed = links.slice(1, n).findIndex((l) => {
-        const now = git(l.worktree, "rev-parse", "HEAD");
-        const clean = isClean(l.worktree);
-        return !now.ok || now.value !== l.joined || !clean.ok || !clean.value || !inBatch(ws.db, l.entry, t.entry) || staleEpoch(ws.db, lander(l)) !== undefined;
-      });
+      const changed = links.slice(1, n).findIndex(memberMoved);
       if (changed === -1) break;
       const at = changed + 1;
       say(`batch: ${name(links[at]!)} changed or left during the batch; it ${n - at > 1 ? `and ${names(links.slice(at + 1, n))} go` : "goes"} back to the queue`);
@@ -282,6 +322,61 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       return { kind: "lost", outcome: lostTurn(ws, t.subject, ws.root, turn.state, "before-main") };
     }
     const fingerprints = new Map(landing.map((l) => [l.entry, ownDiffId(l.worktree, main)]));
+    let final: readonly Link[] = landing;
+    let snapshots: Extract<ReturnType<typeof moveMainGuarded>, { kind: "moved" }>["snapshots"];
+    if (laned) {
+      // reason: with lanes main moves only in the gate, and the whole chain goes through it at once (BR-2678, BR-2676)
+      const stacked = new Map<number, { base: string; head: string }>();
+      const batch: GateBatch = {
+        dir,
+        top: tip,
+        restack: (leaderHead) => {
+          let prev = leaderHead;
+          for (const l of landing.slice(1)) {
+            const reb = git(dir, "rebase", "-q", "--onto", prev, l.base, l.head);
+            const top = reb.ok ? git(dir, "rev-parse", "HEAD") : reb;
+            if (!top.ok) {
+              if (rebaseInProgress(dir)) git(dir, "rebase", "--abort");
+              return { kind: "redo", why: `${name(l)} no longer rebases onto the chain` };
+            }
+            stacked.set(l.entry, { base: prev, head: top.value });
+            prev = top.value;
+          }
+          return { kind: "ok", top: prev };
+        },
+        lock: () => {
+          const moved = landing.slice(1).find(memberMoved);
+          if (moved) return { ok: false, why: `${name(moved)} changed or left while the batch waited at the gate` };
+          // reason: all members are locked in at once, after the last check, so none can give its entry up while main moves (issue #42)
+          return lockBatch(ws.db, t.entry, memberIds) ? { ok: true } : { ok: false, why: "a member left the batch (its lander stopped)" };
+        },
+        unlock: () => unlockBatch(ws.db, t.entry, memberIds),
+        landers: landing.map(lander),
+      };
+      const gate = await throughGate(ws, say, { wt: ws.root, entry: t.entry, subject: t.subject, branch: t.branch, laneBase: t.base, head: t.head, held: laned.held, running: t.running, me: batch.landers[0]!, batch });
+      if (gate.kind === "lost") {
+        sendBack(landing.slice(1).map((l) => ({ entry: l.entry })), "leader-lost-turn");
+        end("lost-turn");
+        return { kind: "lost", outcome: lostTurn(ws, t.subject, ws.root, gate.state, "before-main") };
+      }
+      // reason: a member whose delegation changed just before main moved is refused on its own turn, so the batch redoes its segment without it (BR-2501, BR-2678)
+      if (gate.kind === "stale" || (gate.kind === "refused" && gate.staleSubject !== undefined && gate.staleSubject !== t.subject)) {
+        sendBack(landing.slice(1).map((l) => ({ entry: l.entry })), "stale");
+        end("redo");
+        return { kind: "again" };
+      }
+      if (gate.kind === "refused") {
+        for (const l of landing.slice(1)) {
+          if (gate.moving) reopenForGoneLander(ws, l, say);
+          leaveBatch(ws.db, l.entry);
+          noteDrop({ entry: l.entry }, gate.moving ? "main-not-moved" : "leader-refused");
+        }
+        end("refused", gate.reason);
+        return { kind: "refused", reason: gate.reason, message: gate.message, ...(gate.findings ? { findings: gate.findings } : {}) };
+      }
+      final = landing.map((l, i) => (i === 0 ? { ...l, base: gate.base, head: gate.head } : { ...l, ...(stacked.get(l.entry) ?? {}) }));
+      snapshots = gate.snapshots;
+    } else {
     // reason: all members are locked in at once, after the last check, so none can give its entry up while main moves (issue #42).
     if (!lockBatch(ws.db, t.entry, memberIds)) {
       return giveUp("a member left the batch (its lander stopped)", "lock");
@@ -303,29 +398,35 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       end("refused", reason);
       return { kind: "refused", reason, message: moved.message };
     }
+    snapshots = moved.snapshots;
+    }
     // reason: members are recorded landed before the leader, so a member never sees its leader done while it is still batched (BR-2172).
-    for (const l of landing.slice(1)) landBatched(ws.db, l.entry, l.head);
-    finishEntry(ws.db, t.entry, "landed", t.head);
+    for (const l of final.slice(1)) landBatched(ws.db, l.entry, l.head);
+    finishEntry(ws.db, t.entry, "landed", final[0]!.head);
     landedMembers = memberIds;
     end("landed");
     const landedAt = new Map<number, number>();
     const criticalities = new Map<number, Criticality | undefined>();
-    for (const l of landing) {
+    // reason: each member of a lane batch records the lanes and the batch's test base, so a red main pauses its lanes (BR-2677, BR-2678)
+    const onLanes = laned ? { floor_deferred: true, lanes: [...laned.held], lane_base: t.base } : {};
+    for (const l of final) {
       const s = notes.get(l.entry);
       const critical = criticalityDetail(ws, { base: l.base, head: l.head, entry: l.entry, subject: l.subject }, say);
       criticalities.set(l.entry, critical.criticality);
-      const landed = ws.db.event(ws.actor, "land.ok", l.subject, { sha: l.head, base: l.base, branch: l.branch, diff: fingerprints.get(l.entry) ?? null, ...(skipped ? { floor_skipped: true } : {}), ...(l.entry !== t.entry ? { batched_by: t.entry } : { batch: landing.slice(1).map((x) => x.entry), floors: run }), ...snapshotDetail(l.subject !== null ? moved.snapshots.get(l.subject) : undefined), ...critical });
+      const landed = ws.db.event(ws.actor, "land.ok", l.subject, { sha: l.head, base: l.base, branch: l.branch, diff: fingerprints.get(l.entry) ?? null, ...(skipped ? { floor_skipped: true } : {}), ...(l.entry !== t.entry ? { batched_by: t.entry } : { batch: final.slice(1).map((x) => x.entry), [runsKey]: run }), ...snapshotDetail(l.subject !== null ? snapshots.get(l.subject) : undefined), ...onLanes, ...critical });
       // Open review findings naming a document retired or superseded on this member's tree are closed by its landing (BR-2435).
       if (s?.ok) closeRetired(ws.db, new Set(s.retired), landed);
       landedAt.set(l.entry, landed);
       say(`landed ${l.head.slice(0, 9)} (${name(l)}) on ${main}`);
     }
     if (rest.length > 0) say(`batch: ${names(rest)} were not landed with it`);
-    for (const l of landing) {
+    // The background floor starts on the main this batch made, before after_land (BR-2218, BR-2219).
+    if (laned) ensureWatcher(ws, say);
+    for (const l of final) {
       const s = notes.get(l.entry);
       afterLand(ws, say, { entry: l.entry, subject: l.subject, base: l.base, head: l.head, branch: l.branch, landed: landedAt.get(l.entry)!, review: s?.ok ? s.review : undefined, criticality: criticalities.get(l.entry) });
     }
-    return { kind: "landed" };
+    return { kind: "landed", sha: final[0]!.head };
   } finally {
     end("error"); // an exception ended the batch without an outcome; the throw itself carries the cause
     removeWorktree(ws.primary, "--force", dir);

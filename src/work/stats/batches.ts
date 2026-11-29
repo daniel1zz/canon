@@ -10,7 +10,7 @@ export interface BatchStats {
   /** Batches with a `batch.start` and no `batch.end`: the leader's process stopped mid-batch, or the batch is older than `batch.end`. */
   readonly unended: number;
   /** Leader outcomes of the ended batches; `landedAlone` is a leader that landed with no member, `landedWith` one that landed with at least one. */
-  readonly leaders: { readonly landedWith: number; readonly landedAlone: number; readonly gaveUp: number; readonly lostTurn: number; readonly error: number; readonly refused: Readonly<Record<string, number>> };
+  readonly leaders: { readonly landedWith: number; readonly landedAlone: number; readonly gaveUp: number; readonly lostTurn: number; readonly redo: number; readonly error: number; readonly refused: Readonly<Record<string, number>> };
   readonly members: { readonly joined: number; readonly landed: number; readonly sentBack: Readonly<Record<string, number>> };
 }
 
@@ -26,6 +26,7 @@ export function batchStats(db: CoordDb, since: number, until: number): BatchStat
   let landedAlone = 0;
   let gaveUp = 0;
   let lostTurn = 0;
+  let redo = 0;
   let error = 0;
   let landed = 0;
   for (const e of ends) {
@@ -35,6 +36,8 @@ export function batchStats(db: CoordDb, since: number, until: number): BatchStat
       case "landed": if (members > 0) landedWith++; else landedAlone++; break;
       case "alone": gaveUp++; break;
       case "lost-turn": lostTurn++; break;
+      // reason: a lane batch the gate sent back to redo its segment (BR-2678) is neither refused nor an error
+      case "redo": redo++; break;
       case "refused": { const reason = typeof e.detail["reason"] === "string" ? e.detail["reason"] : "unrecorded"; refused[reason] = (refused[reason] ?? 0) + 1; break; }
       default: error++;
     }
@@ -48,7 +51,7 @@ export function batchStats(db: CoordDb, since: number, until: number): BatchStat
   return {
     batches: starts.length,
     unended: Math.max(0, starts.length - ends.length),
-    leaders: { landedWith, landedAlone, gaveUp, lostTurn, error, refused: byCount(refused) },
+    leaders: { landedWith, landedAlone, gaveUp, lostTurn, redo, error, refused: byCount(refused) },
     members: { joined, landed, sentBack: byCount(sentBack) },
   };
 }
@@ -65,7 +68,7 @@ export function renderBatchStats(b: BatchStats): string {
   const sent = Object.values(b.members.sentBack).reduce((n, c) => n + c, 0);
   return [
     `batches: ${b.batches} started, ${b.batches - b.unended} ended${b.unended ? `, ${b.unended} without a batch.end (the leader stopped mid-batch, or it ran before batch.end existed)` : ""}`,
-    `  leader: landed with members ${b.leaders.landedWith}, landed alone ${b.leaders.landedAlone}, refused ${refused}${list(b.leaders.refused)}, gave up and went on alone ${b.leaders.gaveUp}, lost its turn ${b.leaders.lostTurn}, error ${b.leaders.error}`,
+    `  leader: landed with members ${b.leaders.landedWith}, landed alone ${b.leaders.landedAlone}, refused ${refused}${list(b.leaders.refused)}, gave up and went on alone ${b.leaders.gaveUp}, lost its turn ${b.leaders.lostTurn}${b.leaders.redo ? `, went back to redo its lane segment ${b.leaders.redo}` : ""}, error ${b.leaders.error}`,
     `  members: ${b.members.joined} joined, ${b.members.landed} landed, ${sent} left without landing${list(b.members.sentBack)}`,
   ].join("\n");
 }

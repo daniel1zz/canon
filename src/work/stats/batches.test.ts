@@ -31,12 +31,25 @@ describe("canon stats batches", () => {
     const b = batchStats(db, 0, lastEventId(db));
     expect(b.batches).toBe(6);
     expect(b.unended).toBe(1);
-    expect(b.leaders).toEqual({ landedWith: 1, landedAlone: 1, gaveUp: 1, lostTurn: 1, error: 0, refused: { floor: 1 } });
+    expect(b.leaders).toEqual({ landedWith: 1, landedAlone: 1, gaveUp: 1, lostTurn: 1, redo: 0, error: 0, refused: { floor: 1 } });
     expect(b.members).toEqual({ joined: 8, landed: 1, sentBack: { steps: 3, "batch-failed": 1, "leader-lost-turn": 1, "leader-refused": 1 } });
     const text = renderBatchStats(b);
     expect(text.split("\n")[0]).toContain("batches: 6 started, 5 ended, 1 without a batch.end");
     expect(text).toContain("leader: landed with members 1, landed alone 1, refused 1 (floor 1), gave up and went on alone 1, lost its turn 1, error 0");
     expect(text).toContain("members: 8 joined, 1 landed, 6 left without landing (steps 3, batch-failed 1, leader-lost-turn 1, leader-refused 1)");
+    db.close();
+  });
+
+  test("BR-2379 BR-2678: a lane batch the gate sent back to redo its segment is counted apart, neither refused nor an error", () => {
+    const root = project();
+    const d = CoordDb.open(join(root, ".git/canon/state.db"));
+    if (!d.ok) throw new Error(d.error.message);
+    const db = d.value;
+    start(db, 1, [2]); drop(db, 2, 1, "stale"); end(db, 1, "redo");
+    const b = batchStats(db, 0, lastEventId(db));
+    expect(b.leaders).toMatchObject({ redo: 1, error: 0, refused: {} });
+    expect(renderBatchStats(b)).toContain("lost its turn 0, went back to redo its lane segment 1, error 0");
+    expect(renderBatchStats(b)).toContain("left without landing (stale 1)");
     db.close();
   });
 
