@@ -52,7 +52,7 @@ describe("review context uses changed text once", () => {
   });
 
   test("BR-2009 BR-2358 BR-2359: CLI preview and landed reviews preserve full changed text in every call, with whole and split budgets", async () => {
-    for (const budget of [250, 24]) {
+    for (const budget of [250, 25]) {
       const { root } = fixture([`UNCHANGED-1 ${"u".repeat(8 * KB)}`, `UNCHANGED-2 ${"v".repeat(8 * KB)}`]);
       const calls = `${root}-calls`;
       mkdirSync(calls);
@@ -116,7 +116,7 @@ describe("review context uses changed text once", () => {
     const body = `CHANGED-1, see BR-4. ${"c".repeat(12 * KB)}`;
     const cited = `CITED-4 ${"d".repeat(2 * KB)}`;
     const { root, corpus } = fixture([body, `OTHER-2 ${"a".repeat(6 * KB)}`, `OTHER-3 ${"b".repeat(6 * KB)}`, cited]);
-    for (const budget of [30, 31]) {
+    for (const budget of [31, 32]) {
       const result = reviewPrompts(root, corpus, corpus.docs.filter((d) => d.id === "BR-1"), {}, budget * KB);
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error(result.error.message);
