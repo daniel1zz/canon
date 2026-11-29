@@ -110,6 +110,9 @@ describe("the background floor after a failure", () => {
     expect(sh(root, "show", `change/${bad}:value.txt`)).toBe("bad");
     expect(changeFile(root, `change/${bad}`, bad)).toMatch(/^status: open$/m);
     expect(events(root, "land.revert")).toEqual([{ subject: bad, detail: expect.objectContaining({ revert: main, branch: `change/${bad}`, files: ["t/a.test.sh"] }) }]);
+    // the landing found is recorded before the revert, for the lanes it paused (BR-2677)
+    const landedBad = JSON.parse(ws(root).db.db.query<{ detail: string }, [string]>("SELECT detail FROM events WHERE kind = 'land.ok' AND subject = ?").get(bad)!.detail) as { sha: string };
+    expect(events(root, "revert.locate")).toEqual([{ subject: bad, detail: expect.objectContaining({ landing: landedBad.sha }) }]);
     // the landing was recorded normal, so its revert is a miss of the criticality facts (BR-2543)
     const landedId = ws(root).db.db.query<{ id: number; detail: string }, [string]>("SELECT id, detail FROM events WHERE kind = 'land.ok' AND subject = ?").get(bad)!;
     expect(JSON.parse(landedId.detail).criticality).toEqual({ level: "normal", reasons: [] });
@@ -285,6 +288,8 @@ describe("when the background floor does not locate or revert", () => {
     const before = sh(root, "rev-parse", "main");
     await watch(ws(root), quiet, { now: true });
     expect(skips(root)).toEqual([`${bad} touched persistent (design_signals), which a revert of its code cannot undo`]);
+    // reason: found but not reverted, it is still the landing that broke main, recorded for the lanes it pauses (BR-2535, BR-2677)
+    expect(events(root, "revert.locate").map((e) => e.subject)).toEqual([bad]);
     expect(sh(root, "rev-parse", "main")).toBe(before);
   });
 

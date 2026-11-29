@@ -7,6 +7,8 @@ import { enter, enterGate, finishEntry, laneView, tryTurn } from "./queue/queue.
 import { lanesLine } from "../reminders/agenda.ts";
 import { selfProcess } from "../claims/liveness.ts";
 import { FAST, processReaper, project, sh, startNew, ws } from "../testkit.ts";
+import { recordFailure, redMain } from "../watch/redmain.ts";
+import { pausedLanes, pausedLine } from "./red-main-pause.ts";
 
 // reason: these landings drive real `canon work land` processes and wait on lane commands held open by the test
 setDefaultTimeout(90_000);
@@ -351,5 +353,119 @@ describe("the gate (BR-2676)", () => {
     expect(r.out.kind).toBe("landed");
     expect(events(root, "gate.enter")).toEqual([]);
     expect(events(root, "land.ok").at(-1)).not.toHaveProperty("lanes");
+  });
+});
+
+describe("only the affected lanes pause while main is failing (BR-2677)", () => {
+  /** Main fails its background floor with `files` failing (none: before the tests); `fix` is the fix change on the record. */
+  function red(root: string, files: string[], fix?: string) {
+    const db = ws(root).db;
+    recordFailure(db, { sha: "9564c3237".padEnd(40, "0"), log: "/logs/watch.log", tail: "boom", green: null, files, reported: true });
+    if (fix !== undefined) db.db.query("UPDATE red_main SET change = ? WHERE id = 1").run(fix);
+    // reason: a red main makes a landing's watcher test main at once (BR-2219), which would pass here and clear the record;
+    // this process stands in as the live watcher, so none starts and the record stays as each case sets it
+    const self = selfProcess()!;
+    db.db.query("INSERT OR REPLACE INTO watcher(id, pid, pid_start, sha, started_at) VALUES (1, ?, ?, NULL, ?)").run(self.pid, self.start, new Date().toISOString());
+  }
+  /** The automatic revert found `subject`'s landing as the one that broke main (BR-2535). */
+  function located(root: string, subject: string) {
+    const ok = events(root, "land.ok").find((e) => e.subject === subject)!;
+    ws(root).db.event("canon:watch", "revert.locate", subject, { landing: ok["sha"], base: ok["base"], failed_on: "9564c3237".padEnd(40, "0"), log: "/logs/watch.log" });
+  }
+
+  test("BR-2677: a failing file under game pauses game only: a real tools landing goes on, a real game landing is refused naming the paused lane and why", async () => {
+    const { root } = laned();
+    const tools = change(root, "Tools", { "tools/t.py": "t\n" });
+    const game = change(root, "Game", { "game/g.gd": "g\n" });
+    red(root, ["game/tests/a_test.gd"]);
+    const went = await landProcess(tools.worktree);
+    expect(went.code).toBe(0);
+    expect(went.out + went.err).toContain("paused lanes: game (game: failing game/tests/a_test.gd is under it); this landing occupies only tools, so it is not paused (BR-2677)");
+    const refused = await landProcess(game.worktree);
+    expect(refused.code).toBe(1);
+    const said = refused.out + refused.err;
+    expect(said).toContain("red-main");
+    expect(said).toContain("since 9564c3237");
+    expect(said).toContain("paused lanes: game (game: failing game/tests/a_test.gd is under it); this landing occupies game (BR-2677)");
+    expect(events(root, "queue.enter").map((e) => e.subject)).not.toContain(game.change);
+  });
+
+  test("BR-2677: the landing that broke main pauses the lanes it occupied, with the failing file's lanes; a landing in neither, or in no lane, goes on", async () => {
+    const { root } = laned();
+    const broke = change(root, "Broke tools", { "tools/b.py": "b\n" });
+    expect((await landHere(broke.worktree)).out.kind).toBe("landed");
+    const tools = change(root, "Tools", { "tools/t.py": "t\n" });
+    const game = change(root, "Game", { "game/g.gd": "g\n" });
+    red(root, ["tools/tests/x_test.py"]);
+    located(root, broke.change);
+    const t = await landHere(tools.worktree);
+    expect(t.out).toMatchObject({ kind: "refused", reason: "red-main" });
+    if (t.out.kind === "refused") expect(t.out.message).toContain(`paused lanes: tools (tools: ${broke.change} (`);
+    if (t.out.kind === "refused") expect(t.out.message).toContain("which broke main, occupied it; failing tools/tests/x_test.py is under it); this landing occupies tools (BR-2677)");
+    expect((await landHere(game.worktree)).out.kind).toBe("landed");
+    // the failing file now under game too: both lanes pause, and a landing of shared paths only still goes on
+    ws(root).db.db.query("UPDATE red_main SET files = ? WHERE id = 1").run(JSON.stringify(["game/tests/a_test.gd"]));
+    const game2 = change(root, "Game again", { "game/h.gd": "h\n" });
+    const g2 = await landHere(game2.worktree);
+    expect(g2.out).toMatchObject({ kind: "refused", reason: "red-main" });
+    if (g2.out.kind === "refused") expect(g2.out.message).toMatch(/paused lanes: game, tools \(game: failing game\/tests\/a_test\.gd is under it; tools: C-\d+ \([0-9a-f]{9}\), which broke main, occupied it\)/);
+    const docs = change(root, "Docs", { "docs/guide.md": "# guide\n" });
+    const d = await landHere(docs.worktree);
+    expect(d.out.kind).toBe("landed");
+    expect(d.said.some((l) => l.includes("this landing occupies no lane, so it is not paused (BR-2677)"))).toBe(true);
+  });
+
+  test("BR-2677: when neither the landing that broke main nor a failing file under a lane is known, every lane pauses", async () => {
+    const { root } = laned();
+    const tools = change(root, "Tools", { "tools/t.py": "t\n" });
+    const game = change(root, "Game", { "game/g.gd": "g\n" });
+    red(root, []);
+    for (const s of [tools, game]) {
+      const r = await landHere(s.worktree);
+      expect(r.out).toMatchObject({ kind: "refused", reason: "red-main" });
+      if (r.out.kind === "refused") expect(r.out.message).toContain("paused lanes: game, tools (all: neither the landing that broke main nor a failing test file under a lane is known)");
+    }
+    // a failing file under no lane names no lane either
+    ws(root).db.db.query("UPDATE red_main SET files = ? WHERE id = 1").run(JSON.stringify(["other/z_test.sh"]));
+    expect((await landHere(tools.worktree)).out).toMatchObject({ kind: "refused", reason: "red-main" });
+  });
+
+  test("BR-2677: a landing that broke main and recorded no lanes (it landed as one queue) counts as occupying every lane", () => {
+    const { root } = laned();
+    red(root, []);
+    const w = ws(root);
+    const sha = "ab".repeat(20);
+    w.db.event("agent:a", "land.ok", "C-9", { sha, base: "cd".repeat(20) });
+    w.db.event("canon:watch", "revert.locate", "C-9", { landing: sha });
+    const line = pausedLine(pausedLanes(w, redMain(w.db)!, { lanes: [{ name: "game", paths: ["game"], command: "x" }, { name: "tools", paths: ["tools"], command: "x" }] }));
+    expect(line).toBe("paused lanes: game, tools (game: C-9 (ababababa), which broke main, occupied it; tools: C-9 (ababababa), which broke main, occupied it)");
+  });
+
+  test("BR-2677: an entry queued before main failed is refused when its turn comes if its lane is paused", async () => {
+    const { root } = laned();
+    const game = change(root, "Game", { "game/g.gd": "g\n" });
+    const db = ws(root).db;
+    const holder = enter(db, "/wt/holder", null, "agent:x", selfProcess() ?? undefined, false, ["game"]).id;
+    expect(tryTurn(db, holder).mine).toBe(true);
+    const landing = landHere(game.worktree);
+    await until(() => events(root, "queue.enter").some((e) => e.subject === game.change));
+    red(root, ["game/tests/a_test.gd"]);
+    finishEntry(db, holder, "landed", "x");
+    const r = await landing;
+    expect(r.out).toMatchObject({ kind: "refused", reason: "red-main" });
+    if (r.out.kind === "refused") expect(r.out.message).toMatch(/^when its turn came: main is failing its background floor since 9564c3237/);
+    if (r.out.kind === "refused") expect(r.out.message).toContain("this landing occupies game (BR-2677)");
+  });
+
+  test("BR-2677 BR-2644: the fix change lands in its paused lane, and once it has, the lane lands again", async () => {
+    const { root } = laned();
+    const fix = change(root, "Fix main", { "game/fix.gd": "f\n" });
+    const other = change(root, "Game", { "game/g.gd": "g\n" });
+    red(root, ["game/tests/a_test.gd"], fix.change);
+    const before = await landHere(other.worktree);
+    expect(before.out).toMatchObject({ kind: "refused", reason: "red-main" });
+    if (before.out.kind === "refused") expect(before.out.message).toContain(`the fix is ${fix.change}, not landed yet`);
+    expect((await landHere(fix.worktree)).out.kind).toBe("landed");
+    expect((await landHere(other.worktree)).out.kind).toBe("landed");
   });
 });

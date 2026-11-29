@@ -259,6 +259,8 @@ export async function revertBad(ws: Workspace, say: Say, f: Failure): Promise<Ou
 async function locateAndRevert(ws: Workspace, say: Say, f: Failure): Promise<Outcome> {
   const found = await locate(ws, f);
   if (typeof found === "string") return skipped(ws, say, f, found);
+  // reason: the landing found is recorded whether or not it can be reverted, so landing knows which lanes it occupied (BR-2535, BR-2677)
+  ws.db.event(ws.actor, "revert.locate", found.subject, { landing: found.sha, base: found.base, failed_on: f.sha, log: f.log });
   if (!found.subject || found.subject.startsWith("chore-")) return skipped(ws, say, f, `the landing ${found.sha.slice(0, 9)} is a chore, with no change to send back`);
   const diff = git(ws.primary, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", found.base, found.sha);
   const doors = diff.ok ? touchedClasses(diff.value.split("\n").filter((p) => p !== ""), ws.config.designSignals) : new Map();

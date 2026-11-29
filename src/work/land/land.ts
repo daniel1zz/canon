@@ -133,6 +133,8 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
   const paused = redMainPause(ws, wt, main, subject, undefined, "HEAD");
   if (paused?.kind === "wait") return early("red-main", paused.message);
   if (paused?.kind === "skip-only") say(`note: ${paused.note}; it is judged again after the rebase`);
+  // reason: with lanes the pause is judged again when the turn comes, on the lanes the entry holds then (BR-2677, BR-2674)
+  if (paused?.kind === "lane-free") say(`note: ${paused.note}; it is judged again when its turn comes`);
   const redSkipOnly = paused?.kind === "skip-only";
   const clean = isClean(wt);
   if (!clean.ok || !clean.value) return early("dirty", "the worktree has uncommitted changes; commit them first");
@@ -515,6 +517,13 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   const waited = changesIn(wt);
   if (waited.length > 0) return refuse("dirty", `the worktree got uncommitted changes while waiting to land; commit them and land again:\n${waited.map((l) => `  ${l}`).join("\n")}`);
 
+  // reason: with lanes an entry whose lanes main's failure pauses does not start its segment; it is refused when its turn
+  // comes, as before the queue (BR-2677, BR-2674). Without lanes the pause is judged before the queue only (BR-2644).
+  if (held !== undefined) {
+    const paused = redMainPause(ws, wt, main, subject, undefined, "HEAD", held);
+    if (paused?.kind === "wait") return refuse("red-main", `when its turn came: ${paused.message}`);
+    if (paused?.kind === "lane-free") say(`red main: ${paused.note}`);
+  }
   const base = git(wt, "rev-parse", main);
   // reason: git failing is an environment error, not a check's verdict, so it pollutes no check in `canon stats` (BR-2193).
   if (!base.ok) return refuse("environment", base.error.message);
@@ -572,9 +581,9 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   // reason: let through the red-main pause because the floor skipped all it changed, the landing is judged again on its
   // diff against main after the rebase, which is what would land (BR-2644)
   if (t.redSkipOnly) {
-    const again = redMainPause(ws, wt, main, subject, base.value, tested.value);
+    const again = redMainPause(ws, wt, main, subject, base.value, tested.value, held);
     if (again?.kind === "wait") return refuse("red-main", `after the rebase onto ${main} ${base.value.slice(0, 9)}: ${again.message}`);
-    if (again?.kind === "skip-only") say(`red main: ${again.note}`);
+    if (again?.kind === "skip-only" || again?.kind === "lane-free") say(`red main: ${again.note}`);
   }
   // A worker's landing changed no design, the design is as delegated, no design request is pending and its epoch is
   // current (BR-2501, D-128); before the batch, so a leader refused here takes no members with it.
