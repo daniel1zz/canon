@@ -85,12 +85,12 @@ describe("exit codes", () => {
     const template = readFileSync(join(root, path), "utf8");
     const placeholder = "   - 来源：<网址或仓库里的文件路径> “<原文摘录，至少 8 个字符>”";
     expect(template.split(placeholder).length - 1).toBe(2); // one line under each of the two options
-    expect(template.indexOf(placeholder)).toBeGreaterThan(template.indexOf("1. <方案一>"));
+    expect(template.indexOf(placeholder)).toBeGreaterThan(template.indexOf("<方案一>"));
     expect(canon(root, "check").out).toContain("template-unfilled"); // unfilled placeholder: refused
     const filled = template
       .replace("<为什么需要做这个决定，有哪些事实和数据。>", "Because.")
-      .replace("<方案一>：<采用或否决，以及理由>", "Files：采用，简单")
-      .replace("<方案二>：<采用或否决，以及理由>", "Database：否决，太重")
+      .replace("<[采用] 或 [否决]> <方案一>：<理由>", "[采用] Files：简单")
+      .replace("<[采用] 或 [否决]> <方案二>：<理由>", "[否决] Database：太重")
       .replace(placeholder, "   - 来源：notes.txt “the original sentence quoted here”")
       .replace(placeholder, "   - 来源：notes.txt “the original sentence quoted here”")
       .replace(/<决定了什么。[^>]*>/, "Files.")

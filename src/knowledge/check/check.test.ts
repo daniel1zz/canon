@@ -9,7 +9,7 @@ import { testFilesFor } from "./tests.ts";
 import { check, checkNotes, staleReportNotes } from "./check.ts";
 import type { TestReports } from "../../work/verify/ledger.ts";
 import type { TestCase } from "../../work/verify/report.ts";
-import { verify } from "./sources.ts";
+import { sources, verify } from "./sources.ts";
 
 // Fixture ids are assembled at runtime, so this file's own text names no rule.
 const br = (n: number) => ["BR", n].join("-");
@@ -327,27 +327,6 @@ describe("decision options and sources", () => {
     ({ [`canon/decisions/${d(n)}.md`]: `---\nid: ${d(n)}\ntitle: X\nstatus: accepted\n---\n## 背景\n\nB.\n\n## 方案\n\n${options}\n\n## 决定\n\nA.\n\n## 后果\n\nC.\n` });
   const run = (files: Record<string, string>, rule: string) =>
     check({ root: repo(files), ...readCorpus(repo(files)), testFiles: [] }).filter((f) => f.rule === rule).map((f) => f.message).sort();
-  const noteRun = (files: Record<string, string>, rule: string) =>
-    checkNotes({ root: repo(files), ...readCorpus(repo(files)), testFiles: [] }).filter((f) => f.rule === rule).map((f) => f.message).sort();
-
-  test("BR-2109: options must be a real choice: two or more, each taken or rejected, at least one of each; the problems are notes", () => {
-    const got = noteRun(
-      {
-        ...decision(1, "1. A：采用。"),
-        ...decision(2, "1. A：采用。\n2. B：采用。"),
-        ...decision(3, "1. A：采用。\n2. B：否决。\n3. C。负责人这次没有选，不做。"),
-        ...decision(4, "1. A：采用。\n2. B，先试过，\n   后否决：太慢。"),
-      },
-      "decision-options",
-    );
-    expect(got).toEqual(
-      [
-        `${d(1)} has 1 option(s) under ## 方案; a choice needs at least two (BR-2109)`,
-        `${d(2)} no option under ## 方案 is 否决 (BR-2109)`,
-        `${d(3)} option "C。负责人这次没有选，不做。" says neither 采用 nor 否决 (BR-2109)`,
-      ].sort(),
-    );
-  });
 
   test("BR-2110: a source line names a URL or relative path and quotes at least eight characters; a placeholder line is not one", () => {
     const got = run(
@@ -371,8 +350,17 @@ describe("decision options and sources", () => {
       "source-malformed",
     );
     expect(got.map((m) => m.split(": ")[1]!.split(" (want")[0])).toEqual(
-      ["- 来源：arXiv 上那篇论文", "- 来源：/Users/a/x.ts “some long quote here”", "- 来源：../x.ts “some long quote here”", "- 来源：https://example.com “太短”"].sort(),
+      ["来源：arXiv 上那篇论文", "来源：/Users/a/x.ts “some long quote here”", "来源：../x.ts “some long quote here”", "来源：https://example.com “太短”"].sort(),
     );
+  });
+  test("BR-2110: only a sub-item opening with 来源： is a source; its quote may run onto the sub-item's next line", () => {
+    const files: Record<string, string> = {
+      "src/a.ts": "export function check() {}\n",
+      ...decision(1, ["1. [采用] A，来源：src/a.ts “not in the file at all”", "   - 来源：src/a.ts “export function", "     check(”", "   - 背景：来源：src/a.ts “also not in the file”", "2. [否决] B"].join("\n")),
+    };
+    expect(sources(files[`canon/decisions/${d(1)}.md`]!).sources.map((s) => [s.target, s.quote])).toEqual([["src/a.ts", "export function check("]]);
+    expect(run(files, "source-malformed")).toEqual([]);
+    expect(run(files, "source-quote-missing")).toEqual([]);
   });
 });
 
@@ -403,7 +391,7 @@ describe("source paths", () => {
     expect(malformed({ ...file, ...decision("   - 来源：src/billing/refund.ts:1 “export function refund(”") })).toEqual([]);
     expect(malformed({ ...file, ...decision("   - 来源：https://example.com/x “export function refund(”") })).toEqual([]);
     const word = malformed({ ...file, ...decision("   - 来源：arXiv “struggle to self-correct”") });
-    expect(word).toEqual([`${d(1)}: - 来源：arXiv “struggle to self-correct” (arXiv is not a file in the repository)`]);
+    expect(word).toEqual([`${d(1)}: 来源：arXiv “struggle to self-correct” (arXiv is not a file in the repository)`]);
     expect(malformed({ ...file, ...decision("   - 来源：src/billing “export function refund(”") })).toHaveLength(1);
   });
 
@@ -412,7 +400,7 @@ describe("source paths", () => {
     expect(old("   - 来源：src/old/refund.ts “export function refund(”")).toEqual([]);
     expect(old("   - 来源：src/old/refund.ts:1 “export function refund(”")).toEqual([]);
     expect(old("   - 来源：src/biling/refund.ts “export function refund(”")).toEqual([
-      `${d(1)}: - 来源：src/biling/refund.ts “export function refund(” (src/biling/refund.ts is not a file in the repository)`,
+      `${d(1)}: 来源：src/biling/refund.ts “export function refund(” (src/biling/refund.ts is not a file in the repository)`,
     ]);
     expect(old("   - 来源：refund.ts “export function refund(”")).toHaveLength(1); // only the same path counts, not the same file name
     expect(old("   - 来源：src/old “export function refund(”")).toHaveLength(1); // history had files under it, never the path itself
@@ -446,7 +434,7 @@ describe("source quotes", () => {
   test("BR-2252: a current decision's source file that no longer holds its quote is reported, naming the decision, file and quote", () => {
     expect(quoteFindings({ "src/a.ts": "// x\nexport function refund(a) {}\n", ...decision("accepted", line) })).toEqual([]);
     const got = quoteFindings({ "src/a.ts": "export function refundOrder(a) {}\n", ...decision("accepted", line) });
-    expect(got).toEqual([`${d(1)}: src/a.ts does not contain “export function refund(” (- 来源：src/a.ts “export function refund(”)`]);
+    expect(got).toEqual([`${d(1)}: src/a.ts does not contain “export function refund(” (来源：src/a.ts “export function refund(”)`]);
     expect(quoteFindings({ "src/a.ts": "export function refundOrder(a) {}\n", ...decision("proposed", line) })).toHaveLength(1);
   });
 

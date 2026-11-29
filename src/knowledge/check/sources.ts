@@ -1,18 +1,20 @@
 import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isPlaceholderLine, LIST_MARKER, section } from "../documents/templates.ts";
+import { isPlaceholderLine, section } from "../documents/templates.ts";
+import { OPTIONS_DECLARATION } from "../documents/items/builtin.ts";
+import type { ReadItem } from "../documents/items/model.ts";
+import { readSectionItems } from "../documents/items/read.ts";
 
 /**
  * A decision's options and the sources behind them (D-14). The options section must show a real choice
  * (BR-2109); a source names where a fact comes from and quotes it, so whoever reads the decision, or the
- * landing, can check the quote is really there (BR-2110, BR-2111).
+ * landing, can check the quote is really there (BR-2110, BR-2111). Both read the 方案 items as the built-in
+ * declaration does (BR-2661, BR-2547): the verdict is the `[采用]`/`[否决]` marker, a source is a sub-item
+ * opening with `来源：`; canon no longer guesses either from the prose (D-144).
  */
 export const OPTIONS_SECTION = "## 方案";
 const TAKEN = "采用";
 const REJECTED = "否决";
-/** 采用 not negated: 不采用, 未采用, 没采用, 没有采用 and 不再采用 say the option was rejected (BR-2109). */
-const TAKEN_MARK = /(?<!不|未|没|没有|不再)采用/;
-const NEGATED_TAKEN = /(?:不|未|没|没有|不再)采用/;
 export const SOURCE_MARK = "来源：";
 /** Shortest quote, after whitespace is collapsed: a few characters match almost any page. */
 export const MIN_QUOTE = 8;
@@ -27,19 +29,16 @@ export interface OptionProblem {
   readonly message: string;
 }
 
-/** Top-level list items of the options section, each with its continuation lines. */
-export function options(body: string): string[] {
+/** The options section's items, read by the decision type's declaration (BR-2661); none without the section. */
+function optionItems(body: string): readonly ReadItem[] | undefined {
   const text = section(body, OPTIONS_SECTION);
-  if (text === undefined) return [];
-  const items: string[] = [];
-  for (const line of text.split("\n")) {
-    if (LIST_MARKER.test(line)) items.push(line);
-    else if (items.length > 0 && line.trim() !== "" && /^\s/.test(line)) items[items.length - 1] += `\n${line}`;
-  }
-  return items.filter((i) => !isPlaceholderLine(i.split("\n")[0]!));
+  return text === undefined ? undefined : readSectionItems(text, OPTIONS_DECLARATION);
 }
 
-/** BR-2109: at least two options, each saying whether it was taken or rejected, at least one of each. */
+/**
+ * BR-2109: at least two options, each with a verdict marker, at least one of each. An option without a marker is
+ * BR-2549's note, with the `canon rewrite` line beside it, so taken and rejected are judged only once every option has one.
+ */
 export function optionProblems(body: string): OptionProblem[] {
   const text = section(body, OPTIONS_SECTION);
   if (text === undefined) return [];
@@ -47,55 +46,55 @@ export function optionProblems(body: string): OptionProblem[] {
   // reason: a section of template placeholders only is the unfilled template, which template-unfilled and
   // doc-missing-section already report; a third finding for the same cause adds nothing (BR-2109)
   if (lines.length > 0 && lines.every(isPlaceholderLine)) return [];
-  const items = options(body);
-  const taken = (i: string) => TAKEN_MARK.test(verdictText(i));
-  const rejected = (i: string) => verdictText(i).includes(REJECTED) || NEGATED_TAKEN.test(verdictText(i));
+  const items = optionItems(body) ?? [];
   const out: OptionProblem[] = [];
   if (items.length < 2) out.push({ message: `has ${items.length} option(s) under ${OPTIONS_SECTION}; a choice needs at least two` });
-  for (const i of items.filter((i) => !taken(i) && !rejected(i))) out.push({ message: `option "${firstWords(i)}" says neither ${TAKEN} nor ${REJECTED}` });
-  if (items.length >= 2 && !items.some(taken)) out.push({ message: `no option under ${OPTIONS_SECTION} is ${TAKEN}` });
-  if (items.length >= 2 && !items.some(rejected)) out.push({ message: `no option under ${OPTIONS_SECTION} is ${REJECTED}` });
+  // reason: an unmarked option may be exactly the missing kind, so judging the rest would only confuse; BR-2549 notes it
+  // and points to canon rewrite (BR-2109, BR-2664)
+  if (items.length < 2 || items.some((i) => i.slots.verdict === undefined)) return out;
+  if (!items.some((i) => i.slots.verdict === TAKEN)) out.push({ message: `no option under ${OPTIONS_SECTION} is [${TAKEN}]` });
+  if (!items.some((i) => i.slots.verdict === REJECTED)) out.push({ message: `no option under ${OPTIONS_SECTION} is [${REJECTED}]` });
   return out;
 }
 
-/**
- * The part of an option that states the author's verdict: its source lines and anything in quotes (“…”, `…`)
- * are other people's words, so a 采用 or 否决 there marks nothing (BR-2109).
- */
-function verdictText(item: string): string {
-  return item
-    .split("\n")
-    .filter((l, n) => n === 0 || !l.includes(SOURCE_MARK))
-    .join("\n")
-    .replace(/“[^”]*”/g, " ")
-    .replace(/`[^`\n]*`/g, " ");
-}
+/** A source sub-item's text after its target: the quote in full-width quotes, anything after it a comment (BR-2110). */
+const QUOTED = /^“([^”]+)”/;
 
-function firstWords(item: string): string {
-  const head = item.split("\n")[0]!.replace(LIST_MARKER, "");
-  return head.length > 30 ? `${head.slice(0, 30)}…` : head;
-}
-
-const SOURCE_LINE = /来源：\s*(\S+)\s+“([^”]+)”/;
-
-/** Sources cited in the options section, and lines that mention a source but do not parse (BR-2110). */
+/** Sources: the options' sub-items that open with 来源：, and those of them that do not parse (BR-2110). */
 export function sources(body: string): { sources: Source[]; malformed: string[] } {
-  const text = section(body, OPTIONS_SECTION) ?? "";
   const out: Source[] = [];
   const malformed: string[] = [];
-  for (const line of text.split("\n")) {
-    if (!line.includes(SOURCE_MARK) || isPlaceholderLine(line)) continue;
-    const m = SOURCE_LINE.exec(line);
-    if (!m) {
-      malformed.push(line.trim());
-      continue;
+  for (const item of optionItems(body) ?? []) {
+    for (const child of item.children) {
+      if (!child.raw.startsWith(SOURCE_MARK)) continue;
+      const line = child.raw;
+      const target = child.slots.target;
+      const quote = target === undefined ? null : QUOTED.exec(child.slots.text ?? "");
+      if (target === undefined || !quote) malformed.push(line);
+      else if (!/^https?:\/\//.test(target) && (isAbsolute(target) || target.split("/").includes(".."))) malformed.push(line);
+      else if (collapse(quote[1]!).length < MIN_QUOTE) malformed.push(line);
+      else out.push({ target, quote: quote[1]!, line });
     }
-    const [, target, quote] = m as unknown as [string, string, string];
-    if (!/^https?:\/\//.test(target) && (isAbsolute(target) || target.split("/").includes(".."))) malformed.push(line.trim());
-    else if (collapse(quote).length < MIN_QUOTE) malformed.push(line.trim());
-    else out.push({ target, quote, line: line.trim() });
   }
   return { sources: out, malformed };
+}
+
+/**
+ * Whether the options section names 来源： anywhere but at the start of a sub-item, outside backticks: such a source is
+ * not one, so nothing verifies it (BR-2110).
+ */
+export function hasStraySource(body: string): boolean {
+  const text = section(body, OPTIONS_SECTION) ?? "";
+  for (const line of text.split("\n")) {
+    if (isPlaceholderLine(line)) continue;
+    const bare = line.replace(/`[^`\n]*`/g, " ");
+    const at = bare.indexOf(SOURCE_MARK);
+    if (at < 0) continue;
+    // reason: an indented list item opening with 来源： is a source sub-item; a further 来源： later on the same line is not
+    const sub = /^\s+(?:[-*+]|\d+[.)])\s+来源：/.exec(bare);
+    if (sub === null || bare.indexOf(SOURCE_MARK, sub[0].length) >= 0) return true;
+  }
+  return false;
 }
 
 /** Whitespace collapsed to single spaces, so a quote matches across line breaks and indentation. */

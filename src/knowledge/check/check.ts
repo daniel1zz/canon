@@ -1,6 +1,7 @@
 import { CONFIGURABLE_CHECKS, type CheckAction, type CheckPolicy, type ConfigurableCheck } from "./policy.ts";
-import { commitmentFindings } from "./commitments.ts";
-import { fileSourceFailure, MIN_QUOTE, optionProblems, sourceFile, sources } from "./sources.ts";
+import { commitmentFindings, workFiles } from "./commitments.ts";
+import { inAChange } from "../domains/business.ts";
+import { fileSourceFailure, hasStraySource, MIN_QUOTE, optionProblems, sourceFile, sources } from "./sources.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
@@ -61,6 +62,7 @@ export type CheckRule =
   | "proposal-unapplied" // canon/proposals/<C-n>/ still holds rule proposals of a change that is not open (BR-2525)
   | "decision-options" // a decision's options section shows no real choice: only ever a note (BR-2109, D-139)
   | "decision-revision-reason" // a decision this work adds revises another without a known `revised_because`: only ever a note (BR-2492, D-139)
+  | "source-not-sub-item" // a decision this work changed names 来源： outside a source sub-item, so it is not verified: only ever a note (BR-2110)
   | "source-malformed" // a source line in a decision's options does not name a target and quote it (BR-2110)
   | "source-quote-missing" // a current decision's source names a repository file that no longer holds its quote (BR-2252)
   | "doc-missing-section" // a document lacks a section its type requires, or the section is empty (BR-2091)
@@ -312,12 +314,16 @@ function rawFindings(input: CheckInput): Finding[] {
  */
 function rawNotes(input: CheckInput): Finding[] {
   const out: Finding[] = [];
-  for (const d of input.corpus.docs) {
-    if (d.kind !== "decision") continue;
-    for (const p of optionProblems(d.body)) out.push({ path: d.path, rule: "decision-options", message: `${d.id} ${p.message} (BR-2109)` });
-  }
   // reason: `architecture.since` is this work's base commit, which is also what "added or changed by this work" means here (BR-2431, BR-2344)
   const since = input.architecture?.since;
+  // reason: only decisions this work added or changed: older ones were checked by the rules of their time and are
+  // converted to markers when touched (BR-2109, BR-2110, D-144); the main checkout is no work
+  const touched = since !== undefined && inAChange(input.root) ? workFiles(input.root, since, "canon/decisions") : new Set<string>();
+  for (const d of input.corpus.docs) {
+    if (d.kind !== "decision" || !touched.has(d.path)) continue;
+    for (const p of optionProblems(d.body)) out.push({ path: d.path, rule: "decision-options", message: `${d.id} ${p.message} (BR-2109)` });
+    if (hasStraySource(d.body)) out.push({ path: d.path, rule: "source-not-sub-item", message: `${d.id}: “来源：” outside a source sub-item is not checked: write it as an indented sub-item that starts with 来源： (BR-2110)` });
+  }
   for (const f of businessFindings(input.root, input.corpus, since)) out.push({ path: f.path, rule: "rule-business-unmapped", message: f.message });
   for (const f of commitmentFindings(input.root, input.corpus, since)) out.push({ path: f.path, rule: "decision-rule-unlinked", message: f.message });
   for (const f of revisionReasonFindings(input.root, input.corpus, since)) out.push({ path: f.path, rule: "decision-revision-reason", message: f.message });

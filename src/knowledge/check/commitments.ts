@@ -18,8 +18,8 @@ export interface CommitmentFinding {
   readonly message: string;
 }
 
-/** The decision files this work added or changed: differences from its base, plus files not tracked yet. */
-function workFiles(root: string, base: string, dir: string): ReadonlySet<string> {
+/** The files under `dir` this work added or changed: differences from its base, plus files not tracked yet. */
+export function workFiles(root: string, base: string, dir: string): ReadonlySet<string> {
   const out = new Set<string>();
   for (const call of [git(root, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base, "--", dir), git(root, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "--", dir)]) {
     if (!call.ok) continue;
