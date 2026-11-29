@@ -3,7 +3,7 @@ import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { MEMORY_LIMITS, memoryNow } from "../../kernel/machine.ts";
 import { project, sh, ws } from "../testkit.ts";
-import { readings } from "./capacity.ts";
+import { pressure, readings } from "./capacity.ts";
 import { roomOf } from "../reminders/room.ts";
 
 setDefaultTimeout(60_000);
@@ -29,7 +29,7 @@ test("BR-2640: memory_psi_percent sets the Linux PSI limit and is said in the re
   expect(r.text).toContain("limit 20%");
 });
 
-test("BR-2640 BR-2581: full_run_load_share sets the load limit while a full test run is running", () => {
+test("BR-2640 BR-2581 BR-2526: full_run_load_share lowers the agenda's load limit while a full test run is running; canon work delegate keeps the full limit", () => {
   const root = project(); roots.push(root);
   appendFileSync(join(root, "canon/config.yaml"), "policies:\n  capacity:\n    full_run_load_share: 0.5\n");
   sh(root, "add", "-A"); sh(root, "commit", "-qm", "policy");
@@ -40,5 +40,7 @@ test("BR-2640 BR-2581: full_run_load_share sets the load limit while a full test
     const busy = roomOf(w, read, 0, 1);
     expect(busy.room).toBe(false);
     expect(busy.limit).toBe(8);
+    // the same reading under the delegate's own limit of 16 is no load refusal (BR-2526)
+    expect(pressure(w, read)).toEqual([]);
   } finally { w.db.close(); }
 });

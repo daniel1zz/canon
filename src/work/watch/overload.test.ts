@@ -91,7 +91,7 @@ test("BR-2665: the background floor waits by heavy_max_load_per_cpu, not by dele
   expect(events(root, "load.wait")).toHaveLength(1);
 });
 
-test("BR-2666 BR-2220: a background floor that fails while the 5-minute load is at the heavy-step limit records floor.overload, no floor.fail and no failing main, reverts nothing, and tests main again behind the load gate once the load falls", async () => {
+test("BR-2666 BR-2220 BR-2219 BR-2534 BR-2535: a background floor that fails while the 5-minute load is at the heavy-step limit records floor.overload, no floor.fail and no failing main, locates and reverts nothing, leaves the commit untested and tests main again behind the load gate once the load falls", async () => {
   const { root, hold, tested } = watched();
   const a = commit(root, "FAIL");
   writeFileSync(hold, "");
@@ -118,6 +118,8 @@ test("BR-2666 BR-2220: a background floor that fails while the 5-minute load is 
   expect(events(root, "floor.fail").map((e) => e["sha"])).toEqual([a]);
   expect(events(root, "floor.fail")[0]!["overload"]).toBeUndefined();
   expect(redMain(ws(root).db)?.sha).toBe(a);
+  // The real failure is the first one that tries to locate a landing (BR-2535): only now is there a revert.skip.
+  expect(events(root, "revert.skip").map((e) => e["failed_on"])).toEqual([a]);
 });
 
 test("BR-2666: the third overload failure in a row counts as failing: floor.fail with why naming the overload and the count, a failing main, and the log saying so", async () => {

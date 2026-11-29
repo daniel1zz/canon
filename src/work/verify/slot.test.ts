@@ -111,6 +111,19 @@ describe("a full test run queues machine-wide", () => {
     expect(left.ok && left.value).toEqual([]);
   });
 
+  test("BR-2576 BR-2579: each run starts by its own repository's full_test_slots: one allowing 2 starts beside a run allowing 1, and another allowing 1 then waits", async () => {
+    const dir = tmp();
+    const a = await take(proc(dir, 801), request("C-1", { max: 1 }).req);
+    const b = await take(proc(dir, 802), request("C-2", { max: 2 }).req);
+    const c = request("C-3", { max: 1 });
+    const pc = take(proc(dir, 803), c.req);
+    await Bun.sleep(100);
+    expect(c.lines[0]).toContain("2 full run(s) ahead");
+    a.release("passed");
+    b.release("passed");
+    (await pc).release("passed");
+  });
+
   test("BR-2579: with two slots the first two run together and the third waits for one of them", async () => {
     const dir = tmp();
     const two = (name: string) => request(name, { max: 2 });

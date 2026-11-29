@@ -122,6 +122,24 @@ describe("the background floor after a failure", () => {
     if (again.ok) expect(readFileSync(join(again.value.worktree, "value.txt"), "utf8")).toBe("bad\n");
   });
 
+  test("BR-2536 BR-2171: a landing that adds a file its change file names is still reverted", async () => {
+    const root = await repo();
+    const s = startNew(root, "Break the value with a helper");
+    const file = join(s.worktree, "canon/changes", readdirSync(join(s.worktree, "canon/changes")).find((f) => f.startsWith(s.change))!);
+    // reason: `t/` stays after the revert, so `t/helper.sh` is a repository path canon check would report once deleted (BR-2171)
+    writeFileSync(file, readFileSync(file, "utf8").replace("## 为什么\n", "## 为什么\n\n加 `t/helper.sh`。\n"));
+    writeFileSync(join(s.worktree, "t/helper.sh"), "true\n");
+    writeFileSync(join(s.worktree, "value.txt"), "bad\n");
+    sh(s.worktree, "add", "-A");
+    sh(s.worktree, "commit", "-qm", "helper and a bad value");
+    expect((await land(ws(s.worktree), { finish: true, timeoutMs: 60_000 }, quiet)).kind).toBe("landed");
+    await watch(ws(root), quiet, { now: true });
+    expect(events(root, "revert.skip")).toEqual([]);
+    expect(sh(root, "log", "-1", "--format=%s", "main")).toStartWith(`canon: revert ${s.change} `);
+    expect(sh(root, "ls-tree", "--name-only", "main", "t/")).not.toContain("t/helper.sh");
+    expect(changeFile(root, "main", s.change)).toContain("`t/helper.sh`");
+  });
+
   test("BR-2536: a revert on main whose branch and land.revert were never written (the watcher was killed) is finished before the next test", async () => {
     const root = await repo();
     const bad = await landing(root, "Break the value", { "value.txt": "bad\n" });

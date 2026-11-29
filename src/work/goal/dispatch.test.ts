@@ -110,6 +110,23 @@ describe("dispatch check at a stop", () => {
     expect(held.reason).not.toContain("Dispatch");
   });
 
+  test("BR-2655: a judge item whose next step is needs another session does not hold the stop; one the session can do does", () => {
+    const { root, wt } = setup();
+    // reason: a busy machine leaves the ready change out (BR-2526), so only the judge items decide
+    const finding = (identity: string, tier: string | null) => {
+      ws(root).db.db.query("INSERT INTO review_findings(identity, criterion, ids, docs, text, event, opened_at, tier) VALUES (?, 'wording', '[]', '[]', ?, 1, ?, ?)").run(identity, `text of ${identity}`, new Date().toISOString(), tier);
+      return Number(ws(root).db.db.query<{ id: number }, []>("SELECT MAX(id) AS id FROM review_findings").get()!.id);
+    };
+    const b = finding("b", "B");
+    expect(stop(root, wt, SESSION, { machine: BUSY })).toEqual({});
+    const untriaged = finding("u", null);
+    const held = stop(root, wt, SESSION, { machine: BUSY });
+    expect(held.decision).toBe("block");
+    expect(held.reason).toContain(`finding:${untriaged} `);
+    expect(held.reason).not.toContain(`finding:${b} `);
+    expect(held.reason).not.toContain(`ready:${C(5)}`);
+  });
+
   test("BR-2655: with a transcript, only the session's own tool calls count as progress; its subagents' and background events and a sidechain's calls do not", () => {
     const { root, wt } = setup();
     const transcript = join(root, "..", `${SESSION}.jsonl`);

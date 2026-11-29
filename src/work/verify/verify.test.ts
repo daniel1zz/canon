@@ -1359,7 +1359,7 @@ describe("canon work test takes a machine-wide slot when it is a full run", () =
     await run;
   });
 
-  test("BR-2580: the wait does not count toward test_timeout_minutes", async () => {
+  test("BR-2580 BR-2466: the wait for a slot does not count toward test_timeout_minutes", async () => {
     const wt = jobsFixture(1, "true\n", "1");
     write(wt, { "canon/config.yaml": `floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\ntest_select_command: "sh select.sh"\ntest_jobs: 1\ntest_timeout_minutes: 0.1\n` });
     const { d } = fakeDeps();

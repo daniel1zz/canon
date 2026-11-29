@@ -134,7 +134,8 @@ export function pathFindings(root: string, corpus: Corpus): PathFinding[] {
  * with `Canon-Reverts: <C-n> ...`): the work waits on the change's branch and comes back when it lands again (BR-2171, BR-2536).
  */
 function revertedWithItsChange(root: string, doc: string, path: string): boolean {
-  const id = /(?:^|\/)changes\/(C-\d+)\.md$/.exec(doc)?.[1];
+  // reason: a change file is named C-n.md or C-n-<slug>.md (BR-2001)
+  const id = /(?:^|\/)changes\/(C-\d+)(?:-[^/]*)?\.md$/.exec(doc)?.[1];
   if (!id) return false;
   const spec = path.includes("/") ? `:(literal)${path}` : `:(glob)**/${path}`;
   const last = git(root, "log", "-1", "--diff-filter=D", "--format=%B", "HEAD", "--", spec);
