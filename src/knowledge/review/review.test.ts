@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readCorpus } from "../documents/read.ts";
-import { DUPLICATE_CRITERIA, RULE_CRITERIA, Slots, duplicatePrompt, onlyChangedBlock, outsideNote, reviewPrompt, runReview, standingText } from "./review.ts";
+import { DUPLICATE_CRITERIA, RULE_CRITERIA, Slots, duplicatePrompt, onlyChangedBlock, outsideNote, parseAnswer, reviewPrompt, runReview, standingText } from "./review.ts";
 
 const id = (p: string, n: number) => [p, n].join("-");
 
@@ -113,12 +113,16 @@ describe("rule review prompt", () => {
     expect(prompt).toContain("a defect only between documents this landing does not change is a `note`");
   });
 
-  test("BR-2009: the instructions make a new refusal outside the four allowed kinds, or one that stops unrelated work, a note suggesting a reminder or the missing, wrong or stale context (D-152)", () => {
+  test("BR-2009: the instructions make a new refusal outside the four allowed kinds, or one that stops unrelated work, a note suggesting a reminder or the missing, wrong or stale context (D-152); such a note leaves the verdict ok", () => {
     const { root, corpus } = corpusOf(files);
     const prompt = reviewPrompt(root, corpus, corpus.docs.filter((d) => d.id === id("BR", 4)));
     expect(prompt).toContain("makes a command refuse or stop work for a reason other than keeping main correct");
     expect(prompt).toContain("or that also stops unrelated work: give a `note` suggesting a standard plus a reminder");
     expect(prompt).toContain("or the missing, wrong or stale context the main agent needed to judge it");
+    // the answer the instruction asks for is a note: it is kept as text and does not block the landing
+    const text = `${id("BR", 4)} refuses a landing for an unrelated stale claim; suggest a standard plus a reminder`;
+    const answer = parseAnswer({ findings: [{ criterion: "note", text }] });
+    expect(answer.ok && answer.value).toEqual({ verdict: "ok", findings: [text] });
   });
 
   test("BR-2484: after asking for every defect, the prompt treats text that names its replacement as history and asks for each defect once", () => {

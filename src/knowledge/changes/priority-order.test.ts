@@ -41,7 +41,7 @@ describe("BR-2604: startable changes by tier first, the owner's order within a t
     expect(takeLine(root)).toEndWith(": C-3, C-4, C-6, C-7");
   });
 
-  test("BR-2604: a P1 change the backlog does not list comes first; two P1 changes keep the backlog's order; P3 goes last", () => {
+  test("BR-2604 BR-2148: a P1 change the backlog does not list comes first; two P1 changes keep the backlog's order; P3 goes last", () => {
     const root = repo();
     set(root, "C-7", "P1");
     expect(listed(root)).toEqual(["C-7", "C-3", "C-4", "C-6"]);

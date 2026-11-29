@@ -257,7 +257,7 @@ describe("the red-main agenda item", () => {
     expect(dueKeys(root)).toContain("red-main");
   });
 
-  test("BR-2601: canon work handled red-main --defer or --not-doing is refused with exit 1 and a reminder.handled.refuse for red-main; --to records as usual", () => {
+  test("BR-2601 BR-2583: canon work handled red-main --defer or --not-doing is refused with exit 1 and a reminder.handled.refuse for red-main; --to records as usual", () => {
     const root = repo();
     const s = startNew(root, "The fix");
     record(root, ["t/a.test.sh"]);

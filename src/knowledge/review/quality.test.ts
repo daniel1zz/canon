@@ -47,7 +47,7 @@ describe("the rule review and quality standards", () => {
     expect(ruleOnly).not.toContain("门槛");
   });
 
-  test("BR-2559: a landing that adds a quality standard is reviewed; one that only edits the aspect list is not", () => {
+  test("BR-2559 BR-2010: a landing that adds a quality standard is reviewed; one that only edits the aspect list is not", () => {
     const root = project();
     const base = sh(root, "rev-parse", "HEAD").trim();
     write(root, { [README]: "# 质量标准\n\n## 方面\n\n- **战斗手感**：\n", [`canon/quality/${Q(1)}.md`]: standard(1, "战斗手感") });

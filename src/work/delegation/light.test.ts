@@ -85,7 +85,7 @@ test("BR-2632: --light with an empty or blank reason is a usage error and writes
   expect(ws(root, "agent:s1").db.db.query("SELECT 1 FROM delegations WHERE subject = ?").get(a.change)).toBeNull();
 });
 
-test("BR-2632: the delegation record and its events carry the light reason (null when heavy), work status shows it, and a re-delegation rewrites it", () => {
+test("BR-2632 BR-2497: the delegation record and its events carry the light reason (null when heavy), work status shows it, and a re-delegation rewrites it", () => {
   const root = fixture();
   const a = started(root, "Design");
   const b = started(root, "Code");

@@ -1,7 +1,9 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { project, sh } from "../../work/testkit.ts";
+import { ask } from "../../work/humans/questions.ts";
+import { writeHandoff } from "../../work/session/handoffs.ts";
+import { project, sh, ws } from "../../work/testkit.ts";
 
 // reason: each case spawns canon several times; a loaded machine takes longer than bun's 5 s default
 setDefaultTimeout(60_000);
@@ -93,6 +95,26 @@ describe("canon change graph", () => {
     });
     const ids = cli(root, "change", "graph", "R-2").out.trim().split("\n").slice(1).map((l) => l.split(/\s+/)[0]);
     expect(ids).toEqual(["C-2", "C-1", "C-3", "C-4"]);
+  });
+
+  test("BR-2570: the state comes from the primary state: a handoff whose dependency has not landed waits, and so does a change with an unanswered question", () => {
+    const root = project();
+    commit(root, {
+      "releases/R-2.md": release(2),
+      "changes/C-3.md": change(3, "open", "release: R-2\n"),
+      "changes/C-11.md": change(11, "open", "release: R-2\ndepends_on: [C-3]\n"),
+      "changes/C-12.md": change(12, "open", "release: R-2\n"),
+      "changes/C-13.md": change(13, "open", "release: R-2\n"),
+    });
+    const w = ws(root);
+    try {
+      writeHandoff(w.db, { subject: "C-11", worktree: null, actor: "agent:b", next: "go on", note: null, reason: "land", on: null });
+      writeHandoff(w.db, { subject: "C-13", worktree: null, actor: "agent:b", next: "go on", note: null, reason: "land", on: null });
+      ask(w.db, "agent:a", "C-12", "go on?", []);
+    } finally { w.db.close(); }
+    const j = JSON.parse(cli(root, "change", "graph", "R-2", "--json").out) as { counts: Record<string, number>; changes: { id: string; state: string }[] };
+    expect(Object.fromEntries(j.changes.map((c) => [c.id, c.state]))).toEqual({ "C-3": "ready", "C-11": "waiting", "C-12": "waiting", "C-13": "in_progress" });
+    expect(j.counts).toEqual({ landed: 0, in_progress: 1, waiting: 2, ready: 1 });
   });
 
   test("BR-2570: no linked change says so; an id that is no release or feature is exit 3 with nothing on stdout; no id is exit 2", () => {

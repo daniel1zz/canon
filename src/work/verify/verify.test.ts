@@ -1431,12 +1431,13 @@ describe("canon work test waits for the machine load", () => {
   const entries = (dir: string) => readdirSync(dir).filter((n) => n.endsWith(".json"));
   const config = (extra = "") => `floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\ntest_select_command: "sh select.sh"\ntest_jobs: 1\n${extra}`;
 
-  test("BR-2630 BR-2576 BR-2466: over the limit canon work test waits holding its slot, runs no file, and the wait does not count toward test_timeout_minutes", async () => {
+  test("BR-2630 BR-2576 BR-2466 BR-2580: over the limit canon work test waits holding its slot, runs no file, and the wait counts toward neither test_timeout_minutes nor the work.test ms", async () => {
     const { wt } = fixture(undefined, { "canon/config.yaml": config("test_timeout_minutes: 0.03\n") });
     write(wt, { "src/a.ts": "export const a = 2;\n" });
     const w = { load: 17 };
     const { d } = fakeDeps({ load: busy(w) });
     const lines: string[] = [];
+    const began = performance.now();
     const run = workTest(ws(wt), false, (l) => lines.push(l), d);
     await waitFor("the waiting line", () => waitingLine(lines));
     expect(lines.find((l) => l.includes("waiting for the machine load"))).toContain("5-minute load 17.0 on 8 CPUs (limit 16); 0 step(s) ahead on this machine; the wait does not count toward test_timeout_minutes");
@@ -1448,6 +1449,10 @@ describe("canon work test waits for the machine load", () => {
     w.load = 15;
     const r = await run;
     expect(r.ok && r.value.timedOut).toBeUndefined();
+    const total = performance.now() - began;
+    const ms = (JSON.parse(ws(wt).db.db.query<{ d: string }, []>("SELECT detail AS d FROM events WHERE kind = 'work.test' ORDER BY id DESC LIMIT 1").get()!.d) as { ms: number }).ms;
+    // reason: the load stayed over the limit for at least 2.5 s; the event's ms starts after the gate (BR-2580)
+    expect(ms).toBeLessThanOrEqual(total - 2500);
     expect(runs(wt).length).toBeGreaterThan(0);
     const kinds = ws(wt).db.db.query<{ kind: string }, []>("SELECT kind FROM events WHERE kind LIKE 'load.%' ORDER BY id").all().map((k) => k.kind);
     expect(kinds).toEqual(["load.wait", "load.start"]);

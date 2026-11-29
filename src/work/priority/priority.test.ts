@@ -128,7 +128,7 @@ describe("BR-2602: canon priority set", () => {
     expect(events(root, "priority.set")).toEqual([]);
   });
 
-  test("BR-2602: canon backlog urgent is the owner's P1, a mark written before tiers existed too; a tier set later replaces it", () => {
+  test("BR-2602 BR-2363: canon backlog urgent is the owner's P1, a mark written before tiers existed too; the main agent setting the same tier keeps the mark; the owner's later tier replaces it", () => {
     const root = repo();
     expect(cli(root, MAIN_AGENT, "backlog", "urgent", "C-8", "--relayed", "先合这个").code).toBe(0);
     const json = () => JSON.parse(cli(root, MAIN_AGENT, "change", "list", "--json").out) as { id: string; priority: string; priority_by: string | null }[];
@@ -141,6 +141,11 @@ describe("BR-2602: canon priority set", () => {
     // setting the owner's own tier again changes nothing: it stays the owner's mark
     expect(cli(root, MAIN_AGENT, "priority", "set", "C-8", "P1", "--reason", "x")).toMatchObject({ code: 0, out: "C-8: P1 (unchanged: set by the owner: 先合这个)\n" });
     expect(json().find((c) => c.id === "C-8")).toMatchObject({ priority: "P1", priority_by: "owner" });
+    const marks = () => (JSON.parse(cli(root, MAIN_AGENT, "work", "status", "--json").out).urgent as { change: string; words: string }[]).map((m) => [m.change, m.words]);
+    expect(marks()).toEqual([["C-8", "先合这个"]]);
+    expect(events(root, "priority.set").filter((e) => e.subject === "C-8").at(-1)).toMatchObject({ detail: { tier: "P1", previous: "P1", by: "main-agent", unchanged: true } });
+    // no tier row is written: the mark stays the owner's P1
+    expect(rows(root)).toEqual([]);
     // a mark an older canon wrote straight into the urgent table, with no tier row, still counts as the owner's P1
     db(root, (d) => d.db.query("INSERT INTO urgent(change, words, actor, at) VALUES ('C-7', '旧的标记', 'agent:old', '2026-11-01T00:00:00.000Z')").run());
     expect(json().find((c) => c.id === "C-7")).toMatchObject({ priority: "P1", priority_by: "owner" });
