@@ -15,6 +15,7 @@ import { slowItems } from "./slow.ts";
 import { orphanedDelegations } from "../delegation/adopt.ts";
 import { approvalOf, askLine, keepLine } from "../land/owner-gate.ts";
 import { failedAcceptances } from "../../knowledge/accept/landed.ts";
+import { lessonsAwaitingOwner } from "../../knowledge/documents/items/report.ts";
 
 /**
  * The agenda's items (BR-2527, D-151): what the calling session should judge or relay, one item each, with how long it
@@ -233,6 +234,11 @@ export function mainItems(ws: Workspace, now: number, states: readonly ChangeSta
       if (c.state !== "owner") continue;
       items.push(item(`criterion:${doc}/${c.id}`, "criterion", null, clip(c.text), `ask the owner whether ${doc}/${c.id} is met, then mark it with the evidence they give`, "ask the owner whether it is met, then mark it", "owner", 2));
     }
+  }
+  // reason: a lesson left to the owner is said until its destination is written, read through the change type's declaration (BR-2545, BR-2551, D-143)
+  for (const l of lessonsAwaitingOwner(corpus)) {
+    const next = `ask the owner whether to make each a mechanism, then write its destination in canon/changes/${l.change}.md: → <the mechanism's id> or → 只靠文字：<reason>`;
+    items.push(item(`lesson:${l.change}`, "lesson", null, `${l.lessons.length} lesson(s) await the owner: ${clip(l.lessons[0]!)}`, next, "ask the owner whether to make each a mechanism, then write its destination in the change file", "owner", 2));
   }
   return items;
 }

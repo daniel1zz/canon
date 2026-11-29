@@ -6,6 +6,7 @@ import type { DocType } from "../types.ts";
 import type { ItemDeclaration, ReadItem } from "./model.ts";
 import { readSectionItems } from "./read.ts";
 import { hasConversion } from "./rewrite.ts";
+import { OWNER_PENDING } from "./builtin.ts";
 
 /**
  * What a document's declarations read (BR-2549, BR-2550): the sections with items and how `canon check` treats a
@@ -111,4 +112,25 @@ function changedPaths(root: string, base: string): Result<Set<string>> {
     for (const line of text.split("\n")) if (line !== "") paths.add(line);
   }
   return ok(paths);
+}
+
+/** A change whose lessons wait on the owner (BR-2545): the text of each lesson whose destination is OWNER_PENDING. */
+export interface OwnerLessons {
+  readonly change: string;
+  readonly lessons: readonly string[];
+}
+
+/**
+ * The changes with lessons awaiting the owner, in corpus order (BR-2545): their `教训` read by the built-in declaration
+ * (BR-2551), so a lesson without a declared destination is not one, however it is worded (BR-2547, D-144).
+ */
+export function lessonsAwaitingOwner(corpus: Corpus): OwnerLessons[] {
+  const out: OwnerLessons[] = [];
+  for (const doc of corpus.docs) {
+    if (doc.kind !== "change") continue;
+    const declared = sectionItems(doc, corpus.types).find((s) => s.section === "教训");
+    const lessons = (declared?.items ?? []).filter((item) => item.slots.dest?.startsWith(OWNER_PENDING) === true).map((item) => item.slots.text!);
+    if (lessons.length > 0) out.push({ change: doc.id, lessons });
+  }
+  return out;
 }

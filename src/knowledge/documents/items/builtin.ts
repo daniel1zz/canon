@@ -6,18 +6,26 @@ import type { ItemDeclaration } from "./model.ts";
  * release's or feature's `成功标准` (BR-2663).
  */
 
+/** A lesson's destination that waits on the owner (BR-2551); the agenda lists the changes with one (BR-2545). */
+export const OWNER_PENDING = "待负责人确认是否固化";
+
+/**
+ * The three forms of a lesson's destination (BR-2551) as one RE2 pattern: 待负责人确认是否固化 and anything after it;
+ * 只靠文字： and a reason; or text without an arrow that names a document id, a backticked name or a `canon-` skill.
+ */
+const LESSON_DESTINATION = `${OWNER_PENDING}.*|只靠文字：\\s*\\S.*|[^→]*(?:[A-Z][A-Z0-9]*-[0-9]+|\`[^\`→]+\`|canon-[a-z][a-z0-9-]*)[^→]*`;
+
 /**
  * The built-in change type's `教训` section (BR-2551): each lesson is `{text}(?: → {dest})`, where `dest` is where
- * the lesson went (a mechanism's id or name, `只靠文字：<reason>`, or `待负责人确认是否固化`). `dest` is required,
- * and an item the template cannot read is noted, never refused (BR-2549): old changes were written before this
- * declaration existed.
+ * the lesson went, in one of LESSON_DESTINATION's three forms. `dest` is required, and an item the template cannot read
+ * is noted, never refused (BR-2549): old changes were written before this declaration existed.
  */
 export const LESSONS_DECLARATION: ItemDeclaration = {
   format: "{text}(?: → {dest})",
   slots: {
     text: { kind: "text" },
-    // reason: `\S.*` keeps the value non-empty even after trimming, so ` → ` with nothing after it is no value at all (BR-2551)
-    dest: { kind: "pattern", pattern: "\\S.*", required: true },
+    // reason: only the three forms are a destination; anything else reads as none, noted when touched and never guessed (BR-2551, D-143)
+    dest: { kind: "pattern", pattern: LESSON_DESTINATION, required: true },
   },
   // reason: a lone 无 line, or 无 followed by an explanation, says the change has no lessons (BR-2551); `none` gives BR-2547 the
   // generic way to make one such line no item, instead of a special case in the reader

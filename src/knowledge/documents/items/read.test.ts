@@ -158,6 +158,25 @@ describe("the built-in change type's lessons", () => {
     expect(item?.problem).toBe("lacks dest");
   });
 
+  test("BR-2551: a mechanism destination names a document id, a backticked name or a canon- skill", () => {
+    expect(lessons("- 派活要先列依赖 → 由 canon-parallel 的流程保证")[0]?.slots.dest).toBe("由 canon-parallel 的流程保证");
+    expect(lessons("- 测试要先编译 → 由 `bunfig.toml` 的 preload 保证")[0]?.slots.dest).toBe("由 `bunfig.toml` 的 preload 保证");
+    expect(lessons("- 输入 → 结果 → BR-9")[0]?.slots).toEqual({ text: "输入 → 结果", dest: "BR-9" });
+  });
+
+  test("BR-2551: 待负责人确认是否固化 may carry an explanation; 只靠文字 needs a full-width colon and a reason", () => {
+    expect(lessons("- 评审要先看哈希 → 待负责人确认是否固化（例如做成检查）")[0]?.slots.dest).toBe("待负责人确认是否固化（例如做成检查）");
+    expect(lessons("- 环境变量会漏 → 只靠文字：一次性的坑，没有检查能看出")[0]?.slots.dest).toBe("只靠文字：一次性的坑，没有检查能看出");
+  });
+
+  test("BR-2551: a destination none of the three forms reads as no destination, the whole item text, lacking dest", () => {
+    for (const raw of ["环境变量会漏 → 只靠文字", "有个坑 → 另提 issue，等负责人决定"]) {
+      const [item] = lessons(`- ${raw}`);
+      expect(item?.slots).toEqual({ text: raw });
+      expect(item?.problem).toBe("lacks dest");
+    }
+  });
+
   test("BR-2551: 无, or 无 with an explanation, means the change has no lessons at all", () => {
     expect(lessons("无")).toEqual([]);
     expect(lessons(`无：这是 ${["C", "136"].join("-")} 自己的缺陷`)).toEqual([]);
