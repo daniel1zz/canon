@@ -136,9 +136,9 @@ export function questions(db: CoordDb, which: "pending" | "all"): Question[] {
  * takes a relay only when the words name its options and the answer is those same options, or when the words name none
  * of them and the answer is the words exactly (BR-2021).
  */
-export function answer(db: CoordDb, id: number, text: string, by: string, relayed: string | undefined, tty: boolean, ctx: WitnessContext): Result<void> {
+export function answer(db: CoordDb, id: number, text: string, by: string, relayed: string | undefined, tty: boolean, ctx: WitnessContext): Result<Answered> {
   const quote = relayed?.trim();
-  const refuse = (reason: string, code: "invalid" | "not_found" | "conflict" | "refused", message: string): Result<void> => {
+  const refuse = (reason: string, code: "invalid" | "not_found" | "conflict" | "refused", message: string): Result<Answered> => {
     db.event(by, "human.answer.refuse", String(id), { reason });
     return err(code, message);
   };
@@ -149,14 +149,23 @@ export function answer(db: CoordDb, id: number, text: string, by: string, relaye
     return refuse("not-human-no-relay", "invalid", `${by} is not a human; an agent records a human's answer only with --relayed "<the human's own words>" (BR-2021)`);
   }
   let conflictReason = "answered";
-  const tx = db.db.transaction((): Result<void> => {
-    const q = db.db.query<{ answer: string | null; question: string; options: string; multi: number; withdrawn: string | null; provisional: string | null; subject: string | null }, [number]>("SELECT answer, question, options, multi, withdrawn, provisional, subject FROM questions WHERE id = ?").get(id);
+  const tx = db.db.transaction((): Result<Answered> => {
+    const q = db.db.query<{ answer: string | null; relayed: string | null; witness: string | null; question: string; options: string; multi: number; withdrawn: string | null; provisional: string | null; subject: string | null }, [number]>("SELECT answer, relayed, witness, question, options, multi, withdrawn, provisional, subject FROM questions WHERE id = ?").get(id);
     if (!q) return err("not_found", `no question #${id}`);
     // reason: a withdrawn question is not shown to anyone as waiting; an answer to it would back nothing the asker still needs (BR-2628)
     if (q.withdrawn !== null && q.answer === null) return (conflictReason = "withdrawn"), err("conflict", `question #${id} was withdrawn (${q.withdrawn}); ask again with canon human ask if it still needs an answer`);
     // reason: the answer an agent types is its own claim; with options it must be the option the human's words name, or a relayed no could be stored as yes (BR-2021)
     const options = JSON.parse(q.options) as string[];
-    if (quote && !by.startsWith("human:") && q.answer === null && options.length > 0) {
+    // reason: a relay canon could not tie to the question tool's record of this question is not yet the owner's answer;
+    // a later relay that matches the latest word-for-word ask may replace it, or a mistyped first ask locks the question (BR-2040, #337)
+    const replaceable = q.answer !== null && q.relayed !== null && q.witness !== "match" && quote !== undefined && quote !== "" && !by.startsWith("human:");
+    if (q.answer !== null && !replaceable) return err("conflict", `question #${id} is already answered`);
+    // reason: an answered question stays exit 5 unless this relay matches the record, before the option check (BR-2040, BR-2021)
+    const witness = quote ? witnessFor(db, q.question, quote, ctx) : null;
+    if (replaceable && witness !== "match") {
+      return err("conflict", `question #${id} is already answered (${JSON.stringify(q.answer)}, relayed ${JSON.stringify(q.relayed)}, not matched to the question tool's record: ${q.witness ?? "not checked"}); only a relay that matches the question tool's record of this question asked word for word replaces it (this one: ${witness}), so ask the owner the question again word for word, then relay their words (BR-2040)`);
+    }
+    if (quote && !by.startsWith("human:") && (q.answer === null || replaceable) && options.length > 0) {
       const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
       // reason: the question tool joins a multi-select answer's labels with ", " and a label cannot hold a comma (--option splits on it), so the parts are the named options (BR-2021, issue #130)
       const parts = (t: string) => t.split(",").map((p) => p.trim());
@@ -177,13 +186,14 @@ export function answer(db: CoordDb, id: number, text: string, by: string, relaye
         return bad(several ? "the question was not asked with --multi, so it takes one option only" : "the recorded answer must be the option the human's words name, and the words must be that option");
       }
     }
-    const witness = quote ? witnessFor(db, q.question, quote, ctx) : null;
-    const r = db.db.query("UPDATE questions SET answer = ?, answered_by = ?, relayed = ?, witness = ?, answered_at = ? WHERE id = ? AND answer IS NULL").run(text, by, quote || null, witness, iso(now()), id);
+    const replaces = replaceable ? { answer: q.answer!, relayed: q.relayed!, witness: q.witness } : undefined;
+    const guard = replaceable ? "answer IS NOT NULL AND relayed IS NOT NULL AND COALESCE(witness, '') <> 'match'" : "answer IS NULL";
+    const r = db.db.query(`UPDATE questions SET answer = ?, answered_by = ?, relayed = ?, witness = ?, answered_at = ? WHERE id = ? AND ${guard}`).run(text, by, quote || null, witness, iso(now()), id);
     if (r.changes === 0) return err("conflict", `question #${id} is already answered`);
-    db.event(by, "human.answer", String(id), { answer: text, ...(quote ? { relayed: quote, witness } : {}) });
+    db.event(by, "human.answer", String(id), { answer: text, ...(quote ? { relayed: quote, witness } : {}), ...(replaces ? { replaces } : {}) });
     // reason: work done on a provisional answer the owner did not give must be looked at again (BR-2637, D-163)
     if (q.provisional !== null && q.provisional.trim().toLowerCase() !== text.trim().toLowerCase()) db.event(by, "human.provisional.overturned", String(id), { provisional: q.provisional, answer: text, change: q.subject });
-    return ok(undefined);
+    return ok({ replaced: replaces ?? null });
   });
   const done = tx.immediate();
   if (!done.ok) {
@@ -193,12 +203,17 @@ export function answer(db: CoordDb, id: number, text: string, by: string, relaye
   return done;
 }
 
-/** Who answered, in words: the human, or an agent relaying the human's own words. */
+/** What a recorded answer replaced: an earlier relay not matched to the question tool's record (BR-2040), or null. */
+export interface Answered {
+  readonly replaced: { readonly answer: string; readonly relayed: string; readonly witness: string | null } | null;
+}
+
 /** The words hold a non-empty comma-separated part that names none of the options: the human answered in their own words (BR-2021). */
 export function isFreeAnswer(options: readonly string[], words: string): boolean {
   return words.split(",").map((p) => p.trim()).some((p) => p !== "" && !options.some((o) => o.trim().toLowerCase() === p.toLowerCase()));
 }
 
+/** Who answered, in words: the human, or an agent relaying the human's own words. */
 export function answeredBy(q: Pick<Question, "answered_by" | "relayed">): string {
   return q.relayed ? `${q.answered_by} relaying the human: "${q.relayed}"` : (q.answered_by ?? "");
 }

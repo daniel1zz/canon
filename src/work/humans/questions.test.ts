@@ -220,6 +220,8 @@ describe("human questions", () => {
     const root = project();
     expect(canon(root, "agent:x", false, "human", "ask", "Ship it?").code).toBe(0);
     for (const id of ["abc", "1.5", "-1"]) expect([id, canon(root, "agent:x", false, "human", "answer", id, "yes", "--relayed", "好").code]).toEqual([id, 2]);
+    // with no --relayed as well: the id check comes first, so still no event
+    expect(canon(root, "agent:x", false, "human", "answer", "abc", "yes").code).toBe(2);
     expect(refusals(root)).toEqual([]);
     expect(questions(ws(root).db, "pending").map((q) => q.id)).toEqual([1]);
   });
@@ -391,6 +393,38 @@ describe("Claude Code's record of the question tool", () => {
     expect(witnesses(root)).toEqual(["match", "differs", "unasked", "match"]);
     const witness = kind(root, "human.answer").map((e) => e["witness"]);
     expect(witness).toEqual(["match", "differs", "unasked", "match"]);
+  });
+
+  test("BR-2040 BR-2276: a relay not matched to the question tool's record is replaced by a later relay that matches the latest word-for-word ask; a still unmatched relay, a matched answer or a mismatched option is refused and the answer stays", () => {
+    const root = hooked();
+    const d = ws(root).db;
+    const Q = "approve C-9: 设计稿?";
+    ask(d, "agent:x", "C-9", Q, ["批准", "不批准"]);
+    // the session first asked in other words: no record of this question, so the relay is unasked
+    recordAsked(d, "agent:3d606482", rec(SESSION, [{ question: "C-9 可以合入吗？", answer: "批准", note: null }]));
+    expect(relay(root, SESSION, "agent:3d606482", 1, "批准", "批准")).toBe(0);
+    expect(witnesses(root)).toEqual(["unasked"]);
+    // not asked again word for word: still refused, exit 5, reason answered
+    expect(relay(root, SESSION, "agent:3d606482", 1, "批准", "批准")).toBe(5);
+    expect(witnesses(root)).toEqual(["unasked"]);
+    // asked word for word, the owner chose 不批准: the recorded answer must still be the option the words name
+    recordAsked(d, "agent:3d606482", rec(SESSION, [{ question: Q, answer: "不批准", note: null }]));
+    expect(answer(d, 1, "批准", "agent:3d606482", "不批准", false, ctx(SESSION)).ok).toBe(false);
+    // asked word for word again, the owner chose 批准: the relay replaces the unmatched one
+    recordAsked(d, "agent:3d606482", rec(SESSION, [{ question: Q, answer: "批准", note: null }]));
+    expect(relay(root, SESSION, "agent:3d606482", 1, "批准", "批准")).toBe(0);
+    const got = questions(d, "all")[0]!;
+    expect([got.answer, got.relayed, got.witness]).toEqual(["批准", "批准", "match"]);
+    expect(kind(root, "human.answer").map((e) => e["replaces"])).toEqual([undefined, { answer: "批准", relayed: "批准", witness: "unasked" }]);
+    // a matched relay is not replaced, even by another match
+    expect(relay(root, SESSION, "agent:3d606482", 1, "批准", "批准")).toBe(5);
+    expect(kind(root, "human.answer.refuse").map((e) => e["reason"])).toEqual(["answered", "option-mismatch", "answered"]);
+    // a human's direct answer is not replaced
+    const direct = ask(d, "agent:x", null, "Ship it?", []);
+    expect(answer(d, direct, "no", "human:dz", undefined, true, NO_CTX).ok).toBe(true);
+    recordAsked(d, "agent:3d606482", rec(SESSION, [{ question: "Ship it?", answer: "yes", note: null }]));
+    expect(answer(d, direct, "yes", "agent:3d606482", "yes", false, ctx(SESSION)).ok).toBe(false);
+    expect(questions(d, "all")[1]!.answer).toBe("no");
   });
 
   test("BR-2276: a record of the same actor in another session does not count; without a session id the relay is marked no-session", () => {

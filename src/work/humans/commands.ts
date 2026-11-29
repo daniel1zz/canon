@@ -10,6 +10,7 @@ import { claimOfWorktree } from "../claims/claims.ts";
 import { changeOffMain, mainCorpus } from "../session/session.ts";
 import type { Workspace } from "../workspace.ts";
 import { hookStatus } from "../../install/hook.ts";
+import { approvalOf, askLine, askedGate } from "../land/owner-gate.ts";
 import { answer, answeredBy, ask, isFreeAnswer, parseAsked, provisional, questions, recordActor, recordAsked, refuseRecord, withdraw, witnessMark } from "./questions.ts";
 
 /**
@@ -25,6 +26,28 @@ export function namedChange(ws: Workspace, name: string): Result<string> {
   if (!off.ok) return off;
   if (off.value) return ok(off.value.doc.id);
   return err("not_found", `${name} is not a change on ${ws.config.main} or on a change/${name.toUpperCase()} branch; the question was not recorded`);
+}
+
+/** The owner_gate of change `id`: its change branch's copy when it has one (what land --finish reads), else main's. */
+function ownerGateOf(ws: Workspace, id: string): string | undefined {
+  const off = must(changeOffMain(ws, id));
+  if (off) return off.doc.ownerGate;
+  const doc = findDoc(must(mainCorpus(ws)), id);
+  return doc?.kind === "change" ? doc.ownerGate : undefined;
+}
+
+/**
+ * BR-2669: the line `canon human ask --change` adds when the change's owner_gate is not approved and question `n` is not
+ * in the gate's own wording; undefined otherwise. Only a reminder: the gate still counts only its own wording (BR-2616).
+ */
+export function gateHint(ws: Workspace, id: string, question: string, n: number): string | undefined {
+  const gate = ownerGateOf(ws, id);
+  if (gate === undefined || askedGate(id, question) === gate.trim()) return undefined;
+  const a = approvalOf(ws.db, id, gate);
+  if (a.approved) return undefined;
+  const withdraw = `then canon human withdraw ${n} --reason "asked in the owner_gate wording"`;
+  const how = a.pending !== undefined ? `ask question #${a.pending} instead, word for word, ${withdraw}` : `ask this instead: ${askLine(id, gate)}, ${withdraw}`;
+  return `owner gate: ${id} needs the owner's approval of "${gate}" (BR-2616), and only an answer to "approve ${id}: ${gate}?" counts; if question #${n} asks for that approval, ${how}`;
 }
 
 /** `canon human`: questions only a human can answer. */
@@ -47,6 +70,11 @@ const human = defineCommand({
         say(`question #${id} recorded; \`canon human pending\` shows it${args.multi ? "; ask it with multiSelect: true in the question tool" : ""}`);
         // reason: how to ask and record it is said when the question is recorded, instead of in every session's guide (BR-2654, D-169)
         say(`ask it in the question tool with this text word for word as the question, then record their exact words in this session: canon human answer ${id} <answer> --relayed "<their words>"`);
+        // reason: an owner_gate counts only an answer to its own wording (BR-2616); saying so when the question is asked spares the owner a second answer (BR-2669, #336)
+        if (subject !== null && typeof args.change === "string") {
+          const hint = gateHint(ws, subject, String(args.question), id);
+          if (hint) say(hint);
+        }
       },
     }),
     pending: defineCommand({
@@ -123,8 +151,9 @@ const human = defineCommand({
         // the record is looked for where Claude Code reads it, the primary checkout (BR-2276, D-47)
         const context = must(effectiveAgentSession(process.env, ws.root));
         const ctx = { session: context?.runtime === "codex" ? context.id : process.env["CLAUDE_CODE_SESSION_ID"]?.trim() || null, hookInstalled: () => { const h = agentSession()?.runtime === "codex" ? codexHookStatus(ws.primary) : hookStatus(ws.primary); return h.ok && h.value.record; } };
-        must(answer(ws.db, Number(args.id), String(args.text), ws.actor, relayed, process.stdin.isTTY === true, ctx));
-        say(`#${args.id} answered${relayed ? ` (relayed by ${ws.actor})` : ""}`);
+        const done = must(answer(ws.db, Number(args.id), String(args.text), ws.actor, relayed, process.stdin.isTTY === true, ctx));
+        const was = done.replaced;
+        say(`#${args.id} answered${relayed ? ` (relayed by ${ws.actor})` : ""}${was ? `; replaces the earlier answer ${JSON.stringify(was.answer)} (relayed ${JSON.stringify(was.relayed)}, ${was.witness ?? "not checked"}), which did not match the question tool's record (BR-2040)` : ""}`);
       },
     }),
   },
