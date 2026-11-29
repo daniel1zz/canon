@@ -40,10 +40,17 @@ function setup(): { root: string; wt: string } {
   return { root, wt };
 }
 
+/** Another change that can start, committed on main. */
+function addChange(root: string, n: number): void {
+  writeFileSync(join(root, `canon/changes/${C(n)}.md`), `---\nid: ${C(n)}\ntitle: 又一件活\nstatus: open\nrules: []\n---\n\n## 为什么\n\nx\n\n## 要改什么\n\nx\n`);
+  sh(root, "add", "-A");
+  sh(root, "commit", "-qm", `change ${n}`);
+}
+
 const holds = (root: string) => ws(root).db.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'dispatch.hold'").get()!.n;
 
 describe("dispatch check at a stop", () => {
-  test("BR-2655: a change that can start holds the stop once; stopping again with nothing done lets it go; the next stop holds again; without a transcript the session's own event holds it again, another session moving main does not", () => {
+  test("BR-2655: a change that can start holds the stop; progress holds it again; stopping with nothing done lets those items go and they hold no more; a new item holds again; another session moving main is not progress", () => {
     const { root, wt } = setup();
     const first = stop(root, wt);
     expect(first.decision).toBe("block");
@@ -52,10 +59,15 @@ describe("dispatch check at a stop", () => {
     expect(lines.some((l) => l.startsWith(`- ready:${C(5)} P2 - 能开始的活 → canon work start ${C(5)}`))).toBe(true);
     expect(lines.at(-1)).toBe("Waiting for the owner's answer or for running work: stop again. The owner asked to pause: canon goal dispatch off.");
     expect(holds(root)).toBe(1);
-    expect(stop(root, wt)).toEqual({});
-    expect(stop(root, wt).decision).toBe("block");
     ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, ?, 'claim', NULL, '{}')").run(new Date().toISOString(), `agent:${SESSION.slice(0, 8)}`);
     expect(stop(root, wt).decision).toBe("block");
+    expect(stop(root, wt)).toEqual({});
+    expect(stop(root, wt)).toEqual({});
+    expect(holds(root)).toBe(2);
+    addChange(root, 6);
+    const again = stop(root, wt);
+    expect(again.decision).toBe("block");
+    expect(again.reason).toContain(`ready:${C(6)}`);
     writeFileSync(join(root, "other.txt"), "x\n");
     sh(root, "add", "-A");
     sh(root, "commit", "-qm", "another session landed");
@@ -107,8 +119,10 @@ describe("dispatch check at a stop", () => {
     ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, ?, 'claim', NULL, '{}')").run(new Date().toISOString(), `agent:${SESSION.slice(0, 8)}:helper`);
     appendFileSync(transcript, call(true));
     expect(stop(root, wt, SESSION, { transcript })).toEqual({});
+    addChange(root, 7);
     expect(stop(root, wt, SESSION, { transcript }).decision).toBe("block");
     appendFileSync(transcript, call());
     expect(stop(root, wt, SESSION, { transcript }).decision).toBe("block");
+    expect(stop(root, wt, SESSION, { transcript })).toEqual({});
   });
 });

@@ -309,6 +309,8 @@ const ADDED_COLUMNS: readonly (readonly [string, string])[] = [
   ["questions", "provisional_by TEXT"],
   ["questions", "provisional_reason TEXT"],
   ["questions", "provisional_at TEXT"],
+  // The agenda keys a session let go at its last stop without progress, a JSON array; the dispatch check holds again only for a key not in it (BR-2655).
+  ["dispatch_state", "left TEXT"],
 ];
 
 /**

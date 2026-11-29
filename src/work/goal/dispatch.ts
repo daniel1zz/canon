@@ -78,15 +78,18 @@ export function checkDispatch(ws: Workspace, hookActor: string, actor: string, c
   const ready = d && d.room.room ? d.ready : [];
   const judge = folded(a.value.judge.filter((it) => !it.next.startsWith(ELSEWHERE)));
   const lines = [...ready.map((r) => ({ keys: [`ready:${r.id}`], text: readyLine(r) })), ...judge.map((g) => ({ keys: g.map((it) => it.key), text: entryLine(g, now) }))];
-  const row = ws.db.db.query<{ marker: string | null }, [string]>("SELECT marker FROM dispatch_state WHERE actor = ?").get(actor);
-  if (lines.length === 0) {
-    if (row?.marker) ws.db.db.query("UPDATE dispatch_state SET marker = NULL WHERE actor = ?").run(actor);
+  const row = ws.db.db.query<{ marker: string | null; left: string | null }, [string]>("SELECT marker, left FROM dispatch_state WHERE actor = ?").get(actor);
+  const keys = lines.flatMap((l) => l.keys);
+  // reason: a key the session already let go and that is still listed is not news; one that left the agenda and came back is (BR-2655)
+  const left = new Set((row?.left ? (JSON.parse(row.left) as string[]) : []).filter((k) => keys.includes(k)));
+  if (lines.length === 0 || keys.every((k) => left.has(k))) {
+    if (row) ws.db.db.query("UPDATE dispatch_state SET marker = NULL, left = ? WHERE actor = ?").run(JSON.stringify([...left]), actor);
     return ok(undefined);
   }
   const marker = ownMarker(ws, actor, cwd, opts.transcript);
   if (row?.marker === marker) {
-    // reason: stopping again with nothing done is the session's answer (waiting on the owner or running work); clearing lets the next turn's first stop be checked again (BR-2655)
-    ws.db.db.query("UPDATE dispatch_state SET marker = NULL WHERE actor = ?").run(actor);
+    // reason: stopping again with nothing done is the session's answer for every key listed now (waiting on the owner or running work): they are not held again until something new appears (BR-2655)
+    ws.db.db.query("UPDATE dispatch_state SET marker = NULL, left = ? WHERE actor = ?").run(JSON.stringify(keys), actor);
     return ok(undefined);
   }
   const shown = lines.slice(0, SHOWN);
