@@ -278,8 +278,8 @@ describe("work land", () => {
     const cases: [string, string, string][] = [
       ["No source", "", "landed; note: D-1 is new and cites no source under ## 方案 (来源：<URL or repository path> “<quote>”): add one where it rests on an outside fact; the landing goes on (BR-2111, D-139)"],
       ["File ok", "   - 来源：refund.txt “export function refund(order)”", "landed"],
-      ["File wrong", "   - 来源：refund.txt “export function refund(item)”", "check: source-quote-missing D-1: refund.txt does not contain “export function refund(item)” (- 来源：refund.txt “export function refund(item)”)"],
-      ["File missing", "   - 来源：missing.txt “export function refund(order)”", "check: source-malformed D-1: - 来源：missing.txt “export function refund(order)” (missing.txt is not a file in the repository)"],
+      ["File wrong", "   - 来源：refund.txt “export function refund(item)”", "check: source-quote-missing D-1: refund.txt does not contain “export function refund(item)” (来源：refund.txt “export function refund(item)”)"],
+      ["File missing", "   - 来源：missing.txt “export function refund(order)”", "check: source-malformed D-1: 来源：missing.txt “export function refund(order)” (missing.txt is not a file in the repository)"],
       ["Page ok", "   - 来源：https://ok.example/a “refunds are allowed within 30 days”", "landed"],
       ["Page wrong", "   - 来源：https://ok.example/a “refunds are allowed within 60 days”", "source: - D-1: https://ok.example/a does not contain “refunds are allowed within 60 days”"],
       ["Page 404", "   - 来源：https://ok.example/gone “refunds are allowed within 30 days”", "source: - D-1: https://ok.example/gone answered HTTP 404"],

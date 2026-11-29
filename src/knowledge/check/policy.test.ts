@@ -49,11 +49,13 @@ test("BR-2641: rule-no-example is a finding by default, a note when set to remin
 });
 
 test("BR-2641: a reminder set to refuse becomes a finding: decision-options", () => {
-  const root = noExample();
-  writeFileSync(join(root, "canon/rules/billing", `${br(1)}.md`), `---\nid: ${br(1)}\ntitle: Rule 1\nstatus: planned\n---\n## 规则\n\nStatement.\n\n## 例子\n\n- a → b\n`);
-  mkdirSync(join(root, "canon/decisions"), { recursive: true });
-  writeFileSync(join(root, "canon/decisions/D-1.md"), "---\nid: D-1\ntitle: One way\nstatus: accepted\n---\n\n## 背景\n\nx\n\n## 方案\n\n1. Only this：采用。\n\n## 决定\n\nx\n\n## 后果\n\nx\n");
-  const input = { root, ...readCorpus(root), testFiles: [] };
+  // reason: decision-options only looks at decisions this work added or changed (BR-2109, D-144), so the decision is added in a change worktree
+  const root = project(); roots.push(root);
+  const change = startNew(root, "one way");
+  mkdirSync(join(change.worktree, "canon/decisions"), { recursive: true });
+  writeFileSync(join(change.worktree, "canon/decisions/D-1.md"), "---\nid: D-1\ntitle: One way\nstatus: accepted\n---\n\n## 背景\n\nx\n\n## 方案\n\n1. [采用] Only this\n\n## 决定\n\nx\n\n## 后果\n\nx\n");
+  const since = Bun.spawnSync(["git", "merge-base", "HEAD", "main"], { cwd: change.worktree }).stdout.toString().trim();
+  const input = { root: change.worktree, ...readCorpus(change.worktree), testFiles: [], architecture: { refs: [], since } };
   expect(kinds(check(input))).not.toContain("decision-options");
   expect(kinds(checkNotes(input))).toContain("decision-options");
   expect(kinds(check({ ...input, checkPolicy: policy({ "decision-options": "refuse" }) }))).toContain("decision-options");
