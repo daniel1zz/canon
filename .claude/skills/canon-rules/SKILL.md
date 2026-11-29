@@ -38,7 +38,7 @@ Record the winning requirement and its source in the change. Apply section 0 to 
 
 ## 2. Interrogate the requirement before writing
 
-A rule about a product aspect that has a project skill (`canon/quality/README.md` names it) is written after loading that skill: it knows what good looks like for this product type; this skill only shapes the rule. A quality bar that a test cannot decide is section 3's quality standard.
+A rule about a product aspect is written after loading the project's skill for it (canon-design section 2, step 5); a quality bar that a test cannot decide is section 3's quality standard.
 
 A PRD describes the happy path; the gaps are the work. For each requirement answer, in writing:
 
