@@ -23,6 +23,11 @@ export interface ItemDeclaration {
    * (BR-2547): the section's way of saying "there is nothing here", such as a change's lone `无` (BR-2551).
    */
   readonly none?: string;
+  /**
+   * Only in a declaration built into canon: the template is matched against the item's first line alone, so a
+   * continuation line neither hides nor gives a metadata value written at the end of the first line (BR-2547, BR-2663).
+   */
+  readonly firstLine?: true;
   /** What canon check does with an item it cannot read or that lacks a required slot (BR-2549); default note. */
   readonly onMismatch: "note" | "finding";
 }

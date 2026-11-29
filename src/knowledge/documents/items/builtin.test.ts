@@ -106,4 +106,19 @@ describe("a release's or feature's 成功标准", () => {
     expect(note?.slots).toEqual({ text: "验收方式：自己验收。" });
     expect(note?.problem).toBeUndefined();
   });
+
+  test("BR-2663: the template reads the first line only: a continuation line or sub-item neither hides nor gives a state", () => {
+    const [joined] = criteria("- S1 甲（已满足：C-1）\n  续行说明");
+    expect(joined?.slots).toEqual({ id: "S1", text: "甲", state: "已满足：C-1" });
+    expect(joined?.raw).toBe("S1 甲（已满足：C-1） 续行说明");
+    expect(joined?.problem).toBeUndefined();
+    expect(criteria("- S2 乙\n  续行（已满足：C-3）")[0]?.slots).toEqual({ id: "S2", text: "乙" });
+  });
+
+  test("BR-2663: S0 and S01 are ids like S1; half-width brackets inside the state make it no state", () => {
+    expect(criteria("- S0 零（未满足）")[0]?.slots).toEqual({ id: "S0", text: "零", state: "未满足" });
+    expect(criteria("- S01 前导零（未满足）")[0]?.slots).toEqual({ id: "S01", text: "前导零", state: "未满足" });
+    expect(criteria("- S5 甲（已满足：C-1 (x)）")[0]?.slots).toEqual({ id: "S5", text: "甲（已满足：C-1 (x)）" });
+    expect(criteria("- S8 （已满足：C-1）")[0]?.slots).toEqual({ id: "S8", text: "（已满足：C-1）" });
+  });
 });

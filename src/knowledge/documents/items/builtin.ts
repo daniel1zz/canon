@@ -46,16 +46,21 @@ export const EXAMPLES_DECLARATION: ItemDeclaration = {
 
 /**
  * The built-in release and feature types' `成功标准` section (BR-2663): `S<k>` first, the state in full-width brackets at
- * the end. The half-width spellings BR-2504 also reads give no state here; `canon rewrite` turns them full-width (BR-2664).
+ * the end of the first line, which is all the template reads. The half-width spellings BR-2504 also reads give no state
+ * here; criteria and `canon rewrite` turn them full-width first (BR-2664).
  */
 export const CRITERIA_DECLARATION: ItemDeclaration = {
   format: "(?:{id} ){text}(?:（{state}）)",
   slots: {
-    id: { kind: "pattern", pattern: "S[1-9][0-9]*" },
+    // reason: S0 and S01 are ids too, as BR-2504 and a change's R-n/S<k> reference have always read them (BR-2663)
+    id: { kind: "pattern", pattern: "S[0-9]+" },
     text: { kind: "text" },
-    state: { kind: "pattern", pattern: "(?:已满足|未满足|待负责人)(?:：[^（）]*)?" },
+    // reason: no bracket of either width inside, so a state BR-2504 never read stays unread here (BR-2663)
+    state: { kind: "pattern", pattern: "(?:已满足|未满足|待负责人)(?:：[^（）()]*)?" },
   },
   children: { format: "{text}", slots: { text: { kind: "text" } } },
+  // reason: BR-2504 judges a criterion by its first line; a continuation line belongs to the item but not to its state (BR-2663, BR-2547)
+  firstLine: true,
   onMismatch: "note",
 };
 

@@ -44,6 +44,10 @@ describe("release success criteria", () => {
     expect(criteriaOf(body("- S1 甲（未满足）", "- 本版由开发会话自己验收。", "- S2 乙"), BUILTIN_TYPES).map((c) => c.id)).toEqual(["S1", "S2"]);
   });
 
+  test("BR-2504: a criterion with no text before its marker keeps the marker as its text and is unproven", () => {
+    expect(one(`- S7 （已满足：${C(1)}）`)).toEqual([{ id: "S7", text: `（已满足：${C(1)}）`, state: "unproven", evidence: [] }]);
+  });
+
   test("BR-2504: the count line names every state, zeros included", () => {
     const got = criteriaOf(body(`- S1 a（已满足：${C(1)}）`, "- S2 b（待负责人）", "- S3 c", "- 说明"), BUILTIN_TYPES);
     expect(criteriaCountLine(got)).toBe("成功标准 3 条：已满足 1  未满足 0  待负责人 1  未证明 1");

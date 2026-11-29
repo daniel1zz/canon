@@ -84,22 +84,31 @@ const examples: Converter = (items) => {
   });
 };
 
-/** The state marker BR-2504 reads at the end of a criterion's first line, in any of its spellings. */
+/** The state marker BR-2504 reads at the end of a criterion's first line, in any of its spellings: the one place those spellings are known. */
 const MARKER = /[（(]\s*(已满足|未满足|待负责人)\s*(?:[:：]([^（()）]*))?[）)]\s*$/;
-const CRITERION_ID = /^S[1-9][0-9]*\s/;
+
+/**
+ * A criterion's first line with the state marker at its end written the declared way (BR-2664): `（<state>：<evidence>）`,
+ * or `（<state>）` without evidence. Undefined when the line ends in no marker BR-2504 reads, or already in the declared one.
+ * Success criteria read the declaration through it, so the spellings BR-2504 also reads keep their state (BR-2504, BR-2663).
+ */
+export function declaredMarker(first: string): { readonly from: number; readonly to: number; readonly insert: string } | undefined {
+  const m = MARKER.exec(first);
+  if (!m) return undefined;
+  const evidence = (m[2] ?? "").trim();
+  const insert = evidence === "" ? `（${m[1]}）` : `（${m[1]}：${evidence}）`;
+  return m[0] === insert ? undefined : { from: m.index, to: m.index + m[0].length, insert };
+}
 
 /** A release's or feature's `成功标准` (BR-2663): a numbered criterion's half-width or spaced marker turns full-width. */
 const criteria: Converter = (items) =>
-  items.map(({ draft }) => {
-    const first = draft.parts[0]!;
+  items.map(({ draft, read }) => {
     // reason: an item without S<k> is an explanation, numbered or moved by canon release migrate-criteria, not here (BR-2664, BR-2567)
-    if (!CRITERION_ID.test(first.text)) return { kind: "keep" };
-    const m = MARKER.exec(first.text);
-    if (!m) return { kind: "keep" };
-    const evidence = (m[2] ?? "").trim();
-    const canonical = evidence === "" ? `（${m[1]}）` : `（${m[1]}：${evidence}）`;
-    if (m[0] === canonical) return { kind: "keep" };
-    return { kind: "edit", edit: { line: first.line, from: first.col + m.index, to: first.col + m.index + m[0].length, insert: canonical } };
+    if (read.slots["id"] === undefined) return { kind: "keep" };
+    const first = draft.parts[0]!;
+    const edit = declaredMarker(first.text);
+    if (edit === undefined) return { kind: "keep" };
+    return { kind: "edit", edit: { line: first.line, from: first.col + edit.from, to: first.col + edit.to, insert: edit.insert } };
   });
 
 /** The conversions canon has, by type then section: one for each built-in declaration that has old spellings (BR-2664). */

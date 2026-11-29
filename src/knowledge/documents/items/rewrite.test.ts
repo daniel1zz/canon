@@ -112,6 +112,17 @@ describe("canon rewrite on other documents", () => {
     expect(readFileSync(join(root, path), "utf8")).toBe(release("- S1 甲。（已满足：C-1）\n- S2 玩通主线。（已满足：C-12）\n- S3 乙。（未满足）\n- 验收方式：自己验收。(未满足)"));
   });
 
+  test("BR-2664 BR-2663: S0 counts as a criterion's id, so its half-width marker turns full-width; S1 followed by a tab is no id and stays", () => {
+    const root = project();
+    const path = `canon/releases/${id("R", 3)}.md`;
+    const release = (items: string) => `---\nid: ${id("R", 3)}\ntitle: MVP\nstatus: active\nfeatures: []\n---\n\n## 成功标准\n\n${items}\n`;
+    writeDoc(root, path, release("- S0 甲。(未满足)\n- S1\t乙。(未满足)"));
+    const r = canon(root, "rewrite", id("R", 3));
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(`${id("R", 3)}: converted 1 item(s) (${path}; commit it with your change)\n`);
+    expect(readFileSync(join(root, path), "utf8")).toBe(release("- S0 甲。（未满足）\n- S1\t乙。(未满足)"));
+  });
+
   test("BR-2664: a document whose type declares nothing is nothing to convert; a change's unreadable lesson is listed, not changed", () => {
     const root = project();
     writeDoc(root, `canon/notes/${id("N", 3)}.md`, `---\nid: ${id("N", 3)}\ntitle: A note\n---\n\n## 方案\n\n1. 甲：否决\n`);

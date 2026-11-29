@@ -139,9 +139,14 @@ function splitItems(text: string, childrenDeclared: boolean): Draft[] {
     }));
 }
 
+/** The text a template is matched against: the whole item, or its first line for a declaration that reads only that (BR-2547, BR-2663). */
+function matchedText(draft: Draft, template: ItemDeclaration | Template): string {
+  return (template as { readonly firstLine?: true }).firstLine === true ? (draft.parts[0]?.text ?? "") : rawOf(draft);
+}
+
 function readDraft(draft: Draft, template: ItemDeclaration | Template): ReadItem {
   const raw = rawOf(draft);
-  const match = matchItem(raw, template);
+  const match = matchItem(matchedText(draft, template), template);
   let problem: string | undefined;
   let slots: Record<string, string> = {};
   if (match.kind === "unknown") problem = match.reason;
@@ -206,8 +211,8 @@ export function stripMetadata(text: string, declaration: ItemDeclaration): strin
   const lines = text.split("\n");
   const cuts: { line: number; from: number; to: number }[] = [];
   const collect = (draft: Draft, template: Template): void => {
-    const raw = rawOf(draft);
-    const match = matchItem(raw, template);
+    // reason: spans count from the start of the first part, so first-line matching maps back the same way (BR-2663)
+    const match = matchItem(matchedText(draft, template), template);
     if (match.kind === "read") for (const span of match.spans) cuts.push(...sourceCuts(draft, span));
     const childTemplate = (template as { readonly children?: Template }).children;
     if (childTemplate !== undefined) for (const c of draft.children) collect(c, childTemplate);

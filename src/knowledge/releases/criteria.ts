@@ -1,9 +1,13 @@
+import { CRITERIA_DECLARATION } from "../documents/items/builtin.ts";
+import { readItem } from "../documents/items/read.ts";
+import { declaredMarker } from "../documents/items/rewrite.ts";
 import { stripCode } from "../documents/model.ts";
 import { idsIn, type DocType } from "../documents/types.ts";
 
 /**
  * The success criteria of a release document (`## 成功标准`), each with the state its own marker gives it (BR-2504,
- * D-129). Nothing is inferred: a release whose rules all pass still has every unmarked criterion unproven.
+ * D-129). Nothing is inferred: a release whose rules all pass still has every unmarked criterion unproven. The id, text
+ * and state are what the built-in declaration reads from the first line (BR-2663, D-144); no spelling is parsed here.
  */
 
 export type CriterionState = "met" | "unmet" | "owner" | "unproven";
@@ -38,13 +42,18 @@ export interface CriterionItem {
 const HEADING = "## 成功标准";
 /** A top-level list item: no indent, then `- `, `* ` or `1. `. */
 const ITEM = /^((?:[-*]|\d+\.)\s+)(.*)$/;
-/** The state marker closing a criterion's first line; brackets and colon either full-width or ASCII. */
-const MARKER = /[（(]\s*(已满足|未满足|待负责人)\s*(?:[:：]([^（()）]*))?[）)]\s*$/;
-
-/** A criterion's id: `S` and digits, then a space, at the start of its first line (BR-2504). */
-const CRITERION_ID = /^(S\d+) +/;
-
 const STATE_OF: Readonly<Record<string, CriterionState>> = { 已满足: "met", 未满足: "unmet", 待负责人: "owner" };
+
+/**
+ * A criterion's first line read by the built-in declaration (BR-2663): its id, its text, and its state.
+ * The state marker closing a criterion's first line is read by the declaration too; a marker in a spelling BR-2504
+ * also reads is written the declared way first, as `canon rewrite` would write it (BR-2664), so it keeps its state.
+ */
+function readFirstLine(first: string): Readonly<Record<string, string>> {
+  const edit = declaredMarker(first);
+  const text = edit === undefined ? first : first.slice(0, edit.from) + edit.insert + first.slice(edit.to);
+  return readItem({ parts: [{ text, line: 0, col: 0 }], children: [], listed: true }, CRITERIA_DECLARATION).slots;
+}
 
 /** The section's line range [start, end) after its heading; undefined when the body has no `## 成功标准`. */
 export function criteriaSection(lines: readonly string[]): { start: number; end: number } | undefined {
@@ -64,8 +73,8 @@ export function criterionItems(body: string): CriterionItem[] {
     const item = ITEM.exec(lines[i]!);
     if (!item) continue;
     const first = item[2]!.trim();
-    const named = CRITERION_ID.exec(first);
-    out.push({ position: out.length + 1, line: i, marker: item[1]!, first, ...(named ? { id: named[1]! } : {}) });
+    const id = readFirstLine(first)["id"];
+    out.push({ position: out.length + 1, line: i, marker: item[1]!, first, ...(id !== undefined ? { id } : {}) });
   }
   return out;
 }
@@ -75,14 +84,17 @@ export function criteriaOf(body: string, types: readonly DocType[]): Criterion[]
   return criterionItems(body).flatMap((item) => (item.id === undefined ? [] : [criterionOf(item.id, item.first)]));
 
   function criterionOf(id: string, first: string): Criterion {
-    const rest = first.slice(CRITERION_ID.exec(first)![0].length);
-    const m = MARKER.exec(rest);
-    const text = (m ? rest.slice(0, m.index) : rest).trimEnd();
-    if (!m) return { id, text, state: "unproven", evidence: [] };
-    const state = STATE_OF[m[1]!]!;
+    const slots = readFirstLine(first);
+    // reason: the declaration gives every item with an id a text, since the text slot is outside every optional part (BR-2546)
+    const text = slots["text"]!;
+    const marker = slots["state"];
+    if (marker === undefined) return { id, text, state: "unproven", evidence: [] };
+    // reason: the state slot is one of the three words, then `：<evidence>` or nothing (BR-2663)
+    const colon = marker.indexOf("：");
+    const state = STATE_OF[colon < 0 ? marker : marker.slice(0, colon)]!;
     if (state !== "met") return { id, text, state, evidence: [] };
     // reason: ids in backticks are examples, as canon check reads references; a met criterion needs a real one (BR-2504)
-    const evidence = [...idsIn(types, stripCode(m[2] ?? ""))];
+    const evidence = colon < 0 ? [] : [...idsIn(types, stripCode(marker.slice(colon + 1)))];
     return evidence.length > 0 ? { id, text, state, evidence } : { id, text, state: "unproven", evidence: [] };
   }
 }
