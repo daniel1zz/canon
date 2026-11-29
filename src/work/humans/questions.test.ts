@@ -216,7 +216,7 @@ describe("human questions", () => {
     expect(questions(ws(root).db, "all")[0]?.answer).toBe("yes");
   });
 
-  test("BR-2040 BR-2022: an id that is not a number is a usage error: exit 2, no human.answer.refuse, the question stays unanswered", () => {
+  test("BR-2040 BR-2021 BR-2022: an id that is not a number is a usage error: exit 2, no human.answer.refuse, the question stays unanswered, also for an agent without --relayed", () => {
     const root = project();
     expect(canon(root, "agent:x", false, "human", "ask", "Ship it?").code).toBe(0);
     for (const id of ["abc", "1.5", "-1"]) expect([id, canon(root, "agent:x", false, "human", "answer", id, "yes", "--relayed", "好").code]).toEqual([id, 2]);
@@ -425,6 +425,28 @@ describe("Claude Code's record of the question tool", () => {
     recordAsked(d, "agent:3d606482", rec(SESSION, [{ question: "Ship it?", answer: "yes", note: null }]));
     expect(answer(d, direct, "yes", "agent:3d606482", "yes", false, ctx(SESSION)).ok).toBe(false);
     expect(questions(d, "all")[1]!.answer).toBe("no");
+  });
+
+  test("BR-2021 BR-2040: an answered question stays exit 5 for a valid relay, before the option check; the one exception is BR-2040's replacement of a relay not matched to the record", () => {
+    const root = hooked();
+    const d = ws(root).db;
+    // a relay matched to the record: answered for good
+    ask(d, "agent:x", null, "Ship it?", ["yes", "no"]);
+    recordAsked(d, "agent:3d606482", rec(SESSION, [{ question: "Ship it?", answer: "yes", note: null }]));
+    expect(relay(root, SESSION, "agent:3d606482", 1, "yes", "yes")).toBe(0);
+    recordAsked(d, "agent:3d606482", rec(SESSION, [{ question: "Ship it?", answer: "no", note: null }]));
+    expect(relay(root, SESSION, "agent:3d606482", 1, "no", "no")).toBe(5);
+    // a relay the option check would refuse with exit 1 is still exit 5 on an answered question
+    expect(relay(root, SESSION, "agent:3d606482", 1, "yes", "no")).toBe(5);
+    expect(questions(d, "all")[0]!.answer).toBe("yes");
+    // a relay not matched to the record (the session asked in other words) is replaced by one that matches
+    ask(d, "agent:x", null, "Merge it?", ["yes", "no"]);
+    recordAsked(d, "agent:3d606482", rec(SESSION, [{ question: "Can we merge?", answer: "no", note: null }]));
+    expect(relay(root, SESSION, "agent:3d606482", 2, "no", "no")).toBe(0);
+    recordAsked(d, "agent:3d606482", rec(SESSION, [{ question: "Merge it?", answer: "yes", note: null }]));
+    expect(relay(root, SESSION, "agent:3d606482", 2, "yes", "yes")).toBe(0);
+    expect([questions(d, "all")[1]!.answer, questions(d, "all")[1]!.witness]).toEqual(["yes", "match"]);
+    expect(kind(root, "human.answer.refuse").map((e) => e["reason"])).toEqual(["answered", "answered"]);
   });
 
   test("BR-2276: a record of the same actor in another session does not count; without a session id the relay is marked no-session", () => {
