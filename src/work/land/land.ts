@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { Say, Workspace } from "../workspace.ts";
 import { type Finding } from "../../knowledge/check/check.ts";
 import { bindToLander, claimOfWorktree, keepClaim, renewClaim, unbindFromLander } from "../claims/claims.ts";
-import { batchRefusal, enter, failKeepingPlace, failIfActive, finishEntry, heartbeat, holdsTurn, keptUntil, landerOf, settleLocked, tryTurn } from "./queue/queue.ts";
+import { batchRefusal, enter, failKeepingPlace, failIfActive, finishEntry, heartbeat, holdsTurn, keptUntil, landerOf, lanesOf, narrowLanes, requeue, settleLocked, tryTurn } from "./queue/queue.ts";
 import { moveMainGuarded, snapshotDetail, withDesigner, workerLandingRefusal } from "./checks/delegation.ts";
 import { selfProcess, sessionProcess } from "../claims/liveness.ts";
 import { noticeOverlaps } from "../session/overlap.ts";
@@ -40,6 +40,8 @@ import { findingDetail, verifyChange } from "./checks/steps.ts";
 import { runLandingTests, tail, unreportedRelated } from "./checks/merged-tests.ts";
 import { floorScope, floorSkip, outsideSkipPaths, runFloor } from "./checks/floor.ts";
 import { classify, laneConfigOf, laneNames, occupancyLine } from "./lanes.ts";
+import { runLanes } from "./lane-tests.ts";
+import { throughGate } from "./gate.ts";
 import { RAISED, criticalityDetail } from "../../knowledge/accept/criticality.ts";
 import { afterLand, closeLeftNote, closeSubject, finishLanding, reopen, acceptAddedDecisions, stampAddedReferences, type CloseCommit } from "./finish/finish.ts";
 import { batchDir, landBatch, landedInBatch } from "./batch/batch.ts";
@@ -318,7 +320,7 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     // A landing whose changes lie in one floor scope goes ahead of the full-floor landings not yet started (BR-2399, D-82).
     const forkPoint = git(wt, "merge-base", main, "HEAD");
     const scopedNow = forkPoint.ok && timingOf(wt) !== "after" && floorScope(wt, forkPoint.value, "HEAD") !== undefined;
-    // reason: the lanes are main's, so a change cannot pick its own (BR-2672); it only says them for now, landing stays one at a time (BR-2673, D-174)
+    // reason: the lanes are main's, so a change cannot pick its own (BR-2672); entries in different lanes land side by side (BR-2673, BR-2674, D-174)
     const laneConfig = laneConfigOf(configAt(ws, main), wt);
     if (!laneConfig.ok) return early("bad-config", `canon/config.yaml on ${main}: ${laneConfig.error.message}`);
     let lanes: string[] | undefined;
@@ -384,10 +386,14 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn):
   let deadline = Date.now() + opts.timeoutMs;
   const queued = Date.now();
   let lastAhead = -1;
+  let lastWaiting = "";
   let lastMain = "";
   // When this entry started being tested in another lander's batch; that time does not count toward the timeout (BR-2048).
   let batchedSince: number | undefined;
   const poll = waitPollMs(ws.config.landerStaleMs);
+  // reason: with lanes a landing goes back to waiting at its place when its lanes grew on the rebased tree (BR-2674) or its
+  // lane result went stale in the gate (BR-2676); the time it spent in its turn does not count toward the timeout
+  for (;;) {
   for (;;) {
     const turn = tryTurn(ws.db, entry, ws.config.landerStaleMs, priorityNow(ws), { ms: ws.config.landKeepPlaceMs, actor: ws.actor });
     if (!turn.batched && batchedSince !== undefined) {
@@ -419,7 +425,11 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn):
       break;
     }
     // reason: said the first time the lander waits, the moment a session needs it, instead of in every session's guide (BR-2654, D-169)
-    if (turn.ahead !== lastAhead) say(`waiting: ${turn.ahead} landing(s) ahead${lastAhead === -1 ? "; the landing goes on in the background: a timeout or Ctrl-C only stops following it, canon work land again follows it, --stop stops it" : ""}`);
+    const background = lastAhead === -1 ? "; the landing goes on in the background: a timeout or Ctrl-C only stops following it, canon work land again follows it, --stop stops it" : "";
+    // reason: with lanes only the entries in the lanes it occupies hold it back, so only they are counted, lane by lane (BR-2674)
+    const waiting = turn.aheadIn ? `canon: waiting: ${turn.aheadIn.filter((a) => a.ahead > 0).map((a) => `${a.ahead} landing(s) ahead in lane ${a.lane}`).join(", ") || `${turn.ahead} landing(s) ahead`}` : `waiting: ${turn.ahead} landing(s) ahead`;
+    if (waiting !== lastWaiting) say(`${waiting}${background}`);
+    lastWaiting = waiting;
     lastAhead = turn.ahead;
     // Each time main moves while this lander waits, a merge of main and HEAD in memory predicts the rebase:
     // a conflict refuses now instead of when the turn comes, and the worktree is not touched (BR-2153, D-22).
@@ -449,20 +459,44 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn):
   // The heartbeat runs from the moment this lander has its turn until the landing ends, through the floor,
   // the review and before_land, so a slow step never makes a later lander think this one died (BR-2049).
   const beat = setInterval(() => heartbeat(ws.db, entry), Math.min(30_000, Math.max(50, ws.config.landerStaleMs / 3)));
+  const began = Date.now();
+  let result: LandOutcome | "again";
   try {
-    return await landTurn(ws, opts, say, t);
+    result = await landTurn(ws, opts, say, t);
   } finally {
     clearInterval(beat);
   }
+  if (result !== "again") return result;
+  deadline += Date.now() - began;
+  lastAhead = -2;
+  lastWaiting = "";
+  }
 }
 
-/** A landing whose turn has come: its queue entry, branch and what was decided before the queue. */
+/**
+ * Puts the branch back to `before`, the commit it had when this turn began, so the next turn rebases from it and the
+ * close commit's records are written again on top of it (BR-2244, BR-2440); the close commit forgets what this turn
+ * stamped into it. The worktree is clean here: the turn checked it, and the rebase and the stamps leave nothing uncommitted.
+ */
+function putBack(wt: string, before: string, close: CloseCommit | undefined, stamped: number): ReturnType<typeof git> {
+  const back = git(wt, "reset", "-q", "--keep", before);
+  if (back.ok && close) close.stamped.length = stamped;
+  return back;
+}
+
+/**
+ * A landing whose turn has come: its queue entry, branch and what was decided before the queue. Its lanes are read from
+ * its queue entry at each turn, since they change on the rebased tree (BR-2674).
+ */
 type Turn = { entry: number; subject: string | null; branch: string; running: Running; close: CloseCommit | undefined; redSkipOnly: boolean };
 
-async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Promise<LandOutcome> {
+async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Promise<LandOutcome | "again"> {
   const wt = ws.root;
   const main = ws.config.main;
   const { entry, subject } = t;
+  // reason: with lanes on main when it queued, the entry holds lanes and moves main only through the gate (BR-2674, BR-2676)
+  let held = lanesOf(ws.db, entry);
+  const stampedBefore = t.close?.stamped.length ?? 0;
   let floorSkipped = false;
   let floorDeferred = false;
   let rebasedOnto: string | undefined;
@@ -498,6 +532,31 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
     // reason: a rebase that fails with no conflicted file did not conflict (a lock, a hook); it keeps no place (BR-2193, BR-2177).
     if (!files.ok || files.value === "") return refuse("environment", `rebase onto ${main} failed without a conflict: ${reb.error.message}`);
     return refuse("conflict", `rebase onto ${main} conflicts in: ${files.ok ? files.value.split("\n").join(", ") : "?"}\nResolve with \`git rebase ${main}\` in ${wt}, then land again.`);
+  }
+  // reason: the lanes are worked out again on the rebased tree, its changes counted from main as it is now (BR-2674)
+  let laneConfig: ReturnType<typeof laneConfigOf> | undefined;
+  if (held !== undefined) {
+    laneConfig = laneConfigOf(configAt(ws, base.value), wt);
+    if (!laneConfig.ok) return refuse("bad-config", `canon/config.yaml on ${main}: ${laneConfig.error.message}`);
+    if (laneConfig.value) {
+      const occupied = classify(wt, laneConfig.value, ws.config, base.value, "HEAD");
+      if (!occupied.ok) return refuse("environment", occupied.error.message);
+      const now = laneNames(laneConfig.value, occupied.value);
+      const added = now.filter((l) => !held!.includes(l));
+      if (added.length > 0) {
+        say(`canon: lanes grew on the rebased tree: ${occupancyLine(occupied.value).replace(/^canon: lanes: /, "")}; giving up the lanes held and waiting for ${added.join(", ")} too, keeping this landing's place`);
+        // reason: the branch goes back to what it was, so the next turn rebases and records from the same commit as this one (BR-2244)
+        const back = putBack(wt, before.value, t.close, stampedBefore);
+        if (!back.ok) return refuse("environment", `the lanes grew on the rebased tree and the worktree could not be put back to ${before.value.slice(0, 9)}: ${back.error.message}`);
+        if (!requeue(ws.db, entry, now)) return lostTurn(ws, subject, wt, holdsTurn(ws.db, entry).state, "queue");
+        return "again";
+      }
+      if (now.length < held.length) {
+        say(`canon: lanes narrowed on the rebased tree: ${occupancyLine(occupied.value).replace(/^canon: lanes: /, "")}; giving up ${held.filter((l) => !now.includes(l)).join(", ")}`);
+        narrowLanes(ws.db, entry, now);
+      }
+      held = now;
+    }
   }
   // The records of the references this change added go into its close commit now, after the rebase (BR-2440).
   if (t.close) {
@@ -537,7 +596,8 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   // is refused or changes leaves the batch, and a failing floor is traced to the change that makes it fail (BR-2173, D-42).
   // The floor scope is decided again on the rebased tree, whose config decides (BR-2398, D-82); a scoped landing joins no batch.
   const scope = floorDeferred ? undefined : floorScope(wt, base.value, tested.value, say);
-  if (ws.config.landBatchMax > 1 && !floorDeferred && !scope) {
+  // reason: a laned landing joins no batch here; batching within a lane is BR-2678's, not this (BR-2674)
+  if (ws.config.landBatchMax > 1 && !floorDeferred && !scope && held === undefined) {
     const batched = await landBatch(ws, opts, say, { ...t, base: base.value, head: tested.value, before: before.value });
     if (batched?.kind === "landed") return finishLanding(ws, opts, say, { entry, subject, sha: tested.value });
     if (batched?.kind === "lost") return batched.outcome;
@@ -570,6 +630,13 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
     const floor = await runFloor(ws, say, wt, `land-${entry}.log`, t.running);
     if (floor.code !== 0) return refuse("floor", `floor exited ${floor.code} (full log: ${floor.log})\n${floor.tail}`);
   }
+  // reason: after the landing's own steps, the command of each lane it occupies runs on this tree; a lane that fails
+  // refuses it and the lanes go to the next entry (BR-2675, D-174)
+  if (held !== undefined && laneConfig?.ok && laneConfig.value) {
+    const lanes = laneConfig.value.lanes.filter((l) => held!.includes(l.name));
+    const failed = await runLanes(ws, say, { wt, entry, subject, lanes, running: t.running });
+    if (failed) return refuse("check", failed.message);
+  }
   const now = git(wt, "rev-parse", "HEAD");
   const edits = changesIn(wt);
   if (!now.ok || now.value !== head.value || edits.length > 0) {
@@ -586,20 +653,42 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   const turn = holdsTurn(ws.db, entry);
   if (!turn.held) return lostTurn(ws, subject, wt, turn.state, "before-main");
   const fingerprint = ownDiffId(wt, main); // before main moves: afterwards the merge base is HEAD itself
-  const moved = moveMainGuarded(ws, base.value, head.value, [me]);
-  if (moved.kind === "stale") return refuse("delegation", moved.message);
-  if (moved.kind === "failed") return refuse(moved.reason, moved.message);
+  let onto = base.value;
+  let landedSha = head.value;
+  let snapshots: Extract<ReturnType<typeof moveMainGuarded>, { kind: "moved" }>["snapshots"];
+  if (held !== undefined) {
+    // reason: with lanes main moves only in the gate, one landing at a time; a stale lane result redoes the segment (BR-2676)
+    const gate = await throughGate(ws, say, { wt, entry, subject, branch: t.branch, laneBase: base.value, head: head.value, held, running: t.running, me });
+    if (gate.kind === "lost") return lostTurn(ws, subject, wt, gate.state, "before-main");
+    if (gate.kind === "refused") return refuse(gate.reason, gate.message, gate.findings);
+    if (gate.kind === "stale") {
+      // reason: back to the head of its lanes at its place, from the branch as it was, to redo the segment on the new main (BR-2676, BR-2244)
+      const back = putBack(wt, before.value, t.close, stampedBefore);
+      if (!back.ok) return refuse("environment", `the lane result went stale and the worktree could not be put back to ${before.value.slice(0, 9)}: ${back.error.message}`);
+      if (!requeue(ws.db, entry, held)) return lostTurn(ws, subject, wt, holdsTurn(ws.db, entry).state, "before-main");
+      return "again";
+    }
+    onto = gate.base;
+    landedSha = gate.head;
+    snapshots = gate.snapshots;
+  } else {
+    const moved = moveMainGuarded(ws, base.value, head.value, [me]);
+    if (moved.kind === "stale") return refuse("delegation", moved.message);
+    if (moved.kind === "failed") return refuse(moved.reason, moved.message);
+    snapshots = moved.snapshots;
+  }
 
-  finishEntry(ws.db, entry, "landed", head.value);
-  const critical = criticalityDetail(ws, { base: base.value, head: head.value, entry, subject }, say);
-  const landed = ws.db.event(ws.actor, "land.ok", subject, { sha: head.value, base: base.value, branch: t.branch, diff: fingerprint, ...(floorSkipped ? { floor_skipped: true } : {}), ...(floorDeferred ? { floor_deferred: true } : {}), ...snapshotDetail(subject !== null ? moved.snapshots.get(subject) : undefined), ...critical });
+  finishEntry(ws.db, entry, "landed", landedSha);
+  const critical = criticalityDetail(ws, { base: onto, head: landedSha, entry, subject }, say);
+  const onLanes = held !== undefined ? { lanes: held, lane_base: base.value } : {};
+  const landed = ws.db.event(ws.actor, "land.ok", subject, { sha: landedSha, base: onto, branch: t.branch, diff: fingerprint, ...(floorSkipped ? { floor_skipped: true } : {}), ...(floorDeferred ? { floor_deferred: true } : {}), ...snapshotDetail(subject !== null ? snapshots.get(subject) : undefined), ...onLanes, ...critical });
   // Open review findings naming a document now retired or superseded on main are closed by this landing (BR-2435).
   closeRetired(ws.db, new Set(steps.retired), landed);
-  say(`landed ${head.value.slice(0, 9)} on ${main}`);
+  say(`landed ${landedSha.slice(0, 9)} on ${main}`);
   // reason: the follow-up a session needs right after its landing, said then instead of in every session's guide (BR-2654, D-169)
   if (subject !== null) say(`post-land commands and the rule review run in the background: canon work after-land --wait ${subject} reports them; do not poll the log`);
   // The background floor starts on the main this landing made, before after_land (BR-2218, BR-2219).
   if (floorDeferred) ensureWatcher(ws, say);
-  afterLand(ws, say, { entry, subject, base: base.value, head: head.value, branch: t.branch, landed, review: steps.review, criticality: critical.criticality });
-  return finishLanding(ws, opts, say, { entry, subject, sha: head.value });
+  afterLand(ws, say, { entry, subject, base: onto, head: landedSha, branch: t.branch, landed, review: steps.review, criticality: critical.criticality });
+  return finishLanding(ws, opts, say, { entry, subject, sha: landedSha });
 }

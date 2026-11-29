@@ -1,15 +1,31 @@
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readConfig } from "../../invocation/config.ts";
 import { land } from "./land.ts";
-import { FAST, project, sh, startNew, ws } from "../testkit.ts";
+import { FAST, processReaper, project, sh, startNew, ws } from "../testkit.ts";
 
 // reason: the landings here run in after mode and some drive the real `canon work land` CLI, which waits on queue polls
 setDefaultTimeout(60_000);
 
 const CLI = join(import.meta.dir, "../../invocation/main.ts");
+
+// reason: an after-mode landing starts `canon floor watch` (BR-2219), which waits far off thresholds; each test's
+// watcher is killed after it, as watch.test.ts does, so none outlives its test
+const reaper = processReaper();
+const roots: string[] = [];
+const leadsItsGroup = (pid: number) => pid > 1 && pid !== process.pid && Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim() === String(pid);
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    try {
+      for (const w of ws(root).db.db.query<{ pid: number }, []>("SELECT pid FROM watcher").all()) if (leadsItsGroup(w.pid)) reaper.group(w.pid);
+    } catch {
+      // the repository is gone
+    }
+  }
+  reaper.killAll();
+});
 
 // reason: an after-mode landing asks the canon on PATH for its config schema (BR-2224); a stub whose schema accepts any
 // config goes first on PATH, so these tests do not depend on what canon this machine has installed
@@ -31,7 +47,8 @@ const LANES = [
   "lanes:",
   "  - name: game",
   '    paths: ["game/", "tools/run_test.sh"]',
-  '    command: "true {report}"',
+  // reason: lane commands run in the landing now (BR-2675); this one writes an empty JUnit report to its {report}
+  "    command: \"printf '<testsuites/>' > {report}\"",
   "  - name: tools",
   '    paths: ["tools/"]',
   '    command: "true"',
@@ -55,6 +72,7 @@ const SELECT = [
 
 function laned(config = `${BASE}${LANES}`): string {
   const root = project();
+  roots.push(root);
   for (const d of ["game/tests", "tools/tests", "docs"]) mkdirSync(join(root, d), { recursive: true });
   writeFileSync(join(root, "game/tests/a_test.gd"), "# a\n");
   writeFileSync(join(root, "tools/tests/x_test.py"), "# x\n");
@@ -106,7 +124,7 @@ describe("lanes configuration (BR-2672)", () => {
   test("BR-2672: two lanes with floor_timing after and test_select_command are valid; a trailing / is dropped", () => {
     const r = read(`${BASE}${LANES}`);
     expect(r.ok && r.value.lanes).toEqual([
-      { name: "game", paths: ["game", "tools/run_test.sh"], command: "true {report}" },
+      { name: "game", paths: ["game", "tools/run_test.sh"], command: "printf '<testsuites/>' > {report}" },
       { name: "tools", paths: ["tools"], command: "true" },
     ]);
     expect(r.ok && r.value.laneSharedPaths).toEqual(["docs"]);

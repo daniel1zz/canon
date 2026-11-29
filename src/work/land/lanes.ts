@@ -89,3 +89,42 @@ export function classify(wt: string, config: LaneConfig, worktreeConfig: Config,
   if (!asked.ok) return err("io", `the lanes this landing occupies could not be worked out: ${asked.error.message}`);
   return ok(occupancy(config, changed, asked.value.chosen.map((c) => c.file)));
 }
+
+/** Why a lane result went stale (BR-2676): a path main changed since the test base, and the test it made picked when that is why. */
+export interface Stale {
+  readonly lane: string;
+  readonly path: string;
+  readonly picked?: string;
+}
+
+/**
+ * Whether what main gained between `laneBase` and `now` touches one of the lanes `held` (BR-2676): a changed path under a
+ * held lane's paths, or a test file test_select_command picks for the changes under one; undefined when it touches none.
+ * Shared paths touch no lane (BR-2673). Without lanes on main any change counts as touching a held lane, the safe side.
+ */
+export function staleFor(wt: string, config: LaneConfig | undefined, worktreeConfig: Config, held: readonly string[], laneBase: string, now: string): Result<Stale | undefined> {
+  if (held.length === 0 || laneBase === now) return ok(undefined);
+  const d = git(wt, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", laneBase, now);
+  if (!d.ok) return d;
+  const changed = d.value.split("\n").filter(Boolean).sort();
+  if (changed.length === 0) return ok(undefined);
+  if (config === undefined) return ok({ lane: held[0]!, path: changed[0]! });
+  const lanes = config.lanes.filter((l) => held.includes(l.name));
+  const shared = (p: string) => canonDoc(p) || under(p, config.shared);
+  for (const l of lanes) {
+    const path = changed.find((p) => !shared(p) && under(p, l.paths));
+    if (path !== undefined) return ok({ lane: l.name, path });
+  }
+  const found = testFilesFor(wt, worktreeConfig);
+  const asked = runSelectCommand(wt, config.testSelectCommand, changed, new Set(found.ok ? found.value : []));
+  if (!asked.ok) return err("io", `whether main's changes since the lane test base touch this landing's lanes could not be worked out: ${asked.error.message}`);
+  for (const l of lanes) {
+    const test = asked.value.chosen.map((c) => c.file).sort().find((f) => under(f, l.paths));
+    if (test !== undefined) return ok({ lane: l.name, path: changed[0]!, picked: test });
+  }
+  return ok(undefined);
+}
+
+/** The line a stale lane result prints (BR-2676). */
+export const staleLine = (s: Stale, laneBase: string): string =>
+  `canon: lane result stale: main changed ${s.path} in lane ${s.lane} since ${laneBase.slice(0, 9)}${s.picked !== undefined ? ` (test_select_command picks ${s.picked} for main's changes)` : ""}`;

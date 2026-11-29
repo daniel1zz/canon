@@ -12,7 +12,7 @@ export const QUEUE_STALE_MS = 10 * 60 * 1000;
 const now = () => new Date();
 const iso = (d: Date) => d.toISOString();
 
-// ---- landing queue: FIFO, one lander at a time; a lander that stops heart-beating is skipped ----
+// ---- landing queue: FIFO, one lander at a time, or one per lane with lanes (BR-2674); a lander that stops heart-beating is skipped ----
 
 export interface QueueEntry {
   readonly id: number;
@@ -46,6 +46,8 @@ export interface Entered {
 export function enter(db: CoordDb, worktree: string, subject: string | null, actor: string, lander?: Proc, scoped = false, lanes?: readonly string[]): Entered {
   // reason: the lanes the landing occupies ride on queue.enter so the split can be checked before lanes run in parallel (BR-2673)
   const onLanes = lanes === undefined ? {} : { lanes: [...lanes] };
+  // reason: kept on the row too, so who may start alongside whom is read in tryTurn's transaction (BR-2674)
+  const laneCol = lanes === undefined ? null : JSON.stringify([...lanes]);
   const tx = db.db.transaction((): Entered => {
     const t = iso(now());
     // reason: the landing's epoch is read from the claim once, here, and never again: a worker that accepts a new design
@@ -59,8 +61,8 @@ export function enter(db: CoordDb, worktree: string, subject: string | null, act
     if (kept) {
       // reason: the row keeps its id, and queue order is id order, so it is back where it was (BR-2177); it is a fresh attempt otherwise (solo, batch reset).
       db.db
-        .query("UPDATE queue SET state = 'waiting', result = NULL, heartbeat = ?, pid = ?, pid_start = ?, solo = ?, batch = NULL, head = NULL, keep_until = NULL, scoped = ?, actor = ?, epoch = ? WHERE id = ? AND state IN ('failed','abandoned')")
-        .run(t, lander?.pid ?? null, lander?.start ?? null, scoped ? 1 : 0, scoped ? 1 : null, actor, epoch, kept.id);
+        .query("UPDATE queue SET state = 'waiting', result = NULL, heartbeat = ?, pid = ?, pid_start = ?, solo = ?, batch = NULL, head = NULL, keep_until = NULL, scoped = ?, actor = ?, epoch = ?, lanes = ?, gate_at = NULL WHERE id = ? AND state IN ('failed','abandoned')")
+        .run(t, lander?.pid ?? null, lander?.start ?? null, scoped ? 1 : 0, scoped ? 1 : null, actor, epoch, laneCol, kept.id);
       // The heartbeat of a failed entry is the time it was refused (finishEntry), of an abandoned one the last time its lander beat, so this is how long the stop took to resolve.
       const resolveMs = Date.parse(t) - Date.parse(kept.heartbeat);
       // reason: the row's result says why the place was kept: `conflict: ...`, `timeout`, `killed` (BR-2368) or an abandoned entry's `lander process gone` / `no heartbeat` (BR-2380); stats count them apart (BR-2155).
@@ -71,8 +73,8 @@ export function enter(db: CoordDb, worktree: string, subject: string | null, act
     const r = db.db
       // reason: solo = 0 says this lander understands batches; an older canon leaves it NULL and is never batched (BR-2172).
       // reason: a scoped entry is solo, so no batch takes it as a member: its floor is not the batch's (BR-2399, BR-2172)
-      .query("INSERT INTO queue(worktree, subject, state, enqueued_at, heartbeat, pid, pid_start, solo, scoped, actor, epoch) VALUES (?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(worktree, subject, t, t, lander?.pid ?? null, lander?.start ?? null, scoped ? 1 : 0, scoped ? 1 : null, actor, epoch);
+      .query("INSERT INTO queue(worktree, subject, state, enqueued_at, heartbeat, pid, pid_start, solo, scoped, actor, epoch, lanes) VALUES (?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(worktree, subject, t, t, lander?.pid ?? null, lander?.start ?? null, scoped ? 1 : 0, scoped ? 1 : null, actor, epoch, laneCol);
     db.event(actor, "queue.enter", subject, { worktree, ...(scoped ? { scoped: true } : {}), ...onLanes });
     return { id: Number(r.lastInsertRowid) };
   });
@@ -128,6 +130,8 @@ export interface Turn {
   readonly landedBy?: { readonly leader: number; readonly sha: string; readonly head: string };
   /** The leader refused this entry in its batch: the floor failed once this change joined the chain (BR-2173). */
   readonly refusedBy?: { readonly leader: number; readonly reason: "floor"; readonly message: string };
+  /** With lanes, how many entries ahead hold each lane this entry occupies, in its own lane order (BR-2674). */
+  readonly aheadIn?: readonly { readonly lane: string; readonly ahead: number }[];
 }
 
 /** How a batch refusal is kept in the queue row's `result`, so the member's own lander can read it back (BR-2173). */
@@ -232,14 +236,93 @@ export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, 
     }
     db.db.query("UPDATE queue SET heartbeat = ? WHERE id = ?").run(iso(now()), entryId);
     // reason: a landing that is under way is never interrupted, even by an entry ahead of it in order that took its kept place back (BR-2178).
-    const me = db.db.query<{ id: number; subject: string | null }, [number]>("SELECT id, subject FROM queue WHERE id = ?").get(entryId)!;
-    const others = db.db.query<{ id: number; subject: string | null; state: string }, [number]>("SELECT id, subject, state FROM queue WHERE id != ? AND state IN ('waiting','landing')").all(entryId);
+    const me = db.db.query<{ id: number; subject: string | null; lanes: string | null }, [number]>("SELECT id, subject, lanes FROM queue WHERE id = ?").get(entryId)!;
+    const others = db.db.query<{ id: number; subject: string | null; state: string; lanes: string | null }, [number]>("SELECT id, subject, state, lanes FROM queue WHERE id != ? AND state IN ('waiting','landing')").all(entryId);
     // reason: priority only reorders who goes next; a landing under way is never interrupted (BR-2232, BR-2178).
-    const ahead = others.filter((o) => o.state === "landing" || landsBefore(o, me, priority)).length;
+    const before = others.filter((o) => o.state === "landing" || landsBefore(o, me, priority));
+    const mine = laneList(me.lanes);
+    // reason: with lanes only an entry ahead that shares a lane holds this one back; checked and taken in this one write
+    // transaction, so the lanes are taken all at once or not at all and two entries never hold half each (BR-2674, D-174)
+    const blocking = mine === null ? before : before.filter((o) => sharesLane(mine, laneList(o.lanes)));
+    const ahead = blocking.length;
     if (ahead === 0) db.db.query("UPDATE queue SET state = 'landing' WHERE id = ? AND state = 'waiting'").run(entryId);
-    return { mine: ahead === 0, ahead };
+    if (mine === null) return { mine: ahead === 0, ahead };
+    const aheadIn = mine.map((lane) => ({ lane, ahead: blocking.filter((o) => { const l = laneList(o.lanes); return l === null || l.includes(lane); }).length }));
+    return { mine: ahead === 0, ahead, aheadIn };
   });
   return tx.immediate();
+}
+
+/** An entry's lanes (BR-2674): null for an entry queued while main had no lanes, which holds every lane. */
+export function laneList(raw: string | null): string[] | null {
+  return raw === null ? null : (JSON.parse(raw) as string[]);
+}
+
+/**
+ * Whether two entries may not be in their segments at once (BR-2674): they share a lane, or one was queued without lanes
+ * and so lands one at a time as before (it holds every lane, even against an entry that holds none).
+ */
+export function sharesLane(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  return a === null || b === null || a.some((l) => b.includes(l));
+}
+
+/**
+ * Puts a landing that holds its lanes back to waiting at its place (same id, so same order), with `lanes` as the lanes it
+ * occupies now (BR-2674: its lanes grew on the rebased tree; BR-2676: its lane result went stale). False when it no
+ * longer held its turn.
+ */
+export function requeue(db: CoordDb, entryId: number, lanes: readonly string[]): boolean {
+  return db.db.query("UPDATE queue SET state = 'waiting', gate_at = NULL, lanes = ?, heartbeat = ? WHERE id = ? AND state = 'landing'").run(JSON.stringify([...lanes]), iso(now()), entryId).changes > 0;
+}
+
+/** The lanes an entry occupies now (BR-2674); undefined for an entry queued while main had no lanes. */
+export function lanesOf(db: CoordDb, entryId: number): string[] | undefined {
+  const r = db.db.query<{ lanes: string | null }, [number]>("SELECT lanes FROM queue WHERE id = ?").get(entryId);
+  return laneList(r?.lanes ?? null) ?? undefined;
+}
+
+/** Gives up the lanes a landing no longer occupies on its rebased tree (BR-2674): the next entry in them may start. */
+export function narrowLanes(db: CoordDb, entryId: number, lanes: readonly string[]): void {
+  db.db.query("UPDATE queue SET lanes = ? WHERE id = ? AND state = 'landing'").run(JSON.stringify([...lanes]), entryId);
+}
+
+/** Marks the landing as arrived at the gate (BR-2676); the gate takes landings in the order they arrive. */
+export function enterGate(db: CoordDb, entryId: number): void {
+  db.db.query("UPDATE queue SET gate_at = ? WHERE id = ? AND state = 'landing' AND gate_at IS NULL").run(iso(now()), entryId);
+}
+
+/** The outcome of one try for the gate: `lost` when this entry no longer holds its turn (BR-2144). */
+export interface GateTurn {
+  readonly mine: boolean;
+  readonly ahead: number;
+  readonly lost?: string;
+}
+
+/**
+ * Whether this landing is the one in the gate (BR-2676): the earliest arrival among the landings at the gate that still
+ * hold their turn. A landing at the gate whose lander is gone or stopped beating is marked abandoned, as tryTurn does,
+ * so a dead one never holds the gate (BR-2044, BR-2144).
+ */
+export function tryGate(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, keep?: KeepAbandoned): GateTurn {
+  const atGate = db.db
+    .query<{ id: number; pid: number; pid_start: string }, [number]>("SELECT id, pid, pid_start FROM queue WHERE id != ? AND state = 'landing' AND gate_at IS NOT NULL AND pid IS NOT NULL AND pid_start IS NOT NULL")
+    .all(entryId);
+  const gone = atGate.filter((e) => isGone({ pid: e.pid, start: e.pid_start }) === true);
+  return db.db
+    .transaction((): GateTurn => {
+      const own = db.db.query<{ state: string; result: string | null; gate_at: string | null }, [number]>("SELECT state, result, gate_at FROM queue WHERE id = ?").get(entryId);
+      if (!own || own.state !== "landing" || own.gate_at === null) return { mine: false, ahead: 0, lost: own ? `${own.state}${own.result ? `: ${own.result}` : ""}` : "no such queue entry" };
+      for (const e of gone) abandonGone(db, e.id, { pid: e.pid, start: e.pid_start }, keep);
+      const stale = iso(new Date(now().getTime() - staleMs));
+      const silent = db.db.query<{ id: number }, [string, number]>("SELECT id FROM queue WHERE state = 'landing' AND gate_at IS NOT NULL AND heartbeat < ? AND id != ?").all(stale, entryId);
+      for (const e of silent) abandonSilent(db, e.id, keep);
+      db.db.query("UPDATE queue SET heartbeat = ? WHERE id = ?").run(iso(now()), entryId);
+      const ahead = db.db
+        .query<{ n: number }, [number, string, string, number]>("SELECT COUNT(*) AS n FROM queue WHERE id != ? AND state = 'landing' AND gate_at IS NOT NULL AND (gate_at < ? OR (gate_at = ? AND id < ?))")
+        .get(entryId, own.gate_at, own.gate_at, entryId)!.n;
+      return { mine: ahead === 0, ahead };
+    })
+    .immediate();
 }
 
 /**
@@ -289,7 +372,7 @@ export function landerOf(db: CoordDb, entryId: number): { readonly actor: string
 }
 
 export function finishEntry(db: CoordDb, entryId: number, state: "landed" | "failed", result: string): void {
-  db.db.query("UPDATE queue SET state = ?, result = ?, heartbeat = ?, keep_until = NULL WHERE id = ?").run(state, result, iso(now()), entryId);
+  db.db.query("UPDATE queue SET state = ?, result = ?, heartbeat = ?, keep_until = NULL, gate_at = NULL WHERE id = ?").run(state, result, iso(now()), entryId);
   if (state === "landed") endMark(db, entryId);
 }
 
@@ -440,3 +523,26 @@ export function landBatched(db: CoordDb, entryId: number, sha: string): boolean 
   return landed;
 }
 
+
+/** One lane of the landing queue as the agenda shows it (BR-2674): the landing in its segment or gate, and how many wait. */
+export interface LaneView {
+  readonly lane: string;
+  readonly running: { readonly subject: string; readonly since: string } | null;
+  readonly waiting: number;
+}
+
+/**
+ * The landing queue lane by lane, in `lanes`' order (BR-2674), and the landing in the gate (BR-2676). `since` is when the
+ * landing took its turn (its latest `land.turn`), else when it queued.
+ */
+export function laneView(db: CoordDb, lanes: readonly string[]): { readonly lanes: readonly LaneView[]; readonly gate: { readonly subject: string; readonly since: string } | null } {
+  const rows = db.db.query<{ id: number; subject: string | null; state: string; lanes: string | null; enqueued_at: string; gate_at: string | null }, []>("SELECT id, subject, state, lanes, enqueued_at, gate_at FROM queue WHERE state IN ('waiting','landing') AND lanes IS NOT NULL ORDER BY id").all();
+  const turnAt = (r: { id: number; enqueued_at: string }) => db.db.query<{ ts: string }, [number]>("SELECT ts FROM events WHERE kind = 'land.turn' AND json_extract(detail, '$.entry') = ? ORDER BY id DESC LIMIT 1").get(r.id)?.ts ?? r.enqueued_at;
+  const view = lanes.map((lane): LaneView => {
+    const holding = rows.filter((r) => laneList(r.lanes)!.includes(lane));
+    const run = holding.find((r) => r.state === "landing");
+    return { lane, running: run ? { subject: run.subject ?? `entry ${run.id}`, since: turnAt(run) } : null, waiting: holding.filter((r) => r.state === "waiting").length };
+  });
+  const atGate = rows.filter((r) => r.state === "landing" && r.gate_at !== null).sort((a, b) => (a.gate_at! < b.gate_at! ? -1 : a.gate_at! > b.gate_at! ? 1 : a.id - b.id))[0];
+  return { lanes: view, gate: atGate ? { subject: atGate.subject ?? `entry ${atGate.id}`, since: atGate.gate_at! } : null };
+}

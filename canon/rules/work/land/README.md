@@ -1,8 +1,8 @@
 # 合入（work/land）
 
-`canon work land` 怎样把一个变更安全地变成 main：先排队，一次只有一个合入者；轮到后 rebase 到 main，在这棵树上跑各项检查；全部通过、worktree 期间没变，才用比较并交换移动 main，之后在后台跑 `after_land`。具体行为按子领域分，子领域见 `canon rule domains`；各部件怎么串起来见 `canon/architecture.md`。
+`canon work land` 怎样把一个变更安全地变成 main：先排队，一次只有一个合入者（配置了 `lanes` 时每道一个）；轮到后 rebase 到 main，在这棵树上跑各项检查；全部通过、worktree 期间没变，才用比较并交换移动 main，之后在后台跑 `after_land`。具体行为按子领域分，子领域见 `canon rule domains`；各部件怎么串起来见 `canon/architecture.md`。
 
-这一层只放横跨整个合入流程的规则：git 或文件操作本身失败时以 `environment` 拒绝（BR-2193），它可能发生在关闭提交、rebase、读 main 和移动 main 的任何一步；还有分道合入（规划中，D-174）：项目在 `lanes` 里按路径声明几条道时，占不同道的合入同时 rebase、跑自己的步骤和本道的测试命令，移动 main 只在一次一个的关口里进行，它改变排队、检查和移动 main 三个子领域的串法，所以放在这一层。
+这一层只放横跨整个合入流程的规则：git 或文件操作本身失败时以 `environment` 拒绝（BR-2193），它可能发生在关闭提交、rebase、读 main 和移动 main 的任何一步；还有分道合入（D-174）：项目在 `lanes` 里按路径声明几条道时，占不同道的合入同时 rebase、跑自己的步骤和本道的测试命令，移动 main 只在一次一个的关口里进行，它改变排队、检查和移动 main 三个子领域的串法，所以放在这一层。
 
 不管：评审怎么判断（`knowledge/review`）、检查查什么（`knowledge/check`）、执行记录（`work/execution`）、先合后测时 main 上的后台测试（`work/watch`）。
 
@@ -22,7 +22,7 @@
 
 - **合入者（lander）**：执行 `canon work land` 的那个进程。
 - **队列条目**：一次合入的排队记录，记下合入者的进程和心跳。
-- **轮次**：一次只有一个合入者在合入；拿到轮次的合入者 rebase、检查并移动 main。
+- **轮次**：一次只有一个合入者在合入（配置了 `lanes` 时每道一个，main 在关口里移动）；拿到轮次的合入者 rebase、检查并移动 main。
 - **floor**：项目配置的命令，必须在即将成为 main 的代码树上执行成功。
 - **--finish**：合入时一起关闭变更并释放自己的认领。
 - **道（lane）**：`lanes` 里的一项，一组路径加一条测试命令；占同一道的合入按顺序一个一个来。

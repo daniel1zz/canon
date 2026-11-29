@@ -5,7 +5,7 @@ import { readings } from "../delegation/capacity.ts";
 import { isWorker } from "../delegation/worker.ts";
 import { eventsSince, lastEventId, type EventRow } from "../stats/window.ts";
 import type { Workspace } from "../workspace.ts";
-import { agenda, DELEGATE_SHOWN, dueList, heavyLine, readyLine, summary, type Agenda, type Readings } from "./agenda.ts";
+import { agenda, DELEGATE_SHOWN, dueList, heavyLine, lanesLine, readyLine, summary, type Agenda, type Readings } from "./agenda.ts";
 import { renderDue, workerSubjects } from "./due.ts";
 import { runningFullRuns, type Slots } from "./heavy.ts";
 import { roomOf } from "./room.ts";
@@ -88,6 +88,9 @@ function itemLines(a: Agenda, now: number): Map<string, string> {
 /** What the heavy line is about, without how long each has run: a change in it is said, a longer run is not (BR-2528). */
 const heavyKey = (a: Agenda): string => `${a.heavy.running.map((r) => `${r.subject ?? "main"}@${r.since}`).sort().join(",")};${a.heavy.waiting};${a.heavy.loadWaiting.map((w) => `${w.subject}:${w.kind}`).join(",")};${(a.heavy.lane?.running ?? []).map((r) => r.subject).join(",")}/${a.heavy.lane?.waiting ?? 0}`;
 
+/** What the landing lanes line says, without the times, so a change of who is where is said once (BR-2674). */
+const lanesKey = (a: Agenda): string => (a.landing ? `${a.landing.lanes.map((v) => `${v.lane}:${v.running?.subject ?? "-"}/${v.waiting}`).join(",")};${a.landing.gate?.subject ?? "-"}` : "");
+
 export interface WatchDeps {
   readonly read?: Readings;
   readonly slots?: Slots;
@@ -167,6 +170,8 @@ export async function watchDue(ws: Workspace, since: number | undefined, io: Wat
         for (const [, line] of added.slice(0, MAX_NEW_ITEMS)) io.out(line);
         if (added.length > MAX_NEW_ITEMS) io.out(`… +${added.length - MAX_NEW_ITEMS} more: canon work due`);
         if (heavyKey(a) !== heavyKey(prev)) io.out(heavyLine(a.heavy, now) ?? "heavy: none");
+        // reason: the landing queue is shown lane by lane, said again when who is in a lane or the gate changes (BR-2674)
+        if (lanesKey(a) !== lanesKey(prev)) io.out(lanesLine(a.landing, now) ?? "landing lanes: idle");
         prev = a;
       } else {
         for (const l of events.lines) io.out(l.line);

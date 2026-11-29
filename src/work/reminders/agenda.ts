@@ -12,6 +12,9 @@ import { interruptItems } from "./interrupt.ts";
 import { changeFacts, contextOf } from "../delegation/notices.ts";
 import { DEFAULT_TIER, type Tier } from "../priority/tiers.ts";
 import { withHolds } from "./holds.ts";
+import { laneView, type LaneView } from "../land/queue/queue.ts";
+import { configAt } from "../delegation/delegate.ts";
+import { laneConfigOf } from "../land/lanes.ts";
 
 /**
  * The agenda (BR-2527, D-151): the one place that works out what the main agent should hear about. Three groups (what can
@@ -45,6 +48,8 @@ export interface Agenda {
   readonly owner: readonly DueItem[];
   readonly yours: readonly DueItem[];
   readonly heavy: HeavyRuns;
+  /** With lanes on main, the landing queue lane by lane and the landing in the gate (BR-2674); undefined without lanes. */
+  readonly landing?: LandingLanes | undefined;
   /** The changes that can start now (ready-delegatable or ready-self), in the owner's order: watch's "can start now" (BR-2528). */
   readonly startable: readonly string[];
   /** The change states it was worked out from (BR-2571); empty for a worker. */
@@ -64,6 +69,23 @@ export interface AgendaOptions {
   readonly lane?: Slots;
 }
 
+/** The landing queue by lane (BR-2674) and the gate (BR-2676). */
+export type LandingLanes = ReturnType<typeof laneView>;
+
+/** The landing queue by lane when main has lanes (BR-2674); undefined without lanes or while main's config cannot be read. */
+function landingLanes(ws: Workspace): LandingLanes | undefined {
+  const config = laneConfigOf(configAt(ws, ws.config.main), ws.primary);
+  if (!config.ok || !config.value) return undefined;
+  return laneView(ws.db, config.value.lanes.map((l) => l.name));
+}
+
+/** The agenda's landing line (BR-2674): each lane's landing and how long it has been in its turn, how many wait, the gate. */
+export function lanesLine(l: LandingLanes | undefined, now: number): string | undefined {
+  if (!l || (l.gate === null && l.lanes.every((v) => v.running === null && v.waiting === 0))) return undefined;
+  const lane = (v: LaneView) => `${v.lane}: ${v.running ? `${v.running.subject} ${age(now - Date.parse(v.running.since))}` : "none"}${v.waiting > 0 ? `, ${v.waiting} waiting` : ""}`;
+  return `landing lanes: ${l.lanes.map(lane).join("; ")}${l.gate ? `; gate: ${l.gate.subject}` : ""}`;
+}
+
 /** How many delegatable changes are named (BR-2581) and how many items a summary group shows (BR-2529). */
 export const DELEGATE_SHOWN = 5;
 export const SUMMARY_SHOWN = 3;
@@ -79,7 +101,8 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
   const runs = runningFullRuns(opts.slots, opts.load, { primary: ws.primary }, opts.lane);
   if (!runs.ok) return runs;
   const heavy = runs.value;
-  if (isWorker(ws.actor)) return ok({ delegate: null, judge: [], owner: [], yours: workerItems(ws), heavy, startable: [], states: [] });
+  const landing = landingLanes(ws);
+  if (isWorker(ws.actor)) return ok({ delegate: null, judge: [], owner: [], yours: workerItems(ws), heavy, landing, startable: [], states: [] });
   const corpus = mainCorpus(ws);
   if (!corpus.ok) return corpus;
   const all = changeStates(ws, { corpus: corpus.value, now });
@@ -119,6 +142,7 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
     owner: items.filter((it) => it.group === "owner").sort(byOrder),
     yours: [],
     heavy,
+    landing,
     startable: states.filter((s) => s.state === "ready-delegatable" || s.state === "ready-self").map((s) => s.id),
     states,
   });
@@ -128,7 +152,7 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
 export const dueList = (a: Agenda): DueItem[] => [...a.judge, ...a.owner, ...a.yours];
 
 /** Whether nothing would be printed (BR-2527, BR-2529). */
-export const isEmpty = (a: Agenda): boolean => (a.delegate === null || a.delegate.ready.length === 0) && dueList(a).length === 0 && a.heavy.running.length === 0 && a.heavy.waiting === 0 && a.heavy.loadWaiting.length === 0 && (a.heavy.lane?.running.length ?? 0) === 0 && (a.heavy.lane?.waiting ?? 0) === 0;
+export const isEmpty = (a: Agenda): boolean => (a.delegate === null || a.delegate.ready.length === 0) && dueList(a).length === 0 && a.heavy.running.length === 0 && a.heavy.waiting === 0 && a.heavy.loadWaiting.length === 0 && (a.heavy.lane?.running.length ?? 0) === 0 && (a.heavy.lane?.waiting ?? 0) === 0 && lanesLine(a.landing, Date.now()) === undefined;
 
 /** One group's items with the same kind folded together where there are two or more, in the order of each kind's first item (BR-2527). */
 export function folded(items: readonly DueItem[]): DueItem[][] {
@@ -209,6 +233,8 @@ export function agendaLines(a: Agenda, now: number = Date.now()): string[] {
   }
   const heavy = heavyLine(a.heavy, now);
   if (heavy) out.push(heavy);
+  const lanes = lanesLine(a.landing, now);
+  if (lanes) out.push(lanes);
   return out;
 }
 
@@ -229,6 +255,8 @@ export function summaryLines(a: Agenda, now: number = Date.now()): string[] {
   if (a.yours.length > 0) out.push(summaryGroup("yours", a.yours));
   const heavy = heavyLine(a.heavy, now);
   if (heavy) out.push(heavy);
+  const lanes = lanesLine(a.landing, now);
+  if (lanes) out.push(lanes);
   return out;
 }
 
@@ -249,6 +277,7 @@ export function agendaJson(a: Agenda): Record<string, unknown> {
     owner: a.owner.map(itemJson),
     yours: a.yours.map(itemJson),
     heavy: { running: a.heavy.running, waiting: a.heavy.waiting, load_waiting: a.heavy.loadWaiting },
+    ...(a.landing ? { landing: { lanes: a.landing.lanes, gate: a.landing.gate } } : {}),
   };
 }
 

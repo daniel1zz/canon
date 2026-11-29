@@ -311,6 +311,10 @@ const ADDED_COLUMNS: readonly (readonly [string, string])[] = [
   ["questions", "provisional_at TEXT"],
   // The agenda keys a session let go at its last stop without progress, a JSON array; the dispatch check holds again only for a key not in it (BR-2655).
   ["dispatch_state", "left TEXT"],
+  // The lanes a landing occupies, a JSON array of lane names, null when main had no lanes when it queued (BR-2673, BR-2674, D-174).
+  ["queue", "lanes TEXT"],
+  // When the landing reached the gate that moves main one at a time; null while it is not there (BR-2676, D-174).
+  ["queue", "gate_at TEXT"],
 ];
 
 /**
