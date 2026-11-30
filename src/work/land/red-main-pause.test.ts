@@ -1,7 +1,9 @@
+import { enter, tryTurn, finishEntry } from "./queue/queue.ts";
+import { selfProcess } from "../claims/liveness.ts";
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
+import { FAST, project, quiet, sh, startNew, waitFor, ws } from "../testkit.ts";
 import { land } from "./land.ts";
 import { recordFailure } from "../watch/redmain.ts";
 
@@ -140,4 +142,19 @@ test("BR-2644: a landing under floor_skip_paths whose test_select_command fails 
   const r = await land(ws(a.worktree, "agent:s1"), FAST, quiet);
   expect(r).toMatchObject({ kind: "refused", reason: "red-main" });
   if (r.kind === "refused") expect(r.message).toContain("floor not skipped: test_select_command exited 3");
+});
+
+test("BR-2644: a single-queue landing sees main turn red after enqueue and refuses before advancing main", async () => {
+  const root = fixture();
+  const a = work(root, "Waiting change");
+  const before = sh(root, "rev-parse", "main");
+  const db = ws(root).db;
+  const holder = enter(db, "/wt/ahead", null, "agent:other", selfProcess() ?? undefined).id;
+  expect(tryTurn(db, holder).mine).toBe(true);
+  const result = land(ws(a.worktree, "agent:s1"), FAST, quiet);
+  await waitFor("change to enter the queue", () => !!db.db.query("SELECT id FROM queue WHERE subject=?").get(a.change));
+  red(root);
+  finishEntry(db, holder, "landed", "x");
+  expect(await result).toMatchObject({ kind: "refused", reason: "red-main" });
+  expect(sh(root, "rev-parse", "main")).toBe(before);
 });

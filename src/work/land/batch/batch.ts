@@ -1,3 +1,4 @@
+import { redMainPause } from "../red-main-pause.ts";
 import { criticalityDetail, type Criticality } from "../../../knowledge/accept/criticality.ts";
 import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -163,6 +164,10 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     const check = async (l: Link): Promise<Steps> => {
       const co = git(dir, "checkout", "-q", "--detach", l.head);
       if (!co.ok) return { ok: false, reason: "environment", message: `checkout of ${l.head.slice(0, 9)} failed: ${co.error.message}` };
+      if (l.entry !== t.entry) {
+        const pause = redMainPause(ws, dir, ws.config.main, l.subject, l.base, l.head, laned?.held);
+        if (pause?.kind === "wait") return { ok: false, reason: "red-main", message: pause.message };
+      }
       // reason: the whole batch moves main at once, so every member is compared with main, not the member before it (BR-2248)
       return verifyChange(ws, opts, say, { wt: dir, base: l.base, main: t.base, head: l.head, before: l.before, subject: l.subject, branch: l.branch, running: t.running, worktree: l.worktree });
     };
