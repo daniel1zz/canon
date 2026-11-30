@@ -1,3 +1,4 @@
+import { isAbsolute, normalize } from "node:path";
 import type { CoordDb } from "../db.ts";
 import { caseNames, type TestCase } from "./report.ts";
 
@@ -23,8 +24,14 @@ export interface LedgerRow {
 export function recordReport(db: CoordDb, path: string, blob: string, cases: readonly TestCase[], source: ReportSource): void {
   // reason: `file` is not stored: it only routes a floor report's testcases to their test file (D-64)
   const stored = cases.map(({ suites, classname, name, runs, line }) => ({ suites, classname, name, runs, ...(line !== undefined ? { line } : {}) }));
+  const onlyFile = (test: TestCase) => normalize(test.name) === path || (test.name === test.file && test.file !== undefined && isAbsolute(test.file));
   db.db
     .transaction(() => {
+      // A floor wrapper can report the file itself as one case. It supplies no replacement list of individual tests.
+      if (source === "floor" && cases.length === 1 && onlyFile(cases[0]!)) {
+        const previous = reportFor(db, path, blob);
+        if (previous?.cases.some((c) => c.name !== path)) return;
+      }
       db.db
         .query(
           "INSERT INTO test_reports(path, blob, cases, source, recorded_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(path, blob) DO UPDATE SET cases = excluded.cases, source = excluded.source, recorded_at = excluded.recorded_at",

@@ -112,3 +112,18 @@ describe("canon work test records the reports its test_command writes", () => {
     expect(r.err).toContain("must contain {report}");
   });
 });
+
+test("BR-2337 BR-2339: a file-only floor result preserves detailed cases for the same blob in either write order", () => {
+  const db = ws(fixture()).db;
+  const path = "tools/tests/record_frozen_test.py";
+  const testcase = (name: string) => ({ name, classname: "floor", suites: [], runs: true });
+  recordReport(db, path, "one", [testcase(path)], "floor");
+  recordReport(db, path, "one", [testcase("test_br_1482")], "test_command");
+  const detailed = reportFor(db, path, "one");
+  recordReport(db, path, "one", [testcase(path)], "floor");
+  expect(reportFor(db, path, "one")).toEqual(detailed);
+  recordReport(db, path, "two", [testcase(path)], "floor");
+  expect(reportFor(db, path, "two")?.source).toBe("floor");
+  recordReport(db, path, "one", [testcase("new detailed result")], "floor");
+  expect(reportFor(db, path, "one")?.cases.map((c) => c.name)).toEqual(["new detailed result"]);
+});
