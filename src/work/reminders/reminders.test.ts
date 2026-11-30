@@ -584,3 +584,24 @@ test("BR-2684 BR-2528: workers-low counts live workers, repeats at its interval,
   onMain(root, { 901: changeDoc(901) });
   expect(current()).toEqual([]);
 });
+
+test("BR-2684: landing-stalled reaches watch after two hours without main progress and resolves once when the tip advances despite a pending landing", async () => {
+  const root = fresh();
+  const old = new Date(Date.now() - 2 * 3600_000).toISOString();
+  const commit = Bun.spawnSync(["git", "commit", "--allow-empty", "-qm", "earlier landing"], {
+    cwd: root,
+    env: { ...process.env, GIT_COMMITTER_DATE: old, GIT_AUTHOR_DATE: old },
+  });
+  expect(commit.exitCode).toBe(0);
+  const w = ws(root);
+  w.db.db.query("INSERT INTO queue(worktree,subject,state,enqueued_at,heartbeat) VALUES ('/w','C-3','waiting',?,?)").run(old, new Date().toISOString());
+  const { r, out } = await scripted(w, { ticks: 4, stepMs: RECOMPUTE_MS, at: {
+    1: () => sh(root, "commit", "--allow-empty", "-qm", "main advances"),
+  } });
+  expect(r.ok).toBe(true);
+  const critical = out.filter((line) => line.includes("[critical] landing-stalled"));
+  expect(critical).toHaveLength(1);
+  expect(critical[0]).toContain("120 min; waiting: 1 (C-3)");
+  expect(critical[0]).toContain("notify the owner now");
+  expect(out.filter((line) => line === "resolved: landing-stalled")).toHaveLength(1);
+});
