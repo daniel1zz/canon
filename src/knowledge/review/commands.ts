@@ -63,15 +63,19 @@ const review = defineCommand({
 /** `canon work review-landed`: the background reviewer of landed commits (BR-2441); each landing that needs it starts it. */
 const reviewLanded = defineCommand({
   meta: { description: "Run the queued reviews of landed commits (the rule and duplicate reviews after a landing) one at a time until none is left; each landing that needs one starts it in the background, and canon work after-land reports the results. --again <C-n> queues the review after that change's latest landing again when it failed or was never queued" },
-  args: { again: { type: "string", description: "Change id: queue the review after its latest landing again (only when that review failed or was never queued) and start the reviewer" } },
+  args: { event: { type: "string", description: "Landing event id to review with --again" }, again: { type: "string", description: "Change id: queue the review after its latest landing again (only when that review failed or was never queued) and start the reviewer" } },
   async run({ args }) {
+    if (args.event !== undefined && (args.again === undefined || !/^[1-9]\d*$/.test(args.event) || !Number.isSafeInteger(Number(args.event)))) {
+      console.error("canon: --event requires --again and a positive integer landing event id");
+      process.exit(EXIT.usage);
+    }
     if (args.again !== undefined) {
       const change = normalizeSubject(String(args.again).trim());
       if (!/^C-\d+$/.test(change) && !isChore(change)) {
         console.error(`canon: --again takes a change id (C-n), got ${JSON.stringify(args.again)}`);
         process.exit(EXIT.usage);
       }
-      const q = requeueLandedReview(workspace(), say, change);
+      const q = requeueLandedReview(workspace(), say, change, args.event === undefined ? undefined : Number(args.event));
       if (!q.ok) fail(q.error);
       return;
     }

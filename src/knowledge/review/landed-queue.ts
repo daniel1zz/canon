@@ -89,16 +89,17 @@ export function queueLandedReview(ws: Workspace, say: Say, l: { entry: number; s
  * queued for it failed, or when none was queued (a landing reviewed before D-89, or one whose review row is gone), and starts
  * the reviewer. The review reads base and head from that landing's `land.ok`; its log is a new one.
  */
-export function requeueLandedReview(ws: Workspace, say: Say, change: string): Result<Job> {
-  const landing = ws.db.db.query<{ id: number; detail: string }, [string]>("SELECT id, detail FROM events WHERE kind = 'land.ok' AND subject = ? ORDER BY id DESC LIMIT 1").get(change);
+export function requeueLandedReview(ws: Workspace, say: Say, change: string, event?: number): Result<Job> {
+  const landing = ws.db.db.query<{ id: number; detail: string }, [string, number | null, number | null]>("SELECT id, detail FROM events WHERE kind = 'land.ok' AND subject = ? AND (? IS NULL OR id = ?) ORDER BY id DESC LIMIT 1").get(change, event ?? null, event ?? null);
+  if (!landing && event !== undefined) return err("not_found", `event ${event} is not a landing of ${change}`);
   if (!landing) return err("not_found", `${change} has no landing (no land.ok event): there is no landed commit to review`);
   const d = JSON.parse(landing.detail) as { sha?: unknown; base?: unknown };
   // reason: a land.ok recorded after an interruption knows no base, so what the landing changed cannot be told (BR-2309)
-  if (typeof d.sha !== "string" || typeof d.base !== "string") return err("refused", `${change}'s latest landing (event ${landing.id}) records no base commit (recovered after an interruption, BR-2309), so what it changed cannot be reviewed`);
+  if (typeof d.sha !== "string" || typeof d.base !== "string") return err("refused", `${change}'s ${event === undefined ? "latest landing" : "landing"} (event ${landing.id}) records no base commit (recovered after an interruption, BR-2309), so what it changed cannot be reviewed`);
   const last = ws.db.db.query<Job, [number]>(`SELECT ${COLS} FROM landed_reviews WHERE landed = ? ORDER BY id DESC LIMIT 1`).get(landing.id);
-  if (last && last.state !== "failed") return err("conflict", `the review after ${change}'s latest landing (event ${landing.id}) is ${last.state === "done" ? "done" : `${last.state} already`} (log: ${last.log}); only a failed or missing review is run again`);
+  if (last && last.state !== "failed") return err("conflict", `the review after ${change}'s ${event === undefined ? "latest landing" : "landing"} (event ${landing.id}) is ${last.state === "done" ? "done" : `${last.state} already`} (log: ${last.log}); only a failed or missing review is run again`);
   const entry = last?.entry ?? ws.db.db.query<{ id: number }, [string]>("SELECT id FROM queue WHERE subject = ? AND state = 'landed' ORDER BY id DESC LIMIT 1").get(change)?.id;
-  if (entry === undefined) return err("not_found", `${change}'s latest landing (event ${landing.id}) has no landed queue entry to file its review under`);
+  if (entry === undefined) return err("not_found", `${change}'s ${event === undefined ? "latest landing" : "landing"} (event ${landing.id}) has no landed queue entry to file its review under`);
   const n = ws.db.db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM landed_reviews WHERE landed = ?").get(landing.id)!.n;
   const log = logFile(ws.db, `landed-review-${entry}-${landing.id}${n > 0 ? `-again-${n}` : ""}.log`);
   // reason: the reviewer is infrastructure, not part of the change judged: a rerun after a failure uses main's current review
@@ -118,14 +119,16 @@ interface ReviewerRow {
   readonly pid_start: string;
 }
 
-/** Whether a reviewer is recorded and its process is not provably gone (an unreadable process table counts as alive, D-11). */
-/** One line per failed landed review not superseded by a later done one of the same head, with the way out (BR-2449, #196). */
+/** Only the newest attempt for a landing can still need action. */
+export function failedLandedReviews(db: CoordDb) {
+  return db.db.query<{ change: string | null; head: string; landed: number; log: string; queued_at: string; finished_at: string | null }, []>(
+    `SELECT change, head, landed, log, queued_at, finished_at FROM landed_reviews
+     WHERE id IN (SELECT MAX(id) FROM landed_reviews GROUP BY landed) AND state = 'failed' ORDER BY id`,
+  ).all();
+}
+
 export function failedReviewNotice(db: CoordDb): string[] {
-  const rows = db.db.query<{ change: string | null; head: string; state: string; log: string }, []>("SELECT change, head, state, log FROM landed_reviews").all();
-  const done = new Set(rows.filter((r) => r.state === "done").map((r) => r.head));
-  return rows
-    .filter((r) => r.state === "failed" && !done.has(r.head))
-    .map((r) => `main: the review after the landing of ${r.change ?? r.head.slice(0, 9)} failed (log: ${r.log}): canon work review-landed --again ${r.change ?? "<C-n>"}`);
+  return failedLandedReviews(db).map((r) => `main: the review after the landing of ${r.change ?? r.head.slice(0, 9)} failed (log: ${r.log}): canon work review-landed --again ${r.change ?? "<C-n>"} --event ${r.landed}`);
 }
 
 export function liveLandedReviewer(db: CoordDb): boolean {

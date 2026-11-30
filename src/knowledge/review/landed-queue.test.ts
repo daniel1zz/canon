@@ -326,8 +326,12 @@ describe("canon work review-landed --again (BR-2449)", () => {
     expect(shown).toContain(`the review after the landing of ${s.change} failed`);
     expect(shown).toContain(`canon work review-landed --again ${s.change}`);
     expect(shown).toContain(jobs(root)[0]!.log);
+    const first = jobs(root)[0]!;
+    ws(root).db.event("agent:a", "land.ok", s.change, { base: first.head, sha: first.head });
     rmSync(fail, { force: true });
-    expect(cli(root, "--again", s.change).code).toBe(0);
+    expect(cli(root, "--again", s.change, "--event", String(first.landed)).code).toBe(0);
+    expect(jobs(root).at(-1)?.landed).toBe(first.landed);
+    expect(status()).not.toContain(first.log);
     expect((await runLandedReviews(ws(root), quiet, undefined)).ok).toBe(true);
     expect(status()).not.toContain("failed (log:");
   }, 60_000);

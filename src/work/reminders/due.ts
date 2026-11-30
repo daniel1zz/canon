@@ -1,3 +1,4 @@
+import { failedLandedReviews } from "../../knowledge/review/landed-queue.ts";
 import { openFindings, type OpenFinding } from "../../knowledge/review/findings/findings.ts";
 import { overturned, questions } from "../humans/questions.ts";
 import type { ChangeState } from "../../knowledge/changes/state.ts";
@@ -132,13 +133,12 @@ const item = (key: string, kind: string, since: string | null, summary: string, 
 
 /** The landed rule reviews that failed and were not run again since (BR-2441): `canon work review-landed --again`. */
 function failedReviews(ws: Workspace): DueItem[] {
-  const rows = ws.db.db.query<{ change: string | null; head: string; state: string; log: string; queued_at: string; finished_at: string | null }, []>("SELECT change, head, state, log, queued_at, finished_at FROM landed_reviews ORDER BY id").all();
-  const done = new Set(rows.filter((r) => r.state === "done").map((r) => r.head));
+  return failedLandedReviews(ws.db).map((r) => r.head));
   return rows
     .filter((r) => r.state === "failed" && !done.has(r.head))
     .map((r) => {
       const subject = r.change ?? r.head.slice(0, 9);
-      return item(`review-failed:${subject}`, "review-failed", r.finished_at ?? r.queued_at, `the rule review after its landing could not run (log: ${r.log})`, `canon work review-landed --again ${r.change ?? "<C-n>"}`, "canon work review-landed --again <n>", "judge", 0);
+      return item(`review-failed:${subject}:${r.landed}`, "review-failed", r.finished_at ?? r.queued_at, `the rule review after its landing could not run (log: ${r.log})`, `canon work review-landed --again ${r.change ?? "<C-n>"} --event ${r.landed}`, "canon work review-landed --again <n>", "judge", 0);
     });
 }
 
