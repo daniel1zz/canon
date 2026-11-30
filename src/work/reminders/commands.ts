@@ -23,7 +23,7 @@ const dueCmd = defineCommand({
 });
 
 const watchCmd = defineCommand({
-  meta: { description: "Keep running (under Claude Code's Monitor tool): print the agenda summary, then only what changes: events that concern this session, items that appear (+) or go (-), the machine crossing its capacity threshold, and what can start after a landing; no repeats; stops on SIGTERM or SIGINT" },
+  meta: { description: "Keep running (under Claude Code's Monitor tool): print the agenda summary, then only what changes: events that concern this session, items that appear (+) or go (-), the machine crossing its capacity threshold, and what can start after a landing; persistent worker shortages repeat at the configured interval; stops on SIGTERM or SIGINT" },
   args: { since: { type: "string", description: "Start after this event id and first print the missed events that concern this session (re-arming: the last event number it printed)" }, ...AS_ARG },
   async run({ args }) {
     const ws = workspace(args.as);

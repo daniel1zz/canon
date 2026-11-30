@@ -207,13 +207,14 @@ test("BR-2581 BR-2607: with room, the changes that can start in the owner's orde
   const w = ws(root);
   const q = queue();
   const lines = agendaLines(must(agenda(w, { read: CALM, slots: q.slots })));
-  expect(lines.slice(0, 2)).toEqual(["delegate: room for 10 more (load 1.0 of 16 on 8 CPUs, 0/10 slots); start or delegate: your call (D-156)", "  ready:C-1 P2 - Work 1 → canon work start C-1 | canon work delegate C-1 --to <name>"]);
+  expect(lines[0]).toStartWith("[warning] workers-low");
+  expect(lines.slice(1, 3)).toEqual(["delegate: room for 10 more (load 1.0 of 16 on 8 CPUs, 0/10 slots); start or delegate: your call (D-156)", "  ready:C-1 P2 - Work 1 → canon work start C-1 | canon work delegate C-1 --to <name>"]);
   expect(lines.filter((l) => l.startsWith("  ready:"))).toHaveLength(5);
   expect(lines).toContain("  … 3 more ready (canon change list)");
   expect(lines.some((l) => l.includes("C-8"))).toBe(false);
   q.add("C-637", 4242, 0);
-  expect(agendaLines(must(agenda(w, { read: CALM, slots: q.slots })))[0]).toBe("delegate: room for 9 more (load 1.0 of 14.4 on 8 CPUs, 0/10 slots, 1 full test run(s) running); start or delegate: your call (D-156)");
-  expect(summary(must(agenda(w, { read: CALM, slots: q.slots })))[1]).toBe("  delegate: room for 9 more (load 1.0 of 14.4 on 8 CPUs, 0/10 slots, 1 full test run(s) running): C-1, C-2, C-3, C-4, C-5");
+  expect(agendaLines(must(agenda(w, { read: CALM, slots: q.slots })))[1]).toBe("delegate: room for 9 more (load 1.0 of 14.4 on 8 CPUs, 0/10 slots, 1 full test run(s) running); start or delegate: your call (D-156)");
+  expect(summary(must(agenda(w, { read: CALM, slots: q.slots })))[2]).toBe("  delegate: room for 9 more (load 1.0 of 14.4 on 8 CPUs, 0/10 slots, 1 full test run(s) running): C-1, C-2, C-3, C-4, C-5");
 });
 
 test("BR-2581 BR-2607: busy says why and still lists both ways; a full test run lowers the load limit to 0.9 of it and takes the last slot", () => {
@@ -221,7 +222,7 @@ test("BR-2581 BR-2607: busy says why and still lists both ways; a full test run 
   onMain(root, { 9: changeDoc(9), 10: changeDoc(10) });
   const w = ws(root);
   const q = queue();
-  expect(agendaLines(must(agenda(w, { read: machine(15), slots: q.slots })))[0]).toStartWith("delegate: room for 10 more");
+  expect(agendaLines(must(agenda(w, { read: machine(15), slots: q.slots })))[1]).toStartWith("delegate: room for 10 more");
   expect(agendaLines(must(agenda(w, { read: machine(16), slots: q.slots })))[0]).toBe("delegate: busy (5-minute load 16.0 on 8 CPUs (limit 16)); 0/10 slots; light delegations still fit 10: canon work delegate <C-n> --to <name> --light \"<why>\"; start or delegate: your call (D-156)");
   q.add(null, 4242, 0);
   const busy = agendaLines(must(agenda(w, { read: machine(15), slots: q.slots })));

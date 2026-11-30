@@ -41,7 +41,7 @@ const owner = (root: string, actor = "agent:s1") => {
 };
 
 describe("lessons awaiting the owner on the agenda", () => {
-  test("BR-2545: a change with lessons whose destination is 待负责人确认是否固化 is one owner item, counted, with the first lesson's text; mechanisms, 只靠文字 and lessons without a declared destination are not", () => {
+  test("BR-2527 BR-2545: a change with lessons whose destination is 待负责人确认是否固化 is one owner item, counted, with the first lesson's text; mechanisms, 只靠文字 and lessons without a declared destination are not", () => {
     const root = fixture({
       901: change(901, "done", "- 评审要先看哈希 → 待负责人确认是否固化\n- 子进程拿不到环境 → BR-2101"),
       902: change(902, "open", "- 派活要先列依赖 → 待负责人确认是否固化（例如做成检查）\n- 第二条 → 待负责人确认是否固化"),
