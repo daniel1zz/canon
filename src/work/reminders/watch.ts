@@ -1,3 +1,4 @@
+import { alertLine } from "./alerts.ts";
 import { existsSync } from "node:fs";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { claimsWithState } from "../claims/claims.ts";
@@ -144,6 +145,7 @@ export async function watchDue(ws: Workspace, since: number | undefined, io: Wat
   } catch (e) {
     return stop(e instanceof Error ? e.message : String(e));
   }
+  let lowAnnouncedAt = io.clock();
   let recomputedAt = io.clock();
   while (!io.stopped()) {
     try {
@@ -162,6 +164,17 @@ export async function watchDue(ws: Workspace, since: number | undefined, io: Wat
         for (const l of events.lines) {
           io.out(l.line);
           if (!worker && fresh.length > 0 && l === landed.at(-1)) io.out(`${landed.map((x) => x.landed).join(", ")} landed; ${fresh.join(", ")} can start now`);
+        }
+        for (const alert of prev.alerts ?? []) {
+          if (!a.alerts?.some((next) => next.kind === alert.kind)) io.out(`resolved: ${alert.kind}`);
+        }
+        for (const alert of a.alerts ?? []) {
+          const appeared = !prev.alerts?.some((old) => old.kind === alert.kind);
+          const repeat = alert.kind === "workers-low" && now - lowAnnouncedAt >= ws.config.projectWatch.workers_low.repeat_minutes * 60_000;
+          if (appeared || repeat) {
+            io.out(alertLine(alert));
+            if (alert.kind === "workers-low") lowAnnouncedAt = now;
+          }
         }
         const before = itemLines(prev, now);
         const after = itemLines(a, now);

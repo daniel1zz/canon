@@ -1,3 +1,4 @@
+import { checkDispatch } from "../goal/dispatch.ts";
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { rmSync, writeFileSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -533,4 +534,51 @@ test("BR-2582: with six steps waiting for the load the line names five and count
   expect(line(NONE())).toEqual([]);
   for (let i = 1; i <= 6; i++) l.add(`C-${i}`, i, "test", i);
   expect(line(NONE())[0]).toBe("heavy: none running; 6 waiting for the load (C-1 test 1m, C-2 test 2m, C-3 test 3m, C-4 test 4m, C-5 test 5m, … +1)");
+});
+
+test("BR-2684 BR-2527 BR-2655: a stalled tip with recent attempts groups distinct changes and warns the owner at dispatch", () => {
+  const root = fresh();
+  const w = ws(root);
+  const at = Number(sh(root, "show", "-s", "--format=%ct", "main").trim()) * 1000;
+  const now = at + 45 * 60_000;
+  function due(time: number) {
+    return must(agenda(w, { now: time, slots: NONE(), read: CALM }));
+  }
+  expect(due(now + 1).alerts).toEqual([]);
+  for (const id of ["C-1", "C-1", "C-2"]) w.db.event(w.actor, "land.refuse", id, { reason: "check", findings: { "rule-untested": 66 } });
+  w.db.db.query("UPDATE events SET ts=? WHERE kind='land.refuse'").run(new Date(now).toISOString());
+  expect(due(now).alerts).toEqual([]);
+  const lines = agendaLines(due(now + 1));
+  expect(lines[0]).toContain("[critical] landing-stalled");
+  expect(lines[0]).toContain("check/rule-untested: 2 (C-1, C-2)");
+  expect(must(checkDispatch(w, w.actor, w.actor, root, { now: now + 1, slots: NONE(), read: CALM }))?.reason).toContain(lines[0]!);
+  w.db.db.query("DELETE FROM events WHERE kind='land.refuse'").run();
+  w.db.db.query("INSERT INTO queue(worktree,subject,state,enqueued_at,heartbeat) VALUES ('/w','C-3','waiting',?,?)").run(new Date(now).toISOString(), new Date(now).toISOString());
+  expect(agendaLines(due(now + 1))[0]).toContain("waiting: 1 (C-3)");
+  const cfg = join(root, "canon/config.yaml");
+  writeFileSync(cfg, readFileSync(cfg, "utf8") + "watch: {landing_stalled: {stall_minutes: 0}}\n");
+  expect(must(agenda(ws(root), { now: now + 1, slots: NONE(), read: CALM })).alerts).toEqual([]);
+});
+
+test("BR-2684 BR-2528: workers-low counts live workers, repeats at its interval, clears when work ends, and can be disabled", async () => {
+  const root = fresh();
+  const cfg = join(root, "canon/config.yaml");
+  const base = readFileSync(cfg, "utf8");
+  const configure = (min: number) => writeFileSync(cfg, base + `watch: {workers_low: {min_workers: ${min}, repeat_minutes: 2}}\n`);
+  configure(1);
+  const worker = delegated(root);
+  onMain(root, { 900: changeDoc(900) });
+  const w = ws(root);
+  // The CLI worker exited; bind the fixture claim to this test's live process using a renewable lease.
+  w.db.db.query("UPDATE claims SET pid=NULL, pid_start=NULL, expires_at=? WHERE subject=?").run(new Date(Date.now() + 3600000).toISOString(), worker.change);
+  const current = () => must(agenda(ws(root), { read: CALM, slots: NONE() })).alerts;
+  expect(current()).toEqual([]);
+  w.db.db.query("DELETE FROM claims WHERE subject=?").run(worker.change);
+  const { out } = await scripted(w, { ticks: 5, stepMs: RECOMPUTE_MS, at: { 3: () => onMain(root, { 900: changeDoc(900, "landed") }) } });
+  expect(out.filter((l) => l.includes("[warning] workers-low"))).toHaveLength(2);
+  expect(out.join("\n")).toContain("0 live workers (minimum 1); dispatchable: C-900");
+  expect(out.filter((l) => l === "resolved: workers-low")).toHaveLength(1);
+  configure(0);
+  onMain(root, { 901: changeDoc(901) });
+  expect(current()).toEqual([]);
 });

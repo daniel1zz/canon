@@ -19,7 +19,26 @@ export const AGENDA_DEFAULTS: AgendaPolicy = { slow_hours: 6, slow_test_failures
 const tiersEntry = (v: unknown, name: string): Result<readonly Tier[]> =>
   Array.isArray(v) && v.every((t) => typeof t === "string" && (TIERS as readonly string[]).includes(t)) ? ok(v as Tier[]) : err("invalid", `\`${name}\` must be a list of tiers from ${TIERS.join(", ")}`);
 
+const WATCH_DEFAULTS = { landing_stalled: { stall_minutes: 45 }, workers_low: { min_workers: 3, repeat_minutes: 30 } };
+const threshold = (v: unknown, name: string) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? ok(v) : err("invalid", `${name} must be a nonnegative integer`);
+const numberSchema = (value: number, minimum = 0) => ({ type: "integer", minimum, default: value });
+
 export const reminderKeys = {
+  projectWatch: configKey<typeof WATCH_DEFAULTS>({
+    key: "watch",
+    doc: "Project alerts for stalled landings and low live worker count. Set stall_minutes or min_workers to 0 to disable its signal (BR-2684).",
+    default: WATCH_DEFAULTS,
+    schema: { type: ["object", "null"], additionalProperties: false, properties: {
+      landing_stalled: { type: ["object", "null"], additionalProperties: false, properties: { stall_minutes: numberSchema(45) } },
+      workers_low: { type: ["object", "null"], additionalProperties: false, properties: { min_workers: numberSchema(3), repeat_minutes: numberSchema(30, 1) } },
+    } },
+    read: (v) => readGroup("watch", v, WATCH_DEFAULTS, {
+      landing_stalled: (group, name) => readGroup(name, group, WATCH_DEFAULTS.landing_stalled, { stall_minutes: threshold }),
+      workers_low: (group, name) => readGroup(name, group, WATCH_DEFAULTS.workers_low, { min_workers: threshold, repeat_minutes: countEntry }),
+    }),
+    flow: { steps: ["session.reminders"], role: TUNABLE },
+    listed: 402, checked: 402,
+  }),
   agendaPolicy: configKey<AgendaPolicy>({
     key: "policies.agenda",
     doc: "The agenda's thresholds: slow_hours and slow_test_failures (BR-2612), interrupt_tiers (BR-2606), flaky_days (BR-2534); an entry left out keeps its default (BR-2639).",

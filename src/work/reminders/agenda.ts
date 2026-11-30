@@ -1,3 +1,4 @@
+import { alertLine, projectAlerts, type ProjectAlert } from "./alerts.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { changeStates, isClosed, type ChangeState } from "../../knowledge/changes/state.ts";
 import { readings } from "../delegation/capacity.ts";
@@ -42,6 +43,7 @@ export interface ReadyItem extends Ready {
 }
 
 export interface Agenda {
+  readonly alerts?: readonly ProjectAlert[];
   /** Null for a worker: it delegates nothing. */
   readonly delegate: { readonly room: Room; readonly changes: readonly Ready[]; readonly ready: readonly ReadyItem[] } | null;
   readonly judge: readonly DueItem[];
@@ -136,7 +138,9 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
     const delegatable = s.state === "ready-delegatable";
     return { id: s.id, title: s.change.title, tier: s.priority?.tier ?? DEFAULT_TIER, delegatable, notDelegatable: s.notDelegatable, facts: changeFacts(ctx, s.id, s.change, delegatable) };
   });
+  const dispatchable = room.room ? [...ready.map((r) => r.id), ...states.filter((s) => s.state === "handed-off" && s.handoff?.reason === "partial" && !s.waiting.length).map((s) => s.id)] : [];
   return ok({
+    alerts: projectAlerts(ws, now, states, dispatchable),
     delegate: { room, changes: ready.filter((r) => r.delegatable).map((r) => ({ id: r.id, title: r.title })), ready },
     judge: items.filter((it) => it.group === "judge").sort(byOrder),
     owner: items.filter((it) => it.group === "owner").sort(byOrder),
@@ -152,7 +156,7 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
 export const dueList = (a: Agenda): DueItem[] => [...a.judge, ...a.owner, ...a.yours];
 
 /** Whether nothing would be printed (BR-2527, BR-2529). */
-export const isEmpty = (a: Agenda): boolean => (a.delegate === null || a.delegate.ready.length === 0) && dueList(a).length === 0 && a.heavy.running.length === 0 && a.heavy.waiting === 0 && a.heavy.loadWaiting.length === 0 && (a.heavy.lane?.running.length ?? 0) === 0 && (a.heavy.lane?.waiting ?? 0) === 0 && lanesLine(a.landing, Date.now()) === undefined;
+export const isEmpty = (a: Agenda): boolean => !a.alerts?.length && (a.delegate === null || a.delegate.ready.length === 0) && dueList(a).length === 0 && a.heavy.running.length === 0 && a.heavy.waiting === 0 && a.heavy.loadWaiting.length === 0 && (a.heavy.lane?.running.length ?? 0) === 0 && (a.heavy.lane?.waiting ?? 0) === 0 && lanesLine(a.landing, Date.now()) === undefined;
 
 /** One group's items with the same kind folded together where there are two or more, in the order of each kind's first item (BR-2527). */
 export function folded(items: readonly DueItem[]): DueItem[][] {
@@ -220,7 +224,7 @@ export function readyLine(r: ReadyItem): string {
 
 /** The whole agenda as `canon work due` prints it (BR-2527, BR-2607, BR-2582). */
 export function agendaLines(a: Agenda, now: number = Date.now()): string[] {
-  const out: string[] = [];
+  const out = (a.alerts ?? []).map(alertLine);
   const d = a.delegate;
   if (d && d.ready.length > 0) {
     out.push(startHead(d));
@@ -247,7 +251,7 @@ function summaryGroup(name: string, items: readonly DueItem[]): string {
 
 /** The agenda summary's group lines, without the head line or indent (BR-2529; the overview's `## 议程`, BR-2505). */
 export function summaryLines(a: Agenda, now: number = Date.now()): string[] {
-  const out: string[] = [];
+  const out = (a.alerts ?? []).map(alertLine);
   const d = a.delegate;
   if (d && d.changes.length > 0) out.push(d.room.room ? `${delegateHead(d)}: ${d.changes.slice(0, DELEGATE_SHOWN).map((c) => c.id).join(", ")}` : delegateHead(d));
   if (a.judge.length > 0) out.push(summaryGroup("judge", a.judge));
@@ -272,6 +276,7 @@ const itemJson = (it: DueItem) => ({ key: it.key, kind: it.kind, since: it.since
 export function agendaJson(a: Agenda): Record<string, unknown> {
   const d = a.delegate;
   return {
+    alerts: a.alerts ?? [],
     delegate: d ? { room: d.room.room, fits: d.room.fits, reasons: d.room.reasons, load: d.room.load ?? null, limit: d.room.limit ?? null, cpus: d.room.cpus ?? null, held: d.room.held, max: d.room.max, full_runs: d.room.fullRuns, changes: d.changes.map((c) => c.id), light: d.room.light, light_fits: lightFits(d), ready: d.ready.map((r) => ({ id: r.id, tier: r.tier, delegatable: r.delegatable, not_delegatable: r.notDelegatable, facts: r.facts })) } : null,
     judge: a.judge.map(itemJson),
     owner: a.owner.map(itemJson),

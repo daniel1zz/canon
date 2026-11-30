@@ -1,3 +1,4 @@
+import { alertLine } from "../reminders/alerts.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { git } from "../../kernel/git.ts";
@@ -77,7 +78,8 @@ export function checkDispatch(ws: Workspace, hookActor: string, actor: string, c
   const d = a.value.delegate;
   const ready = d && d.room.room ? d.ready : [];
   const judge = folded(a.value.judge.filter((it) => !it.next.startsWith(ELSEWHERE)));
-  const lines = [...ready.map((r) => ({ keys: [`ready:${r.id}`], text: readyLine(r) })), ...judge.map((g) => ({ keys: g.map((it) => it.key), text: entryLine(g, now) }))];
+  const alerts = (a.value.alerts ?? []).map((a) => ({ keys: [a.kind], text: alertLine(a) }));
+  const lines = [...alerts, ...ready.map((r) => ({ keys: [`ready:${r.id}`], text: readyLine(r) })), ...judge.map((g) => ({ keys: g.map((it) => it.key), text: entryLine(g, now) }))];
   const row = ws.db.db.query<{ marker: string | null; left: string | null }, [string]>("SELECT marker, left FROM dispatch_state WHERE actor = ?").get(actor);
   const keys = lines.flatMap((l) => l.keys);
   // reason: a key the session already let go and that is still listed is not news; one that left the agenda and came back is (BR-2655)
