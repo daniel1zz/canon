@@ -1,3 +1,5 @@
+import { releaseOwnClaim } from "../work/claims/claims.ts";
+import { drop } from "../work/drop/drop.ts";
 import { assetsStatus, ensureArchitecture, ensureLinksSince, installAssets, preflight, skillConflicts, WORKTREES_EXCLUDE } from "./update.ts";
 import { selectedTargets, projectAssetPaths } from "./targets.ts";
 import { guardStatus, foreignGuard, ensureGuard } from "./githook.ts";
@@ -55,10 +57,20 @@ export async function updateProject(ws: Workspace, source: string, force: boolea
   const since = ensureLinksSince(wt);
   if (!since.ok) return since;
 
-  for (const args of [["add", "-A", "--", ...projectAssetPaths(wt), ...(overview ? [ARCHITECTURE_FILE] : []), ...(since.value ? ["canon/config.yaml"] : [])], ["commit", "-q", "-m", `Update canon project files to ${st.value.version} (${started.value.change})\n\n${st.value.outdated.map((o) => `- ${o}`).join("\n")}`]]) {
-    const r = git(wt, ...args);
-    if (!r.ok) return r;
+  const staged = git(wt, "add", "-A", "--", ...projectAssetPaths(wt), ...(overview ? [ARCHITECTURE_FILE] : []), ...(since.value ? ["canon/config.yaml"] : []));
+  if (!staged.ok) return staged;
+  const changes = git(wt, "diff", "--cached", "--name-only");
+  if (!changes.ok) return changes;
+  if (changes.value === "") {
+    releaseOwnClaim(ws.db, started.value.change, wt, ws.actor);
+
+    const released = drop(ws, started.value.change, say);
+    if (!released.ok) return released;
+    say("no project file changes to land");
+    return ok({ kind: "current", version: st.value.version });
   }
+  const committed = git(wt, "commit", "-q", "-m", `Update canon project files to ${st.value.version} (${started.value.change})\n\n${st.value.outdated.map((o) => `- ${o}`).join("\n")}`);
+  if (!committed.ok) return committed;
   const lw = openWorkspace(wt);
   if (!lw.ok) return lw;
   const out = await land(lw.value, { finish: true, timeoutMs, removeWorktree: "now" }, say);

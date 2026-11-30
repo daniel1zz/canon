@@ -112,6 +112,17 @@ describe("finding and applying updates", () => {
     expect(existsSync(join(root, "canon/architecture.md"))).toBe(false); // discovery never writes it
   });
 
+  test("BR-2086: a missing local overview already present on main leaves no update chore or commit", () => {
+    const { root, env } = project();
+    const before = git(root, "rev-parse", "main");
+    rmSync(join(root, "canon/architecture.md"));
+    const r = canon(root, env, "update");
+    expect([r.code, r.out + r.err]).toEqual([0, expect.stringContaining("no project file changes to land")]);
+    expect(git(root, "rev-parse", "main")).toBe(before);
+    expect(git(root, "branch", "--list", "chore/*")).toBe("");
+    expect(git(root, "worktree", "list", "--porcelain")).not.toContain("/chore-");
+  });
+
   test("BR-2086: update writes the headings-only template for a missing overview in a change and lands it; once there, a second update does nothing", () => {
     const { root, env } = project();
     git(root, "rm", "-q", "canon/architecture.md");
