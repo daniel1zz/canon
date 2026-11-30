@@ -353,6 +353,28 @@ DROP TABLE review_findings_old;`);
   }).immediate();
 }
 
+/** Recover the reviewed files from the original review event in databases predating #271. */
+function restoreDuplicateReviewDocs(db: Database): void {
+  const version = () => db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
+  if (version() >= 1) return;
+  db.transaction(() => {
+    if (version() >= 1) return;
+    const rows = db.query<{ id: number; docs: string; reviewed: string }, []>(
+      `SELECT f.id, f.docs, json_extract(e.detail, '$.reviewed') AS reviewed
+       FROM review_findings f JOIN events e ON e.id = f.event
+       WHERE f.criterion = 'duplication' AND json_extract(e.detail, '$.review') = 'duplicate'
+       AND json_type(e.detail, '$.reviewed') = 'array'`,
+    ).all();
+    const update = db.query("UPDATE review_findings SET docs = ? WHERE id = ?");
+    for (const row of rows) {
+      const reviewed = (JSON.parse(row.reviewed) as unknown[]).filter((v): v is string => typeof v === "string");
+      const docs = [...new Set([...(JSON.parse(row.docs) as string[]), ...reviewed])].sort();
+      update.run(JSON.stringify(docs), row.id);
+    }
+    db.exec("PRAGMA user_version = 1");
+  }).immediate();
+}
+
 /**
  * Switches the DB to WAL. SQLite answers "database is locked" at once, without calling the busy handler, when
  * another connection is switching the same fresh file at the same moment, so the switch is retried until the
@@ -389,6 +411,7 @@ export class CoordDb {
       // reason: widenFindingsCheck rebuilds review_findings with FINDINGS_TABLE's columns only, so added columns must come after it (BR-2461)
       widenFindingsCheck(db);
       addColumns(db);
+      restoreDuplicateReviewDocs(db);
       return ok(new CoordDb(db, worktree ?? null));
     } catch (e) {
       return err("io", `cannot open coordination DB at ${path}: ${(e as Error).message}`);

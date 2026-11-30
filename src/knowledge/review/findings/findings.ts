@@ -105,7 +105,7 @@ export function recordFindings(db: CoordDb, input: { readonly findings: readonly
     for (const f of blocking) {
       const identity = identityOf(f);
       const ids = namedIds(f.text);
-      const docs = ids.length > 0 ? ids : [...new Set(input.reviewed)].sort();
+      const docs = ids.length > 0 && f.criterion !== "duplication" ? ids : [...new Set([...ids, ...input.reviewed])].sort();
       const open = db.db.query<{ id: number; docs: string }, [string]>("SELECT id, docs FROM review_findings WHERE identity = ? AND closed_at IS NULL").get(identity);
       if (open) {
         const merged = [...new Set([...(JSON.parse(open.docs) as string[]), ...docs])].sort();

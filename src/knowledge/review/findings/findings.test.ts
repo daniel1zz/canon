@@ -113,6 +113,23 @@ describe("recording findings", () => {
     expect(openFindings(db, [BR(3)])).toEqual([]);
   });
 
+  test("BR-2434: duplication keeps both a cited decision and the reviewed file, including records from older builds", () => {
+    const root = project();
+    const db = ws(root).db;
+    const reviewed = [".claude/skills/example/SKILL.md"];
+    const decision = id("D", 3);
+    const event = db.event("agent:a", "review.block", null, { review: "duplicate", reviewed });
+    const added = recordFindings(db, { findings: [f("duplication", `Repeats ${decision}`)], reviewed, change: null, event, sha: null });
+    expect(added.ok).toBe(true);
+    expect(openFindings(db)[0]?.docs).toEqual([...reviewed, decision]);
+    db.db.query("UPDATE review_findings SET docs=?").run(JSON.stringify([decision]));
+    db.db.exec("PRAGMA user_version=0");
+    db.close();
+    const reopened = ws(root).db;
+    expect(openFindings(reopened, reviewed)[0]?.docs).toEqual([...reviewed, decision]);
+    reopened.close();
+  });
+
   test("BR-2434: the same identity is recorded once while open, with new documents added; after it closes it is recorded anew", () => {
     const db = ws(project()).db;
     const first = record(db, [f("untestable", "「尽快」无法测试")], [BR(1)]);
