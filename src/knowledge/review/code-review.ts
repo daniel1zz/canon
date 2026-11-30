@@ -285,6 +285,18 @@ function gapBody(e: Env, f: Finding, w: WorkerLanding): string {
   ].join("\n");
 }
 
+function createLabelledIssue(e: Env, title: string, label: string, text: string): Result<string> {
+  const args = ["issue", "create", "--title", title, "--label", label, "--body", text];
+  const issue = run(e.gh, args, e.cwd);
+  if (issue.ok) return issue;
+  const diagnostic = issue.error.message.slice(issue.error.message.lastIndexOf(" exited "));
+  if (!diagnostic.includes(label) || !/not found|could not find|does not exist/i.test(diagnostic)) return issue;
+  const description = label === DESIGN_GAP_LABEL ? "Design choices identified by Canon review" : "Findings from Canon code review";
+  const made = run(e.gh, ["label", "create", label, "--description", description, "--color", "5319E7"], e.cwd);
+  if (!made.ok && !/already exists/i.test(made.error.message)) return made;
+  return run(e.gh, args, e.cwd);
+}
+
 /**
  * Files kept findings, one issue per root cause (BR-2072): a comment on an open issue labelled LABEL with the same
  * root cause, else a new issue with that label; prints "no findings" when there is nothing to file (BR-2070).
@@ -309,7 +321,7 @@ function fileFindings(e: Env, findings: readonly Finding[], open: readonly OpenI
       commented.push(f.existing);
       e.say(`commented on #${f.existing}: ${f.title}`);
     } else {
-      const r = run(e.gh, ["issue", "create", "--title", f.title, "--label", LABEL, "--body", body(e, group, WHO)], e.cwd);
+      const r = createLabelledIssue(e, f.title, LABEL, body(e, group, WHO));
       if (!r.ok) return r;
       created.push(r.value.trim());
       e.say(`created ${r.value.trim()}: ${f.title}`);
@@ -328,7 +340,7 @@ function fileFindings(e: Env, findings: readonly Finding[], open: readonly OpenI
       e.say(`commented on #${same.value}: ${f.title} (design owner ${landing.delegation.owner})`);
       continue;
     }
-    const r = run(e.gh, ["issue", "create", "--title", f.title, "--label", DESIGN_GAP_LABEL, "--body", gapBody(e, f, landing)], e.cwd);
+    const r = createLabelledIssue(e, f.title, DESIGN_GAP_LABEL, gapBody(e, f, landing));
     if (!r.ok) return r;
     created.push(r.value.trim());
     e.say(`created ${r.value.trim()}: ${f.title} (design owner ${landing.delegation.owner})`);

@@ -200,6 +200,22 @@ describe("post-land code review", () => {
     expect(t.calls().some((c) => c[1] === "create")).toBe(false);
   });
 
+  test("BR-2072 BR-2503: a missing issue label is created once and filing resumes without another review", () => {
+    const t = setup({ findings: [finding()] });
+    const script = join(t.tools, "gh.ts");
+    const stub = readFileSync(script, "utf8");
+    writeFileSync(script, stub.replace('if (args[0] === "issue" && args[1] === "create")', `
+      const marker = ${JSON.stringify(join(t.tools, "label"))};
+      if (args[0] === "label" && args[1] === "create") require("node:fs").writeFileSync(marker, args[2]);
+      if (args[0] === "issue" && args[1] === "create" && !require("node:fs").existsSync(marker)) {
+        console.error("could not add label: 'canon-review' not found"); process.exit(1);
+      }
+      if (args[0] === "issue" && args[1] === "create")`));
+    const result = codeReview(t.env);
+    expect(result.ok && result.value.created).toEqual(["https://github.com/o/r/issues/77"]);
+    expect(t.calls().filter((a) => a[0] === "label").map((a) => a.slice(0, 3))).toEqual([["label", "create", "canon-review"]]);
+  });
+
   test("BR-2072: a new root cause becomes one labelled issue; several findings with that root cause share it", () => {
     const t = setup({ findings: [finding(), finding({ line: 2, root_cause: "tryTurn  Reads and writes the queue in two statements", scenario: "a retry interleaves with a landing → lost update" })] });
     const r = codeReview(t.env);
