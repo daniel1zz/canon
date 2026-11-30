@@ -51,6 +51,24 @@ async function edit(root: string, title: string, line: string, where: "top" | "e
 const rowsFor = (root: string, path: string) => ws(root).db.db.query<{ blob: string; source: string }, [string]>("SELECT blob, source FROM test_reports WHERE path = ?").all(path);
 
 describe("a rebase that merges main's edits into a tested test file (#152)", () => {
+  test("BR-2381: without main moving, an unchanged selected test can refuse a source-only landing", async () => {
+    const root = fixture(false);
+    const config = join(root, "canon/config.yaml");
+    writeFileSync(config, readFileSync(config, "utf8") + "test_select_command: 'grep -qx trigger && echo t/x.sh || true'\n");
+    writeFileSync(join(root, "t/x.sh"), TEST_FILE.replace("exit 0", "test ! -e trigger"));
+    sh(root, "add", "-A");
+    sh(root, "commit", "-qm", "project selection");
+    const s = startNew(root, "source-only change");
+    writeFileSync(join(s.worktree, "trigger"), "changed");
+    sh(s.worktree, "add", "trigger");
+    sh(s.worktree, "commit", "-qm", "source change");
+    const before = sh(root, "rev-parse", "main");
+    const result = await canonIn(s.worktree, "work", "land");
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("t/x.sh selected by test_select_command failed");
+    expect(sh(root, "rev-parse", "main")).toBe(before);
+  }, TIMED);
+
   test("BR-2381: the landing tests the merged file on the tree being landed, records its report and lands", async () => {
     const root = fixture(false);
     const a = await edit(root, "A", "# mark a", "end", true);

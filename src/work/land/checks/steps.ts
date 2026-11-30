@@ -1,5 +1,6 @@
 import { hasLessons, LESSONS_SECTION } from "../../../knowledge/documents/templates.ts";
 import { metaAt } from "../../execution/landing.ts";
+import { runSelectCommand } from "../../verify/select-command.ts";
 import { crossTests } from "./cross-tests.ts";
 import { ok } from "../../../kernel/result.ts";
 import { landingPolicyOf } from "../config-keys.ts";
@@ -99,6 +100,8 @@ export async function verifyChange(ws: Workspace, opts: LandOptions, say: Say, v
     const broken = runs.find((r) => r.exitCode !== 0);
     if (broken) return refuse("check", `canon check: ${broken.file} fails on the tree being landed (BR-2645): test_select_command picks it for both this change and what ${v.main} gained since this branch forked, so the two together break it; fix it here, run canon work test ${broken.file} and land again:\n${tail(broken.output)}`);
   }
+  const selected = await verifySelected(ws, say, v, v.base, tree, cross.value.files);
+  if (!selected.ok) return selected;
   const checked = checkTree(ws, say, v, tree);
   if (!checked.ok) return checked;
   // An id the landing adds must not be one another change's worktree allocated (BR-2362, #140).
@@ -158,6 +161,7 @@ export async function verifyChange(ws: Workspace, opts: LandOptions, say: Say, v
 
 /** The landing tree as canon check reads it: its documents, test files, config and reports (BR-2005, BR-2381). */
 interface Tree {
+  readonly tested: readonly string[];
   readonly ok: true;
   readonly read: ReturnType<typeof readCorpus>;
   readonly tests: string[];
@@ -204,7 +208,27 @@ async function treeFor(ws: Workspace, say: Say, v: TreeInput): Promise<Tree | St
     reports = reportsFor(ws.db, wt, landing.value, read.corpus, tests);
     if (!reports.ok) return refuse("environment", reports.error.message);
   }
-  return { ok: true, read, tests, landing: landing.value, onBranches: onBranches.value, listed: listed.value, reports: reports.value };
+  return { ok: true, read, tests, tested: unreported, landing: landing.value, onBranches: onBranches.value, listed: listed.value, reports: reports.value };
+}
+
+/** A report keyed by the test file alone cannot prove that the code it exercises still passes. */
+async function verifySelected(ws: Workspace, say: Say, v: TreeInput & { head: string }, base: string, tree: Tree, cross: readonly string[]): Promise<{ ok: true } | StepFailure> {
+  const { testSelectCommand, testCommand } = tree.landing;
+  if (!testSelectCommand || !testCommand) return { ok: true };
+  const changed = git(v.wt, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base, v.head);
+  if (!changed.ok) return { ok: false, reason: "environment", message: changed.error.message };
+  const selection = runSelectCommand(v.wt, testSelectCommand, changed.value.split("\n").filter(Boolean), new Set(tree.tests));
+  if (!selection.ok) return { ok: false, reason: "environment", message: selection.error.message };
+  const passed = new Set([...tree.tested, ...cross]);
+  const files = [...new Set(selection.value.chosen.map((c) => c.file))].filter((file) => !passed.has(file)).sort();
+  if (files.length === 0) return { ok: true };
+  say(`testing ${files.length} file(s) picked by test_select_command for this landing`);
+  const gated = await v.running.gate?.();
+  if (gated && !gated.ok) return { ok: false, reason: "environment", message: gated.error.message };
+  const runs = await runLandingTests(ws, v.wt, testCommand, files, landingGroups(v.running), ws.config.testJobs, say);
+  const broken = runs.find((run) => run.exitCode !== 0);
+  if (broken) return { ok: false, reason: "check", message: `${broken.file} selected by test_select_command failed on the landing tree (BR-2381):\n${tail(broken.output)}` };
+  return { ok: true };
 }
 
 /** canon check on the landing tree, by main's check policies (BR-2641); its notes are said, its findings refuse. */
@@ -239,6 +263,8 @@ function checkTree(ws: Workspace, say: Say, v: Pick<ChangeInput, "wt" | "main" |
 export async function gateRecheck(ws: Workspace, say: Say, v: { wt: string; main: string; head: string; laneBase: string; subject: string | null; branch: string; running: Running }): Promise<{ readonly ok: true } | StepFailure> {
   const tree = await treeFor(ws, say, v);
   if (!tree.ok) return tree;
+  const selected = await verifySelected(ws, say, v, v.main, tree, []);
+  if (!selected.ok) return selected;
   const checked = checkTree(ws, say, { ...v, base: v.main }, tree);
   if (!checked.ok) return checked;
   const hookEnv = { CANON_BASE: v.main, CANON_HEAD: v.head, CANON_BRANCH: v.branch, CANON_HOOK_STAGE: "gate", CANON_LANE_BASE: v.laneBase };
