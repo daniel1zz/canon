@@ -491,7 +491,7 @@ test("BR-2529 BR-2024: a Claude Code main session's brief has the agenda summary
   finding(ws(root), 120, "A");
   onMain(root, { 9: changeDoc(9) });
   const claude = cli(root, "agent:s1", ["brief"], { CLAUDECODE: "1" });
-  expect(claude.out).toContain("Agenda (canon work due):\n  delegate: room for 10 more (load 1.0 of 16 on 8 CPUs, 0/10 slots): C-9\n  judge: 1: finding:1\n");
+  expect(claude.out).toContain("Agenda (canon work due):\n  [warning] workers-low: 0 live workers (minimum 3); dispatchable: C-9 → canon work due\n  delegate: room for 10 more (load 1.0 of 16 on 8 CPUs, 0/10 slots): C-9\n  judge: 1: finding:1\n");
   expect(claude.out).toContain(hint);
   const codex = cli(root, "agent:s1", ["brief"]);
   expect(codex.out).toContain("  judge: 1: finding:1");
