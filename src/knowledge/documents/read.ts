@@ -162,6 +162,7 @@ export function readCorpus(root: string, types: readonly DocType[] = BUILTIN_TYP
         ...(tags.changedIn.length > 0 ? { changedIn: tags.changedIn } : {}),
         ...(tags.feature !== undefined ? { feature: tags.feature } : {}),
         ...(Object.keys(links).length > 0 ? { links } : {}),
+        ...(Array.isArray(p.meta.decisions) ? { decisions: p.meta.decisions.filter((id): id is string => typeof id === "string") } : {}),
         ...(willAmend !== undefined ? { willAmend: (willAmend as string[]).map((x) => x.trim()) } : {}),
         ...(lastExample !== undefined ? { lastExample: lastExample as number } : {}),
       });

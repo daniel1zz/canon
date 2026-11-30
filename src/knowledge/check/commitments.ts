@@ -63,7 +63,7 @@ export function commitmentFindings(root: string, corpus: Corpus, base: string | 
       const rule = byId.get(id);
       // reason: an id that names nothing is ref-dangling's finding already
       if (rule === undefined || rule.kind !== "rule") continue;
-      if (isCurrent(rule) && proseIds(corpus.types, rule.id, rule.body).has(doc.id)) continue;
+      if (isCurrent(rule) && (rule.decisions?.includes(doc.id) || proseIds(corpus.types, rule.id, rule.body).has(doc.id))) continue;
       const why = isCurrent(rule) ? `${id} does not name ${doc.id}` : `${id} is ${rule.status}`;
       out.push({ path: doc.path, message: `${doc.id}'s 决定 names ${id} in a line this work wrote, but ${why}: each rule 决定 names must be an active or planned rule that names the decision back (a behaviour not built yet gets a rule with status: planned); a rule cited only as background belongs in 背景 (BR-2469)` });
     }
