@@ -133,9 +133,8 @@ const item = (key: string, kind: string, since: string | null, summary: string, 
 
 /** The landed rule reviews that failed and were not run again since (BR-2441): `canon work review-landed --again`. */
 function failedReviews(ws: Workspace): DueItem[] {
-  return failedLandedReviews(ws.db).map((r) => r.head));
-  return rows
-    .filter((r) => r.state === "failed" && !done.has(r.head))
+  return failedLandedReviews(ws.db)
+
     .map((r) => {
       const subject = r.change ?? r.head.slice(0, 9);
       return item(`review-failed:${subject}:${r.landed}`, "review-failed", r.finished_at ?? r.queued_at, `the rule review after its landing could not run (log: ${r.log})`, `canon work review-landed --again ${r.change ?? "<C-n>"} --event ${r.landed}`, "canon work review-landed --again <n>", "judge", 0);
