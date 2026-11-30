@@ -1167,6 +1167,9 @@ describe("canon work test stops its process tree on a real signal", () => {
     expect(await proc.exited).toBe(75);
     expect(await new Response(proc.stderr).text()).toContain("the test run goes on in the background");
     expect(alive(pid)).toBe(true);
+    const mismatch = canon(wt, "work", "test", "--changes", "C-1,C-2");
+    expect(mismatch.code).toBe(5);
+    expect(mismatch.err).toContain('requested ["--changes","C-1,C-2"]');
     const again = Bun.spawn(["bun", MAIN, "work", "test"], { cwd: wt, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, CANON_ACTOR: "agent:a" } });
     // read until it says it follows the run: only then is --stop sure to find the run still going
     const reader = again.stderr.getReader();
@@ -1505,4 +1508,25 @@ describe("canon work test waits for the machine load", () => {
     await workTest(ws(wt), false, () => {}, d, ["src/d.test.ts"]);
     expect(readFileSync(join(wt, "heavy-env.txt"), "utf8").trim()).toBe("1");
   });
+});
+
+
+test("BR-2467: an unseen signal exit starts the requested files anew; a completed matching result still replays", () => {
+  const { wt } = fixture();
+  const w = ws(wt);
+  const args = ["src/b.test.ts"];
+  function ended(code: number) {
+    const dir = mkdtempSync(join(tmpdir(), "canon-test-ended-"));
+    write(dir, { exit: String(code), out: "previous run\n", err: "" });
+    w.db.event(w.actor, "test.spawn", null, { run: dir, args });
+  }
+  ended(143);
+  const retried = canon(wt, "work", "test", ...args);
+  expect(retried.code).toBe(0);
+  expect(retried.err).toContain("starting a new run");
+  expect(runs(wt)).toContain("src/b.test.ts");
+  ended(1);
+  const replay = canon(wt, "work", "test", ...args);
+  expect(replay.code).toBe(1);
+  expect(replay.out).toContain("previous run");
 });
