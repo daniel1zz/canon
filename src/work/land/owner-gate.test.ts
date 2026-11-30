@@ -188,3 +188,10 @@ test("BR-2618: delegating a gated change not approved says the worker cannot fin
   expect(again.code).toBe(0);
   expect(again.text).not.toContain("owner gate:");
 });
+
+test("BR-2616: a matching question without --change explains the non-approving relay when the recorded answer says yes", async () => {
+  const f = gated();
+  answered(f.root, `approve ${f.change}: 设计稿?`, "批准", { by: "agent:s1", relayed: "批准（推荐）", witness: "match" });
+  const r = await finish(f.worktree);
+  expect(r.kind === "refused" && r.message).toContain('the relayed words "批准（推荐）" must also be an approval');
+});

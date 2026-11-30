@@ -26,7 +26,7 @@ interface Row { readonly id: number; readonly answer: string | null; readonly an
 export interface Approval {
   readonly approved: boolean;
   /** The latest answered approve question about the current text, if any. */
-  readonly latest?: { readonly id: number; readonly answer: string; readonly owners: boolean };
+  readonly latest?: { readonly id: number; readonly answer: string; readonly owners: boolean; readonly rejectedRelay?: string };
   /** An approve question about the current gate text still waiting for its answer, if any. */
   readonly pending?: number;
   /** With no answered question about the current text: the latest answered one about another text (the gate changed), and whether it is the owner's approval. */
@@ -71,7 +71,7 @@ export function approvalOf(db: CoordDb, id: string, gate: string): Approval {
   const waiting = pending !== undefined ? { pending } : {};
   if (latest) {
     const owners = isOwnersAnswer(latest);
-    return { approved: isYes(latest) && owners, latest: { id: latest.id, answer: latest.answer!, owners }, ...waiting };
+    return { approved: isYes(latest) && owners, latest: { id: latest.id, answer: latest.answer!, owners, ...(latest.relayed !== null && APPROVE.test(said(latest.answer!)) && !APPROVE.test(said(latest.relayed)) ? { rejectedRelay: latest.relayed } : {}) }, ...waiting };
   }
   // reason: with no answer about this text, the main session may have judged that an earlier approval covers it; it holds
   // only while the owner's answer about that earlier text is still a yes (BR-2626)
@@ -111,7 +111,7 @@ export const askLine = (id: string, gate: string): string => `canon human ask "a
 
 /** The refusal of `land --finish` for a change not approved yet (BR-2616); `worker` adds that it hands back. */
 export function gateRefusal(id: string, gate: string, a: Approval, worker: boolean): string {
-  const now = a.latest ? `question #${a.latest.id} was answered ${JSON.stringify(a.latest.answer)}${a.latest.owners ? "" : ", which is not the owner's own answer (a human at a terminal, or a relay matching the question tool's record, BR-2331)"}`
+  const now = a.latest ? `question #${a.latest.id} was answered ${JSON.stringify(a.latest.answer)}${a.latest.rejectedRelay !== undefined ? `, but the relayed words ${JSON.stringify(a.latest.rejectedRelay)} must also be an approval (批准, 同意, 可以, 是, yes)` : ""}${a.latest.owners ? "" : ", which is not the owner's own answer (a human at a terminal, or a relay matching the question tool's record, BR-2331)"}`
     : a.stale ? `the owner has not been asked about this text yet: question #${a.stale.id} was about ${JSON.stringify(a.stale.gate)}, and owner_gate has changed since, so its answer does not count${a.stale.approved && !worker ? `; if the new text asks nothing the owner did not approve (a wording fix), keep that approval instead of asking: ${keepLine(id, a.stale.id)}` : ""}`
     : "the owner has not been asked yet";
   const how = worker

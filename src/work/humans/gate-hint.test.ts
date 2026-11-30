@@ -104,3 +104,10 @@ test("BR-2669: a change whose owner_gate is none: <reason> gets no line", () => 
   const r = ask(f.root, `${f.change} 可以合入吗？`, "--change", f.change);
   expect([r.code, hints(r.out)]).toEqual([0, []]);
 });
+
+test("BR-2669: a gate question recorded outside its change explains --change without asking the owner twice", () => {
+  const f = fixture();
+  const r = ask(f.root, `approve ${f.change}: 设计稿?`);
+  expect(r.code).toBe(0);
+  expect(r.out).toContain(`can be answered as recorded; use --change ${f.change}`);
+});

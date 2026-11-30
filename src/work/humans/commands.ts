@@ -74,6 +74,12 @@ const human = defineCommand({
         if (subject !== null && typeof args.change === "string") {
           const hint = gateHint(ws, subject, String(args.question), id);
           if (hint) say(hint);
+        } else if (args.change === undefined) {
+          const question = String(args.question);
+          const target = /^approve (C-\d+)\s*[:：]/i.exec(question.trim())?.[1]?.toUpperCase();
+          if (target && target !== subject && askedGate(target, question) === ownerGateOf(ws, target)?.trim()) {
+            say(`owner gate: question #${id} can be answered as recorded; use --change ${target} to attach future questions to ${target}`);
+          }
         }
       },
     }),
