@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { project, sh, startNew, ws } from "../testkit.ts";
@@ -25,6 +25,7 @@ const changeDoc = (n: number, front = "", what = "x") => `---\nid: C-${n}\ntitle
 const ruleDoc = (id: string) => `---\nid: ${id}\ntitle: ${id}\nstatus: active\nbusiness: x\nuntested: fixture\n---\n\n## 规则\n\nDo it.\n\n## 例子\n\n- Works.\n`;
 function fresh(): string {
   const root = project(); roots.push(root);
+  appendFileSync(join(root, "canon/config.yaml"), "watch: {workers_low: {min_workers: 0}}\n");
   writeFileSync(join(root, "canon/product.md"), "# Product\n\nShared work.\n");
   mkdirSync(join(root, "canon/rules/x"), { recursive: true }); mkdirSync(join(root, "src/x"), { recursive: true }); writeFileSync(join(root, "src/x/.keep"), ""); writeFileSync(join(root, "canon/rules/x/README.md"), "---\ncode: [src/x]\n---\n# x\n\n## 术语\n\n- **x**：y\n\n## 业务\n\n- **x**：y\n"); writeFileSync(join(root, "canon/rules/x/BR-9.md"), "---\nid: BR-9\ntitle: BR-9\nstatus: planned\nbusiness: x\n---\n\n## 规则\n\nDo it.\n\n## 例子\n\n- Works.\n"); // reason: fixture changes list BR-9; a change with no rules is not delegatable (BR-2571)
   sh(root, "add", "-A"); sh(root, "commit", "-qm", "product");

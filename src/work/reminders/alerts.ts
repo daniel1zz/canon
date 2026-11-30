@@ -37,7 +37,13 @@ function stalled(ws: Workspace, now: number, minutes: number): ProjectAlert | un
     for (const kind of findings.length ? findings.map((f) => `check/${f}`) : [row.reason ?? "refused"]) add(kind, row.subject);
   }
   for (const row of waiting) add("waiting", row.subject);
-  const reasons = [...groups].map(([kind, ids]) => `${kind}: ${ids.size} (${[...ids].join(", ")}) → ${kind.startsWith("check") ? "canon check" : kind === "waiting" ? "canon work status" : `canon events --kind land.refuse --subject ${[...ids][0]}`}`);
+  const reasons = [...groups].map(([kind, ids]) => {
+    let next = `canon events --kind land.refuse --subject ${[...ids][0]}`;
+    if (kind === "check" || kind.startsWith("check/")) next = "canon check";
+    if (kind === "waiting") next = "canon work status";
+    if (kind === "red-main") next = "canon work start --fix-main";
+    return `${kind}: ${ids.size} (${[...ids].join(", ")}) → ${next}`;
+  });
   return { kind: "landing-stalled", level: "critical", message: `main unchanged for ${Math.floor((now - moved) / 60_000)} min; ${reasons.join("; ")}; notify the owner now` };
 }
 

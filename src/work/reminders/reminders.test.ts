@@ -575,6 +575,7 @@ test("BR-2684 BR-2528: workers-low counts live workers, repeats at its interval,
   const current = () => must(agenda(ws(root), { read: CALM, slots: NONE() })).alerts;
   expect(current()).toEqual([]);
   w.db.db.query("DELETE FROM claims WHERE subject=?").run(worker.change);
+  expect(cli(root, "agent:s1", ["work", "due"]).out.split("\n")[0]).toStartWith("[warning] workers-low");
   const { out } = await scripted(w, { ticks: 5, stepMs: RECOMPUTE_MS, at: { 3: () => onMain(root, { 900: changeDoc(900, "landed") }) } });
   expect(out.filter((l) => l.includes("[warning] workers-low"))).toHaveLength(2);
   expect(out.join("\n")).toContain("0 live workers (minimum 1); dispatchable: C-900");
