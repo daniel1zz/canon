@@ -90,15 +90,24 @@ export function liveWatcher(db: CoordDb): WatcherRow | undefined {
 }
 
 /** Becomes the one watcher, taking over from one whose process is gone; false while another is alive (BR-2219). */
-function claimWatcher(db: CoordDb, self: Proc): boolean {
-  return db.db
-    .transaction(() => {
-      const row = db.db.query<WatcherRow, []>("SELECT pid, pid_start, sha FROM watcher WHERE id = 1").get();
-      if (row && !(row.pid === self.pid && row.pid_start === self.start) && isGone({ pid: row.pid, start: row.pid_start }) !== true) return false;
-      db.db.query("INSERT OR REPLACE INTO watcher(id, pid, pid_start, sha, started_at) VALUES (1, ?, ?, NULL, ?)").run(self.pid, self.start, new Date().toISOString());
-      return true;
-    })
-    .immediate();
+function claimWatcher(db: CoordDb, self: Proc): Result<boolean> {
+  try {
+    const claimed = db.db
+      .transaction(() => {
+        const row = db.db.query<WatcherRow, []>("SELECT pid, pid_start, sha FROM watcher WHERE id = 1").get();
+        if (row && !(row.pid === self.pid && row.pid_start === self.start) && isGone({ pid: row.pid, start: row.pid_start }) !== true) return false;
+        db.db.query("INSERT OR REPLACE INTO watcher(id, pid, pid_start, sha, started_at) VALUES (1, ?, ?, NULL, ?)").run(self.pid, self.start, new Date().toISOString());
+        return true;
+      })
+      .immediate();
+    return ok(claimed);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code?.startsWith("SQLITE_BUSY") || code?.startsWith("SQLITE_LOCKED")) {
+      return err("conflict", "the coordination database is busy; retry canon floor watch");
+    }
+    return err("io", `cannot claim the floor watcher: ${String(error)}`);
+  }
 }
 
 function releaseWatcher(db: CoordDb, self: Proc): void {
@@ -154,11 +163,13 @@ export async function watch(ws: Workspace, say: Say, opts: { readonly now?: bool
   try {
     for (;;) {
       let claimed = claimWatcher(ws.db, self);
-      if (!claimed && opts.now) {
+      if (!claimed.ok) return claimed;
+      if (!claimed.value && opts.now) {
         const freed = await freeWatcher(ws, say);
-        claimed = freed && claimWatcher(ws.db, self);
+        if (freed) claimed = claimWatcher(ws.db, self);
+        if (!claimed.ok) return claimed;
       }
-      if (!claimed) {
+      if (!claimed.value) {
         busy = true;
         break;
       }
@@ -294,7 +305,7 @@ function handOff(ws: Workspace, say: Say, self: Proc, sha: string): "handed" | R
   const started = spawnWatcher(ws, [bin, "floor", "watch"]);
   if (!started.ok) {
     say(`floor watch: ${started.error.message}; this watcher goes on testing (BR-2251)`);
-    return ok(claimWatcher(ws.db, self));
+    return claimWatcher(ws.db, self);
   }
   try {
     ws.db.event(ws.actor, "floor.handoff", null, { sha, to: bin, log: started.value });

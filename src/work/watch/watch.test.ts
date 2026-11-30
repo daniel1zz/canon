@@ -605,3 +605,21 @@ describe("a background result is recorded whole", () => {
     expect(ran()).toEqual([good]);
   });
 });
+
+test("BR-2219: contention on the watcher claim returns a retryable conflict and leaves main untested", async () => {
+  const { root, tested } = watched();
+  const contender = ws(root);
+  const writer = ws(root);
+  contender.db.db.exec("PRAGMA busy_timeout=10");
+  writer.db.db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = await watch(contender, quiet, { now: true });
+    expect(result).toMatchObject({ ok: false, error: { code: "conflict", message: expect.stringContaining("retry canon floor watch") } });
+  } finally {
+    writer.db.db.exec("ROLLBACK");
+    writer.db.close();
+  }
+  expect(tested()).toEqual([]);
+  expect((await watch(contender, quiet, { now: true })).ok).toBe(true);
+  contender.db.close();
+});
