@@ -287,14 +287,17 @@ describe("the acceptance runner", () => {
     expect(ws(f.root).db.db.query("SELECT COUNT(*) AS n FROM accept_runner").get()).toEqual({ n: 0 });
   });
 
-  test("BR-2667: --again queues an acceptance that could not run and it runs; one that passed is exit 5; a change with none is exit 3", async () => {
+  test("BR-2667: concurrent --again calls queue one retry of an acceptance that could not run; one that passed is exit 5; a change with none is exit 3", async () => {
     const f = fixture("accept_sample: 0\n");
     writeFileSync(join(f.dir, "answer.json"), "no json");
     const l = await landing(f.root, "Edit", { [`canon/rules/billing/${br(1)}.md`]: ruleText(1, "- input 1 → output 9") });
     await runIn(f.root);
     answer(f, [{ id: br(1), result: "pass", saw: "ok now" }]);
-    const again = cli(f.root, "work", "accept-landed", "--again", l.change);
-    expect(again.code).toBe(0);
+    const retry = () => Bun.spawn(["bun", MAIN, "work", "accept-landed", "--again", l.change], {
+      cwd: f.root, env: { ...process.env, CANON_ACTOR: "agent:a" }, stdout: "ignore", stderr: "ignore",
+    }).exited;
+    expect((await Promise.all([retry(), retry()])).sort()).toEqual([0, 5]);
+    expect(ws(f.root).db.db.query("SELECT COUNT(*) AS n FROM acceptances WHERE change = ? AND state = 'queued'").get(l.change)).toEqual({ n: 1 });
     await runIn(f.root);
     const report = cli(f.root, "work", "after-land", l.change);
     expect([report.code, report.out.includes(`${br(1)}: pass — ok now`)]).toEqual([0, true]);

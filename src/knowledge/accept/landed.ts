@@ -123,15 +123,20 @@ export function queueAcceptance(ws: Workspace, say: Say, l: { entry: number; sub
 
 /** BR-2667: `canon work accept-landed --again <C-n>` queues the acceptance after the change's latest one again when it failed to run. */
 export function requeueAcceptance(ws: Workspace, say: Say, change: string): Result<AcceptJob> {
-  const last = ws.db.db.query<Row, [string]>(`SELECT ${COLS} FROM acceptances WHERE change = ? ORDER BY id DESC LIMIT 1`).get(change);
-  if (!last) return err("not_found", `${change} has no landing with an acceptance after it`);
-  if (last.state !== "failed") return err("conflict", `the acceptance after ${change}'s latest landing is ${last.state === "done" ? "done" : last.state === "skipped" ? "skipped (the landing was reverted)" : `${last.state} already`} (log: ${last.log}); only one that could not run is queued again`);
-  const n = ws.db.db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM acceptances WHERE landed = ?").get(last.landed)!.n;
-  const log = logFile(ws.db, `accept-${last.entry}-${last.landed}-again-${n}.log`);
-  const id = Number(ws.db.db.query("INSERT INTO acceptances(landed, entry, change, base, head, items, log, state, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)").run(last.landed, last.entry, last.change, last.base, last.head, last.items, log, new Date().toISOString()).lastInsertRowid);
-  say(`acceptance: the acceptance after ${change}'s landing of ${last.head.slice(0, 9)} is queued again (log: ${log}); canon work after-land --wait ${change} reports it`);
+  const retry = ws.db.db.transaction((): Result<AcceptJob> => {
+    const last = ws.db.db.query<Row, [string]>(`SELECT ${COLS} FROM acceptances WHERE change = ? ORDER BY id DESC LIMIT 1`).get(change);
+    if (!last) return err("not_found", `${change} has no landing with an acceptance after it`);
+    if (last.state !== "failed") return err("conflict", `the acceptance after ${change}'s latest landing is ${last.state === "done" ? "done" : last.state === "skipped" ? "skipped (the landing was reverted)" : `${last.state} already`} (log: ${last.log}); only one that could not run is queued again`);
+    const n = ws.db.db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM acceptances WHERE landed = ?").get(last.landed)!.n;
+    const log = logFile(ws.db, `accept-${last.entry}-${last.landed}-again-${n}.log`);
+    const id = Number(ws.db.db.query("INSERT INTO acceptances(landed, entry, change, base, head, items, log, state, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)").run(last.landed, last.entry, last.change, last.base, last.head, last.items, log, new Date().toISOString()).lastInsertRowid);
+    return ok({ ...job(last), id, log, state: "queued" });
+  }).immediate();
+  if (!retry.ok) return retry;
+  const { head, log } = retry.value;
+  say(`acceptance: the acceptance after ${change}'s landing of ${head.slice(0, 9)} is queued again (log: ${log}); canon work after-land --wait ${change} reports it`);
   ensureAcceptRunner(ws, say);
-  return ok({ ...job(last), id, log, state: "queued" });
+  return retry;
 }
 
 interface RunnerRow {
