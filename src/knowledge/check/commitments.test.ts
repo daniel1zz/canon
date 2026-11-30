@@ -42,13 +42,16 @@ function fixture() {
 }
 
 describe("a decision's commitments reach the rules that hold them", () => {
-  test("BR-2469: a rule 决定 names in a new decision that does not name it back is said as a note and exits 0; a planned rule with a decisions entry does, a retired one or one cited in backticks does not count", () => {
+  test("BR-2469: a rule 决定 names in a new decision that does not name it back produces a note suggesting a planned rule or moving background references to 背景 and exits 0; a planned rule with a decisions entry does, a retired one or one cited in backticks does not count", () => {
     const root = fixture();
     const wt = startNew(root, "新决策").worktree;
     put(wt, { "canon/decisions/D-2.md": decision(2, "1. 退款立即到账，按 BR-9。\n2. 对账按 BR-10。\n3. 新的提醒按 BR-11。\n4. 背景里的 `BR-12` 不算。"), "canon/rules/billing/BR-11.md": rule(11, "提醒。", "planned").replace("business:", "decisions: [D-2]\nbusiness:") });
     const r = canon(wt, "check");
     expect(r.code).toBe(0);
-    expect(r.err).toContain("note: canon/decisions/D-2.md: D-2's 决定 names BR-9 in a line this work wrote, but BR-9 does not name D-2");
+    const note = r.err.split("\n").find((line) => line.startsWith("note: canon/decisions/D-2.md:") && line.includes("names BR-9 "));
+    expect(note).toContain("a behaviour not built yet gets a rule with status: planned");
+    expect(note).toContain("a rule cited only as background belongs in 背景");
+    expect(note).toContain("note: canon/decisions/D-2.md: D-2's 决定 names BR-9 in a line this work wrote, but BR-9 does not name D-2");
     expect(r.err).toContain("D-2's 决定 names BR-10 in a line this work wrote, but BR-10 does not name D-2");
     expect(r.all).not.toContain("names BR-11 in a line");
     expect(r.all).not.toContain("names BR-12 in a line");
