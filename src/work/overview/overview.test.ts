@@ -107,6 +107,7 @@ describe("canon overview", () => {
       NO_QUALITY,
       "",
       "## 议程",
+      `[warning] workers-low: 0 live workers (minimum 3); dispatchable: ${[5, 6, 7, 8, 9].map(C).join(", ")} → canon work due`,
       "judge: 1: finding:2",
       `owner: 3: finding:1, question:1, criterion:${R(3)}/S2`,
       "",

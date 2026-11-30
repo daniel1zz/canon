@@ -37,7 +37,7 @@ export const reminderKeys = {
       workers_low: (group, name) => readGroup(name, group, WATCH_DEFAULTS.workers_low, { min_workers: threshold, repeat_minutes: countEntry }),
     }),
     flow: { steps: ["session.reminders"], role: TUNABLE },
-    listed: 402, checked: 402,
+    listed: 404, checked: 404,
   }),
   agendaPolicy: configKey<AgendaPolicy>({
     key: "policies.agenda",
