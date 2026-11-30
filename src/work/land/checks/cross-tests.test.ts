@@ -89,7 +89,8 @@ describe("cross tests when a branch and what main gained since it forked overlap
     expect((await landing(b.worktree)).r.kind).toBe("landed");
     const skipped = await landing(a.worktree);
     expect(skipped.cross).toEqual([]);
-    expect(skipped.r.kind).toBe("landed");
+    expect(skipped.r.kind).toBe("refused");
+    expect(JSON.stringify(skipped.r)).toContain("t/shared.sh selected by test_select_command failed");
 
     const on = fixture();
     const c = change(on, "C", { "src/lib-a.txt": "a\n" });
