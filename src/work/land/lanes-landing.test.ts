@@ -198,7 +198,7 @@ describe("lanes start side by side (BR-2674)", () => {
     expect(tryTurn(db, c5).mine).toBe(false);
   });
 
-  test("BR-2674: an entry occupying no lane starts at once; an entry queued without lanes still lands one at a time", () => {
+  test("BR-2674 BR-2020: an entry occupying no lane starts at once; an entry queued without lanes still lands one at a time", () => {
     const { db, add } = queueDb();
     const c1 = add(["game"]);
     expect(tryTurn(db, c1).mine).toBe(true);
@@ -225,7 +225,7 @@ describe("lanes start side by side (BR-2674)", () => {
     expect(lanesLine(laneView(db, ["game", "tools"]), Date.now())).toMatch(/^landing lanes: game: C-1 \d+m, 1 waiting; tools: none$/);
   });
 
-  test("BR-2674 BR-2675 BR-2676: two real landings in game and tools overlap; the later in the gate runs canon check and before_land again and both land", async () => {
+  test("BR-2674 BR-2675 BR-2676 BR-2014: two real landings in game and tools overlap; the later in the gate runs canon check and before_land again and both land", async () => {
     const { root, sync } = laned();
     const a = change(root, "Game", { "game/a.gd": "a\n" });
     const b = change(root, "Tools", { "tools/b.py": "b\n" });
@@ -379,7 +379,7 @@ describe("only the affected lanes pause while main is failing (BR-2677)", () => 
     ws(root).db.event("canon:watch", "revert.locate", subject, { landing: ok["sha"], base: ok["base"], failed_on: "9564c3237".padEnd(40, "0"), log: "/logs/watch.log" });
   }
 
-  test("BR-2677: a failing file under game pauses game only: a real tools landing goes on, a real game landing is refused naming the paused lane and why", async () => {
+  test("BR-2677 BR-2644: a failing file under game pauses game only: a real tools landing goes on, a real game landing is refused naming the paused lane and why", async () => {
     const { root } = laned();
     const tools = change(root, "Tools", { "tools/t.py": "t\n" });
     const game = change(root, "Game", { "game/g.gd": "g\n" });
@@ -392,6 +392,7 @@ describe("only the affected lanes pause while main is failing (BR-2677)", () => 
     const said = refused.out + refused.err;
     expect(said).toContain("red-main");
     expect(said).toContain("since 9564c3237");
+    expect(said).toContain("Only a landing the floor skips, or one outside the paused lanes, goes on, and this one is not (");
     expect(said).toContain("paused lanes: game (game: failing game/tests/a_test.gd is under it); this landing occupies game (BR-2677)");
     expect(events(root, "queue.enter").map((e) => e.subject)).not.toContain(game.change);
   });
@@ -510,7 +511,7 @@ describe("landings in one lane occupying the same lanes are tested together (BR-
     expect(batchCandidates(db2, lead2, 10, undefined, undefined, ["game"])).toEqual([]);
   });
 
-  test("BR-2678 BR-2172 BR-2218: two real landings in game run game's command once on the chain's top and both land; the member's land.ok has batched_by", async () => {
+  test("BR-2678 BR-2172 BR-2218 BR-2377: two real landings in game run game's command once on the chain's top and both land; the member's land.ok has batched_by", async () => {
     const { root, sync } = laned(["land_batch_max: 4"]);
     const a = change(root, "Game A", { "game/a.gd": "a\n" });
     const b = change(root, "Game B", { "game/b.gd": "b\n" });
@@ -531,6 +532,9 @@ describe("landings in one lane occupying the same lanes are tested together (BR-
     expect(leader).toMatchObject({ lanes: ["game"], floor_deferred: true, lane_runs: 1 });
     expect(member).toMatchObject({ lanes: ["game"], floor_deferred: true, lane_base: leader["lane_base"] });
     expect(typeof member["batched_by"]).toBe("number");
+    const end = events(root, "batch.end")[0]!;
+    expect(end).toMatchObject({ leader: "landed", lane_runs: 1 });
+    expect(end["floors"]).toBeUndefined();
     // each keeps its own commits: the member's sits on the leader's, and main is the chain's top
     expect(member["base"]).toBe(leader["sha"]);
     expect(sh(root, "rev-parse", "main")).toBe(member["sha"] as string);

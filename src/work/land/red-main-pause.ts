@@ -105,5 +105,5 @@ export function redMainPause(ws: Workspace, wt: string, main: string, subject: s
   }
   const files = red.files.length > 0 ? `failing test files: ${red.files.join(", ")}` : red.filesUnknown === "before-tests" ? "it failed before the tests ran" : "no failing test file was reported";
   const fix = red.change !== null ? `the fix is ${red.change}, not landed yet; land after it` : "nobody is fixing it yet: canon work start --fix-main";
-  return { kind: "wait", message: `${since}; ${files}; log: ${red.log}; landing waits until it is fixed (BR-2644): ${fix}. Only a landing the floor skips goes on, and this one is not (${notSkipped}). A project turns this off with policies.landing.pause_on_red_main: false${pausedNote}` };
+  return { kind: "wait", message: `${since}; ${files}; log: ${red.log}; landing waits until it is fixed (BR-2644): ${fix}. Only ${lanes.value ? "a landing the floor skips, or one outside the paused lanes," : "a landing the floor skips"} goes on, and this one is not (${notSkipped}). A project turns this off with policies.landing.pause_on_red_main: false${pausedNote}` };
 }
