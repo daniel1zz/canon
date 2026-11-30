@@ -65,7 +65,7 @@ export function plan(input: PlanInput): Plan {
   const { corpus, change } = input;
   const others = recordsOf(corpus, change.id);
   const rules = new Map(corpus.docs.filter((d): d is Rule => d.kind === "rule").map((r) => [r.id, r]));
-  const { line: touched, file: touchedInFile, comment: commented } = touchedRules(input);
+  const { line: touched, file: touchedInFile, comment: commented } = touchedRules({ ...input, types: corpus.types });
   const executed = executedRules(input);
   const records: Record<string, PassRecord> = {};
   const missing: Missing[] = [];
@@ -150,7 +150,7 @@ export function hasAcceptanceLine(body: string, id: string): boolean {
 
 
 /** Whether a repository path is a test file by the config (BR-2005's files), judged by name so an earlier landing's files count too. */
-function isTestPath(config: Config, path: string): boolean {
+function isTestPath(config: Pick<Config, "tests">, path: string): boolean {
   if (path.split("/").includes("node_modules")) return false;
   return (config.tests ?? []).some((g) => new Bun.Glob(g).match(path));
 }
@@ -161,11 +161,11 @@ function isTestPath(config: Config, path: string): boolean {
  * starting at or before it (a deletion, to the line after the deletion point); `file`: some testcase has no `line`, so the
  * file being changed is all the evidence there is (method `test-file`).
  */
-function touchedRules(input: PlanInput): { line: Set<string>; file: Set<string>; comment: Set<string> } {
+export function touchedRules(input: Pick<PlanInput, "db" | "root" | "ranges"> & { config: Pick<Config, "tests">; types: Corpus["types"] }): { line: Set<string>; file: Set<string>; comment: Set<string> } {
   const line = new Set<string>();
   const file = new Set<string>();
   const comment = new Set<string>();
-  const types = input.corpus.types;
+  const types = input.types;
   const prefix = `${types.find((t) => t.name === "rule")!.prefix}-`;
   const ids = (c: TestCase) => [...idsIn(types, caseNames(c))].filter((id) => id.startsWith(prefix));
   for (const r of input.ranges) {

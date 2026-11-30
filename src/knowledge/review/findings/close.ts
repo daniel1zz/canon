@@ -2,6 +2,7 @@ import { git } from "../../../kernel/git.ts";
 import { err, ok, type Result } from "../../../kernel/result.ts";
 import type { CoordDb } from "../../../work/db.ts";
 import { isWorker, mainAt, tierGate, workerRefusal, type Caller } from "./tier.ts";
+import { testFix } from "./test-fix.ts";
 import { attachedDocs, docsAt, pathOn } from "./docs.ts";
 
 export { pathOn };
@@ -110,7 +111,7 @@ function settle(db: CoordDb, input: CloseInput, mode: "close" | "amend"): Result
     if (row.sha !== null && git(input.cwd, "merge-base", "--is-ancestor", commit, row.sha).ok) return err("refused", `--fixed ${input.fixed}: the commit is already in ${row.sha.slice(0, 9)}, the commit the review saw when it gave #${n}; the fix must come after the finding`);
     const t = touches(input.cwd, commit, docs);
     if (!t.ok) return err("io", t.error.message);
-    if (!t.value) return err("refused", `--fixed ${input.fixed}: the commit changes none of the documents #${n} is attached to (${docs.join(", ")})`);
+    if (!t.value && !testFix(db, input.cwd, commit, main, row.criterion, docs)) return err("refused", `--fixed ${input.fixed}: the commit changes none of the documents #${n} is attached to (${docs.join(", ")})`);
     by = commit;
   } else {
     const found = quotedIn(input.cwd, main, input.main, n, docs, input.spurious ?? "");

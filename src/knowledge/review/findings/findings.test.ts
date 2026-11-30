@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { recordReport } from "../../../work/verify/ledger.ts";
 import { land } from "../../../work/land/land.ts";
 import { recordVerdict } from "../../../work/stats/verdict.ts";
 import type { CoordDb } from "../../../work/db.ts";
@@ -227,6 +228,26 @@ describe("canon finding close (BR-2453)", () => {
     expect(isWorker("human:owner")).toBe(false);
     const main = setTier(db, { actor: "agent:s1", caller: { key: "claude:s1", root: "claude:s1", human: false }, id: String(n), tier: "A", reason: "a fix settles it" });
     expect(main.ok).toBe(true);
+  });
+
+  test("BR-2453: a test-only fix needs running evidence for its blob and a wording fix needs the rule in its landing", () => {
+    const { root, db, n, commit } = opened();
+    const criterion = (name: string) => db.db.query("UPDATE review_findings SET criterion=? WHERE id=?").run(name, n);
+    commit("canon/config.yaml", 'floor: "true"\ntests: ["*.test.ts"]\nreview: none\n');
+    const change = id("C", 9);
+    mkdirSync(join(root, "canon/changes"), { recursive: true });
+
+    const before = commit(`canon/changes/${change}.md`, `---\nid: ${change}\nrules: [${BR(1)}]\n---\nFix the rule.\n`);
+    const file = "billing.test.ts";
+    const fix = commit(file, "test('refund', checkRefund);\n");
+    const close = () => closeFinding(db, input(root, n, { fixed: fix }));
+    criterion("untestable");
+    expect(close().ok).toBe(false);
+    recordReport(db, file, sh(root, "rev-parse", `${fix}:${file}`), [{ name: BR(1), suites: [], classname: "", runs: true, line: 1 }], "test_command");
+    criterion("wording");
+    expect(close().ok).toBe(false);
+    db.event("agent:test", "land.ok", change, { base: before, sha: fix });
+    expect(close().ok).toBe(true);
   });
 
   test("BR-2453: --fixed with a later commit on main that changed a document it is attached to closes it with a finding.close event; again is a conflict", () => {
