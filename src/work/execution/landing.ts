@@ -54,7 +54,7 @@ interface Input {
 }
 
 /** A document's front matter as it was at `ref`, or undefined when the file was not there. */
-function metaAt(wt: string, ref: string, path: string): Record<string, unknown> | undefined {
+export function metaAt(wt: string, ref: string, path: string): Record<string, unknown> | undefined {
   const text = git(wt, "show", `${ref}:${path}`);
   if (!text.ok) return undefined;
   const parsed = parseDocFile(text.value, path);

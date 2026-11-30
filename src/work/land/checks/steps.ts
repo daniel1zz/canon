@@ -1,3 +1,5 @@
+import { hasLessons, LESSONS_SECTION } from "../../../knowledge/documents/templates.ts";
+import { metaAt } from "../../execution/landing.ts";
 import { crossTests } from "./cross-tests.ts";
 import { ok } from "../../../kernel/result.ts";
 import { landingPolicyOf } from "../config-keys.ts";
@@ -204,10 +206,19 @@ async function treeFor(ws: Workspace, say: Say, v: TreeInput): Promise<Tree | St
 }
 
 /** canon check on the landing tree, by main's check policies (BR-2641); its notes are said, its findings refuse. */
-function checkTree(ws: Workspace, say: Say, v: Pick<ChangeInput, "wt" | "main" | "base">, tree: Tree): { readonly ok: true } | StepFailure {
+function checkTree(ws: Workspace, say: Say, v: Pick<ChangeInput, "wt" | "main" | "base" | "head">, tree: Tree): { readonly ok: true } | StepFailure {
   // reason: which checks refuse comes from main's landed config, never the change's own tree, so a change cannot relax them for itself (BR-2641, BR-2074)
   const policy = checkPolicyOf(configAt(ws, v.main), v.wt);
   if (!policy.ok) return { ok: false, reason: "config", message: `canon/config.yaml on ${v.main}: ${policy.error.message}` };
+  if (policy.value.lessons === "refuse") {
+    const changed = git(v.wt, "-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=AM", v.base, v.head, "--", "canon/changes");
+    if (!changed.ok) return { ok: false, reason: "environment", message: changed.error.message };
+    const paths = new Set(changed.value.split("\n"));
+    for (const doc of tree.read.corpus.docs) {
+      if (doc.kind !== "change" || doc.status !== "done" || doc.chore || !paths.has(doc.path) || hasLessons(doc.body)) continue;
+      if (metaAt(v.wt, v.base, doc.path)?.status !== "done") return { ok: false, reason: "lessons", message: `${doc.id} has no filled ${LESSONS_SECTION} section and main now requires one; record its lessons or 无, commit, then land --finish again` };
+    }
+  }
   const input = { root: v.wt, ...tree.read, testFiles: tree.tests, reports: tree.reports, branchChanges: tree.onBranches, backlogBase: new Set(tree.listed.map((e) => e.id)), architecture: { refs: [v.base], since: v.base }, checkPolicy: policy.value };
   const findings = check(input);
   for (const n of backlogNotes(input)) say(noteLine(n));
@@ -226,7 +237,7 @@ function checkTree(ws: Workspace, say: Say, v: Pick<ChangeInput, "wt" | "main" |
 export async function gateRecheck(ws: Workspace, say: Say, v: { wt: string; main: string; head: string; laneBase: string; subject: string | null; branch: string; running: Running }): Promise<{ readonly ok: true } | StepFailure> {
   const tree = await treeFor(ws, say, v);
   if (!tree.ok) return tree;
-  const checked = checkTree(ws, say, { wt: v.wt, main: v.main, base: v.main }, tree);
+  const checked = checkTree(ws, say, { ...v, base: v.main }, tree);
   if (!checked.ok) return checked;
   const hookEnv = { CANON_BASE: v.main, CANON_HEAD: v.head, CANON_BRANCH: v.branch, CANON_HOOK_STAGE: "gate", CANON_LANE_BASE: v.laneBase };
   const failed = await runHooks({ db: ws.db, actor: ws.actor, event: "before_land", change: v.subject, cwd: v.wt, env: hookEnv, port: changePort(ws, v.subject) }, ws.config.hooks.before_land, say, true, landingGroups(v.running));

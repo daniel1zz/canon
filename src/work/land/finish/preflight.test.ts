@@ -1,7 +1,8 @@
+import { enqueue, finishEntry, tryTurn } from "../queue/queue.ts";
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { FAST, project, quiet, sh, startNew, ws } from "../../testkit.ts";
+import { FAST, project, quiet, sh, startNew, waitFor, ws } from "../../testkit.ts";
 import { land } from "../land.ts";
 
 // reason: each case lands; a loaded machine took longer than bun's 5 s default
@@ -62,4 +63,23 @@ test("BR-2634 BR-2616: --finish with only the owner approval missing is the owne
 test("BR-2634 BR-2161: without --finish an unfilled lessons section is no refusal, and nothing missing lands as usual", async () => {
   const c = change('owner_gate: "none: test"\n', SECTIONS);
   expect(await land(ws(c.worktree, "agent:s1"), FAST, quiet)).toMatchObject({ kind: "landed" });
+});
+
+test("BR-2161: a waiting close with no lessons is refused if main tightens its policy", async () => {
+  const c = change('owner_gate: "none: test"\n', SECTIONS);
+  const cfg = join(c.root, "canon/config.yaml");
+  const initial = readFileSync(cfg, "utf8");
+  writeFileSync(cfg, initial + "\npolicies:\n  checks:\n    lessons: remind\n");
+  sh(c.root, "commit", "-qam", "allow reminders");
+  const other = ws(c.root, "agent:b");
+  const ahead = enqueue(other.db, "/elsewhere", "C-99", "agent:b");
+  expect(tryTurn(other.db, ahead).mine).toBe(true);
+  const pending = land(ws(c.worktree, "agent:s1"), { ...FAST, finish: true, timeoutMs: 60_000 }, quiet);
+  await waitFor("waiting change", () => !!other.db.db.query("SELECT 1 FROM queue WHERE worktree=? AND state='waiting'").get(c.worktree));
+  writeFileSync(cfg, initial);
+  sh(c.root, "commit", "-qam", "restore refusal");
+  const before = sh(c.root, "rev-parse", "main");
+  finishEntry(other.db, ahead, "landed", "ok");
+  expect(await pending).toMatchObject({ kind: "refused", reason: "lessons" });
+  expect(sh(c.root, "rev-parse", "main")).toBe(before);
 });
