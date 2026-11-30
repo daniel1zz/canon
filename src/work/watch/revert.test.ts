@@ -76,6 +76,20 @@ const changeFile = (root: string, ref: string, change: string) => {
 };
 
 describe("the background floor after a failure", () => {
+  test("BR-2534: a disk-full floor records one environment failure, leaves no flaky files and retests the commit after recovery", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canon-disk-full-"));
+    roots.push(dir);
+    const counter = join(dir, "attempted");
+    const root = await repo(`if [ -e ${counter} ]; then exit 0; fi; touch ${counter}; echo 'error: ENOSPC: no space left on device' >&2; exit 1\n`, CONFIG, FLOOR.replace('>/dev/null 2>&1', ''));
+    const sha = sh(root, "rev-parse", "main");
+    expect(events(root, "floor.environment")).toEqual([{ subject: null, detail: expect.objectContaining({ sha, why: "disk full" }) }]);
+    expect(events(root, "floor.flaky")).toEqual([]);
+    expect(events(root, "floor.fail")).toEqual([]);
+    expect(events(root, "floor.pass")).toEqual([]);
+    expect((await watch(ws(root), quiet, { now: true })).ok).toBe(true);
+    expect(sh(root, "rev-parse", GREEN_REF)).toBe(sha);
+  });
+
   test("BR-2534 BR-2220: a failing test file that passes when run again unchanged is flaky: the commit counts as passed, main is not recorded as failing, and canon work due lists it", async () => {
     const counter = join(mkdtempSync(join(tmpdir(), "canon-flaky-")), "n");
     roots.push(counter);

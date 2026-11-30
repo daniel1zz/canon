@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync, writeSync, mkdirSync } from "node:fs";
+import { createReadStream, appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync, writeSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
 import type { CoordDb } from "../db.ts";
@@ -306,6 +306,17 @@ function handOff(ws: Workspace, say: Say, self: Proc, sha: string): "handed" | R
 }
 
 
+/** Scan a potentially large floor log, including diagnostics split across read buffers. */
+async function diskFullIn(log: string): Promise<boolean> {
+  let end = "";
+  for await (const chunk of createReadStream(log, { encoding: "utf8" })) {
+    const text = end + chunk;
+    if (/\bENOSPC\b|no space left on device/i.test(text)) return true;
+    end = text.slice(-32);
+  }
+  return false;
+}
+
 /**
  * Tests one commit (BR-2219): a fresh detached worktree at it, setup, then the floor, both into `watch-<sha12>.log`;
  * records floor.pass or floor.fail, then the pass (BR-2222) or the failure (BR-2220); removes the worktree last.
@@ -346,6 +357,15 @@ async function testCommit(ws: Workspace, say: Say, sha: string): Promise<Result<
         } else {
           code = await floorWithReport(ws.db, config.value, dir, config.value.floor, (command) => runLogged(command, dir, fd, HEAVY_ENV), (line) => writeSync(fd, `${line}\n`), (f) => { failing = f; }, { actor: ws.actor, worktree: dir, say: (line) => writeSync(fd, `${line}\n`), gate: gateOnce(() => passHeavyStep(ws, { kind: "floor", subject: "main", worktree: dir, say: (line) => writeSync(fd, `${line}\n`) })) });
           why = `floor exited ${code}`;
+          if (code !== 0 && await diskFullIn(log)) {
+            const message = `disk full during the floor on ${sha.slice(0, 9)} (log: ${log}); free disk space and run canon floor watch --now to retry`;
+            try {
+              ws.db.event(ws.actor, "floor.environment", null, { sha, log, exit: code, why: "disk full" });
+            } catch (e) {
+              return err("io", `${message}; the environment failure could not be recorded: ${(e as Error).message}`);
+            }
+            return err("io", message);
+          }
           // reason: a failure whose failing files all pass when run again unchanged is a flaky test, not a broken main (BR-2534)
           if (code !== 0 && failing.length > 0 && config.value.testCommand) {
             writeSync(fd, `\ncanon: running the failing test files again: ${failing.join(", ")}\n`);
