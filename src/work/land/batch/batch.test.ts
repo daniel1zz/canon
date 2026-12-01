@@ -68,10 +68,10 @@ describe("batched landings", () => {
 
   for (const clash of [false, true]) {
     test(`BR-2218 BR-2172 BR-2645: shared cross tests on two queued changes run once on the tip; combination failure ${clash} admits only a verified prefix`, async () => {
-      const { root } = batchProject("floor_timing: after\nland_batch_max: 2\n");
+      const { root } = batchProject("floor_timing: after\nfloor_quiet_minutes: 0\nland_batch_max: 2\n");
       const counter = join(dirname(root), basename(root) + "-cross-runs");
       writeFileSync(join(root, "canon/config.yaml"), [
-        "floor: 'true'", "floor_timing: after", "land_batch_max: 2", 'tests: ["shared.sh"]',
+        "floor: 'true'", "floor_timing: after", "floor_quiet_minutes: 0", "land_batch_max: 2", 'tests: ["shared.sh"]',
         'test_select_command: "sh select.sh"', 'test_command: "sh {file} {report}"', "review: none",
       ].join("\n") + "\n");
       writeFileSync(join(root, "select.sh"), "cat >/dev/null\nprintf 'shared.sh\\tshared dependency\\n'\n");
@@ -93,11 +93,13 @@ describe("batched landings", () => {
       expect(existsSync(join(root, "a.txt"))).toBe(true);
       expect(existsSync(join(root, "b.txt"))).toBe(!clash);
       expect(landOks(root).every((e) => e.floor_deferred === true)).toBe(true);
+      const head = sh(root, "rev-parse", "main");
+      await until(() => evs(root, "floor.pass").some((event) => event.sha === head));
     }, TIMED);
   }
 
   test("BR-2645 BR-2218: a config-changing member keeps its own turn and test command", async () => {
-    const { root } = batchProject("floor_timing: after\nland_batch_max: 2\ntest_select_command: 'cat >/dev/null'\ntest_command: 'sh {file} {report}'\n");
+    const { root } = batchProject("floor_timing: after\nfloor_quiet_minutes: 0\nland_batch_max: 2\ntest_select_command: 'cat >/dev/null'\ntest_command: 'sh {file} {report}'\n");
     const a = startNew(root, "Regular");
     const b = startNew(root, "New test command");
     commitFile(a.worktree, "a.txt", "a");
@@ -107,6 +109,8 @@ describe("batched landings", () => {
     const { out } = await landTogether(root, [a.worktree, b.worktree]);
     expect(out.map((o) => o.kind)).toEqual(["landed", "landed"]);
     expect(evs(root, "batch.start")).toHaveLength(0);
+    const head = sh(root, "rev-parse", "main");
+    await until(() => evs(root, "floor.pass").some((event) => event.sha === head));
   }, TIMED);
 
   test("BR-2172: landings waiting behind the leader are tested with it under one floor run, keep their own commits and land in order", async () => {
