@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { claims } from "../../claims/claims.ts";
 import { enqueue, finishEntry, joinBatch, landBatched, refuseInBatch, unlockBatch } from "../queue/queue.ts";
 import { land } from "../land.ts";
+import { liveWatcher } from "../../watch/watch.ts";
 import { reopenForGoneLander } from "./batch.ts";
 import { processOf } from "../../claims/liveness.ts";
 import { readCorpus } from "../../../knowledge/documents/read.ts";
@@ -94,7 +95,7 @@ describe("batched landings", () => {
       expect(existsSync(join(root, "b.txt"))).toBe(!clash);
       expect(landOks(root).every((e) => e.floor_deferred === true)).toBe(true);
       const head = sh(root, "rev-parse", "main");
-      await until(() => evs(root, "floor.pass").some((event) => event.sha === head));
+      await until(() => evs(root, "floor.pass").some((event) => event.sha === head) && !liveWatcher(ws(root).db));
     }, TIMED);
   }
 
@@ -110,7 +111,7 @@ describe("batched landings", () => {
     expect(out.map((o) => o.kind)).toEqual(["landed", "landed"]);
     expect(evs(root, "batch.start")).toHaveLength(0);
     const head = sh(root, "rev-parse", "main");
-    await until(() => evs(root, "floor.pass").some((event) => event.sha === head));
+    await until(() => evs(root, "floor.pass").some((event) => event.sha === head) && !liveWatcher(ws(root).db));
   }, TIMED);
 
   test("BR-2172: landings waiting behind the leader are tested with it under one floor run, keep their own commits and land in order", async () => {
