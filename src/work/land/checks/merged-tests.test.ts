@@ -147,7 +147,7 @@ describe("the landing runs the related test files that have no report (BR-2542, 
 });
 
 describe("the landing's own test runs", () => {
-  test("BR-2542 BR-2381 BR-2645: the files a landing runs itself run several at once by test_jobs; one that failed while others ran is run again alone and its alone result counts", async () => {
+  test("BR-2542 BR-2381 BR-2645: test_jobs runs files concurrently; progress reports count, path, exit and milliseconds as each finishes, then the solo retry reports its own exit and time", async () => {
     const root = project();
     mkdirSync(join(root, "t"), { recursive: true });
     mkdirSync(join(root, "running"));
@@ -158,7 +158,16 @@ describe("the landing's own test runs", () => {
     let i = 0;
     // reason: an always-idle machine, so the pool's idle-CPU rule (BR-2302) lets a second file start and the test does not depend on the load
     const idle = () => ({ idle: ++i * 400, total: i * 400, count: 4 });
-    const runs = await runLandingTests(ws(root), root, "sh {file}", ["t/a.sh", "t/alone.sh"], new Set(), 2, () => {}, idle);
+    const progress: string[] = [];
+    const runs = await runLandingTests(ws(root), root, "sh {file}", ["t/a.sh", "t/alone.sh"], new Set(), 2, (line) => {
+      if (line.startsWith("landing tests 1/2")) expect(readdirSync(join(root, "running"))).toHaveLength(1);
+      progress.push(line);
+    }, idle);
+    expect(progress.filter((line) => line.startsWith("landing tests "))).toEqual([
+      expect.stringMatching(/^landing tests 1\/2: t\/a.sh \(exit 0, \d+ ms\)$/),
+      expect.stringMatching(/^landing tests 2\/2: t\/alone.sh \(exit 1, \d+ ms\)$/),
+    ]);
+    expect(progress.join("\n")).toMatch(/landing test retry: t\/alone.sh \(exit 0, \d+ ms\)/);
     expect(runs.map((r) => [r.file, r.exitCode])).toEqual([["t/a.sh", 0], ["t/alone.sh", 0]]);
     const counts = readFileSync(join(root, "counts"), "utf8").trim().split("\n");
     expect(counts.length).toBe(3);

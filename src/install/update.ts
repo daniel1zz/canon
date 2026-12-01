@@ -1,15 +1,11 @@
 import { SKILL_DIRS, type AgentRuntime } from "../kernel/agent.ts";
-import { selectedTargets, projectAssetPaths } from "./targets.ts";
+import { selectedTargets } from "./targets.ts";
 import { planCodex, applyCodex, type CodexPlan } from "./codex.ts";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { openWorkspace, type Workspace } from "../work/workspace.ts";
 import { err, ok, type Result } from "../kernel/result.ts";
 import { git } from "../kernel/git.ts";
 import { ensureExcluded, excludeMissing } from "../kernel/exclude.ts";
-import { land } from "../work/land/land.ts";
-import { startChore } from "../work/session/session.ts";
-import { type Say } from "../work/workspace.ts";
 import { hookStatus, planHook, writeHook, type Settings } from "./hook.ts";
 import { ensureGuard, foreignGuard, guardStatus } from "./githook.ts";
 import { readConfig } from "../invocation/config.ts";
@@ -80,7 +76,7 @@ function missingLinksSince(root: string): Result<string | undefined> {
 }
 
 /** Writes main's current commit as links_since into canon/config.yaml of `root` when it has none (BR-2452). True when it wrote it. */
-function ensureLinksSince(root: string): Result<boolean> {
+export function ensureLinksSince(root: string): Result<boolean> {
   const sha = missingLinksSince(root);
   if (!sha.ok) return sha;
   if (sha.value === undefined) return ok(false);
@@ -186,7 +182,7 @@ export function updateNotice(st: AssetsStatus): string | undefined {
  * else's git hook (BR-2123, BR-2124), then the skills (symlinks and the manifest, BR-2083, before edited files, BR-2081),
  * then `.claude/settings.json` (BR-2087). Edited skill files are returned, not refused, so each caller words the refusal.
  */
-function preflight(root: string, source: string, force: boolean, mainBranch?: string, requested?: string): Result<{ main: string; skills: { runtime: AssetTarget; plan: SkillsPlan }[]; settings: Settings | undefined; codex: CodexPlan | undefined; claude: boolean }> {
+export function preflight(root: string, source: string, force: boolean, mainBranch?: string, requested?: string): Result<{ main: string; skills: { runtime: AssetTarget; plan: SkillsPlan }[]; settings: Settings | undefined; codex: CodexPlan | undefined; claude: boolean }> {
   const targets = selectedTargets(root, requested);
   if (!targets.ok) return targets;
   const config = readConfig(root);
@@ -215,7 +211,7 @@ function preflight(root: string, source: string, force: boolean, mainBranch?: st
   return ok({ main, skills, settings: settings.value, codex: codex.value, claude });
 }
 
-function skillConflicts(plans: readonly { runtime: AssetTarget; plan: SkillsPlan }[], rerun: string): Result<void> {
+export function skillConflicts(plans: readonly { runtime: AssetTarget; plan: SkillsPlan }[], rerun: string): Result<void> {
   for (const { runtime, plan } of plans) if (plan.conflicts.length) return editedSkills(plan.conflicts, rerun, runtime);
   return ok(undefined);
 }
@@ -238,63 +234,4 @@ export function installAssets(root: string, source: string, force: boolean, main
   const exclude = p.value.claude ? ensureExcluded(root, WORKTREES_EXCLUDE) : ok(false);
   if (!exclude.ok) return exclude;
   return ok({ ...skills, hook, ...(p.value.codex ? { codex } : {}), guard: guard.value, exclude: exclude.value });
-}
-
-export type UpdateOutcome =
-  | { readonly kind: "current"; readonly version: string }
-  | { readonly kind: "local"; readonly version: string; readonly guard: boolean; readonly exclude: boolean }
-  | { readonly kind: "landed"; readonly version: string; readonly change: string; readonly sha: string }
-  | { readonly kind: "refused" | "timeout"; readonly change: string; readonly message: string };
-
-/**
- * `canon update` (BR-2086): the update is its own change, landed through the normal path (queue, floor,
- * canon check, review), so the project's main only ever gets it the way it gets any other work.
- */
-export async function updateProject(ws: Workspace, source: string, force: boolean, timeoutMs: number, say: Say, requested?: string): Promise<Result<UpdateOutcome>> {
-  // reason: an invalid --agent is a usage error even when the git hook belongs to the user (BR-2459, BR-2124).
-  const targets = selectedTargets(ws.root, requested);
-  if (!targets.ok) return targets;
-  // After argument validation, someone else's git hook refuses before asset checks, a broken settings.json included.
-  const g = guardStatus(ws.root, ws.config.main);
-  if (!g.ok) return g;
-  if (g.value.state === "foreign") return foreignGuard(g.value.path);
-  const st = assetsStatus(ws.root, source, requested);
-  if (!st.ok) return st;
-  if (st.value.current) return ok({ kind: "current", version: st.value.version });
-  if (st.value.localOnly) {
-    // reason: the git hook and the exclude line live outside the tree, so there is nothing to land; they are written in place (BR-2086, BR-2123, BR-2305)
-    if (st.value.guard) {
-      const guard = ensureGuard(ws.root, ws.config.main);
-      if (!guard.ok) return guard;
-    }
-    const exclude = st.value.exclude ? ensureExcluded(ws.root, WORKTREES_EXCLUDE) : ok(false);
-    if (!exclude.ok) return exclude;
-    return ok({ kind: "local", version: st.value.version, guard: st.value.guard, exclude: st.value.exclude });
-  }
-  // Every refusal an install can make is made here, before a change or worktree exists (BR-2086, BR-2083).
-  const p = preflight(ws.root, source, force, undefined, requested);
-  if (!p.ok) return p;
-  const conflicts = skillConflicts(p.value.skills, "run `canon update --force`");
-  if (!conflicts.ok) return conflicts;
-  const started = startChore(ws, { title: `更新 canon 装进项目的文件到版本 ${st.value.version}` }, say);
-  if (!started.ok) return started;
-  const wt = started.value.worktree;
-  const installed = installAssets(wt, source, force, undefined, requested);
-  if (!installed.ok) return installed;
-  const overview = ensureArchitecture(wt);
-  // reason: main's commit when the change starts, read in its worktree, is the start of suspect references (BR-2452)
-  const since = ensureLinksSince(wt);
-  if (!since.ok) return since;
-
-  for (const args of [["add", "-A", "--", ...projectAssetPaths(wt), ...(overview ? [ARCHITECTURE_FILE] : []), ...(since.value ? ["canon/config.yaml"] : [])], ["commit", "-q", "-m", `Update canon project files to ${st.value.version} (${started.value.change})\n\n${st.value.outdated.map((o) => `- ${o}`).join("\n")}`]]) {
-    const r = git(wt, ...args);
-    if (!r.ok) return r;
-  }
-  const lw = openWorkspace(wt);
-  if (!lw.ok) return lw;
-  const out = await land(lw.value, { finish: true, timeoutMs, removeWorktree: "now" }, say);
-  if (out.kind === "landed") return ok({ kind: "landed", version: st.value.version, change: started.value.change, sha: out.sha });
-  const findings = out.kind === "refused" && out.findings ? `\n${out.findings.map((x) => `  ${x.rule} ${x.path}: ${x.message}`).join("\n")}` : "";
-  const message = out.kind === "timeout" ? `still ${out.ahead} landing(s) ahead; run \`canon chore land\` in ${wt}` : `${out.reason}: ${out.message}${findings}`;
-  return ok({ kind: out.kind, change: started.value.change, message });
 }

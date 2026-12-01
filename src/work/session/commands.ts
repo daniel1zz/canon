@@ -15,7 +15,7 @@ import { delegationNotice } from "../delegation/records.ts";
 import { recordWorkerProfile } from "../delegation/designer.ts";
 import { changeRequestLines, ownerRequestLines, pendingRequests, statusRequestLines } from "../delegation/requests.ts";
 import { guideFor, WORKFLOW_GUIDE } from "../../invocation/guide.ts";
-import { noticeUpdates } from "../../install/commands.ts";
+import { noticeUpdates } from "../../install/notice.ts";
 import { backgroundNotice, settleBackgroundHooks } from "../hooks/hooks.ts";
 import { git, toplevel } from "../../kernel/git.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";

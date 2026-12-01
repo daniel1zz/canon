@@ -1,5 +1,6 @@
 import { defineCommand } from "citty";
 import { assemble } from "./command.ts";
+import { maintenanceCommands } from "../install/maintenance-commands.ts";
 import { installCommands } from "../install/commands.ts";
 import { referenceCommands } from "./reference/commands.ts";
 import { acceptCommands } from "../knowledge/accept/commands.ts";
@@ -43,6 +44,7 @@ export const main = defineCommand({
   meta: { name: "canon", description: "Shared memory and coordination for a project built by many concurrent AI sessions" },
   subCommands: assemble([
     installCommands,
+    maintenanceCommands,
     hooksCommands,
     referenceCommands,
     acceptCommands,
