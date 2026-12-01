@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { claims } from "../../claims/claims.ts";
 import { enqueue, finishEntry, joinBatch, landBatched, refuseInBatch, unlockBatch } from "../queue/queue.ts";
 import { land } from "../land.ts";
@@ -65,6 +65,36 @@ describe("batched landings", () => {
   const entryId = (root: string, wt: string) => ws(root).db.db.query<{ id: number }, [string]>("SELECT id FROM queue WHERE worktree = ? ORDER BY id DESC LIMIT 1").get(wt)!.id;
   const landOks = (root: string) =>
     ws(root).db.db.query<{ subject: string; detail: string }, []>("SELECT subject, detail FROM events WHERE kind = 'land.ok' ORDER BY id").all().map((r) => ({ ...(JSON.parse(r.detail) as Record<string, unknown>), subject: r.subject }) as Record<string, unknown>);
+
+  for (const clash of [false, true]) {
+    test(`BR-2218 BR-2172 BR-2645: shared cross tests on two queued changes run once on the tip; combination failure ${clash} admits only a verified prefix`, async () => {
+      const { root } = batchProject("floor_timing: after\nland_batch_max: 2\n");
+      const counter = join(dirname(root), basename(root) + "-cross-runs");
+      writeFileSync(join(root, "canon/config.yaml"), [
+        "floor: 'true'", "floor_timing: after", "land_batch_max: 2", 'tests: ["shared.sh"]',
+        'test_select_command: "sh select.sh"', 'test_command: "sh {file} {report}"', "review: none",
+      ].join("\n") + "\n");
+      writeFileSync(join(root, "select.sh"), "cat >/dev/null\nprintf 'shared.sh\\tshared dependency\\n'\n");
+      writeFileSync(join(root, "shared.sh"), [
+        `echo run >> "${counter}"`,
+        `echo '<testsuites><testsuite name="s"><testcase name="works" classname="" /></testsuite></testsuites>' > "$1"`,
+        clash ? "test ! -f a.txt || test ! -f b.txt" : "exit 0",
+      ].join("\n") + "\n");
+      sh(root, "add", ".");
+      sh(root, "commit", "-qm", "configure shared cross tests");
+      const a = startNew(root, "First change");
+      const b = startNew(root, "Second change");
+      commitFile(a.worktree, "a.txt", "a");
+      commitFile(b.worktree, "b.txt", "b");
+      commitFile(root, "base.txt", "advance main");
+      const { out } = await landTogether(root, [a.worktree, b.worktree], { ...FAST, finish: true });
+      expect(out.map((o) => o.kind === "refused" ? o.reason : o.kind)).toEqual(["landed", clash ? "check" : "landed"]);
+      expect(readFileSync(counter, "utf8").trim().split("\n")).toHaveLength(clash ? 2 : 1);
+      expect(existsSync(join(root, "a.txt"))).toBe(true);
+      expect(existsSync(join(root, "b.txt"))).toBe(!clash);
+      expect(landOks(root).every((e) => e.floor_deferred === true)).toBe(true);
+    }, TIMED);
+  }
 
   test("BR-2172: landings waiting behind the leader are tested with it under one floor run, keep their own commits and land in order", async () => {
     const { root, floorRuns } = batchProject();

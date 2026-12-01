@@ -1,8 +1,11 @@
+import { crossTests } from "../checks/cross-tests.ts";
+import { runLandingTests, tail } from "../checks/merged-tests.ts";
+import { testFilesFor } from "../../../knowledge/check/tests.ts";
 import { redMainPause } from "../red-main-pause.ts";
 import { criticalityDetail, type Criticality } from "../../../knowledge/accept/criticality.ts";
 import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Say, Workspace } from "../../workspace.ts";
+import { readWorkConfig, type Say, type Workspace } from "../../workspace.ts";
 import { addWorktree, type BranchMoveFailure, git, isClean, moveBranch, pruneWorktrees, removeWorktree } from "../../../kernel/git.ts";
 import { isGone } from "../../claims/liveness.ts";
 import { runFloor, floorSkip } from "../checks/floor.ts";
@@ -47,7 +50,7 @@ interface Link {
  * batch (BR-2678): `lane-command` is the change whose addition made a lane's command fail, `lanes-differ` a member that
  * occupies other lanes on the chain than the leader, and `stale` a batch sent back from the gate to redo its segment.
  */
-export type DropReason = "steps" | "rebase" | "floor" | "behind" | "changed" | "lander-gone" | "leader-refused" | "leader-lost-turn" | "batch-failed" | "main-not-moved" | "lane-command" | "lanes-differ" | "stale";
+export type DropReason = "steps" | "rebase" | "floor" | "behind" | "changed" | "lander-gone" | "leader-refused" | "leader-lost-turn" | "batch-failed" | "main-not-moved" | "cross-tests" | "lane-command" | "lanes-differ" | "stale";
 
 /** What a batch did for its leader (BR-2172, BR-2173). */
 export type BatchOutcome =
@@ -72,23 +75,23 @@ export type BatchOutcome =
  * join, each member's lanes are worked out again on the chain, the lanes' commands stand in for the floor (each once on
  * the top, bisected by prefix when one fails), and main moves through the gate with the whole chain (BR-2676).
  */
-export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: { entry: number; subject: string | null; branch: string; running: Running; base: string; head: string; before: string; lanes?: { readonly config: LaneConfig; readonly held: readonly string[] } }): Promise<BatchOutcome | undefined> {
+export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: { entry: number; subject: string | null; branch: string; running: Running; base: string; head: string; before: string; crossBatch?: boolean; lanes?: { readonly config: LaneConfig; readonly held: readonly string[] } }): Promise<BatchOutcome | undefined> {
   const main = ws.config.main;
-  const deletesConfig = (cwd: string, head: string) => {
-    const d = git(cwd, "diff", "--name-only", "--diff-filter=D", t.base, head, "--", "canon/config.yaml");
+  const changesConfig = (cwd: string, head: string) => {
+    const d = git(cwd, "diff", "--name-only", ...(t.crossBatch ? [] : ["--diff-filter=D"]), `${t.base}...${head}`, "--", "canon/config.yaml");
     return !d.ok || d.value !== "";
   };
-  if (deletesConfig(ws.root, t.head)) return undefined;
+  if (changesConfig(ws.root, t.head)) return undefined;
   const members: { id: number; subject: string | null; worktree: string; branch: string; joined: string }[] = [];
   const laned = t.lanes;
   // reason: in a lane batch the lanes' commands are what runs once on the chain's top and is bisected, in place of the floor (BR-2678)
-  const tested = laned ? "a lane's command" : "the floor";
-  const runsKey = laned ? "lane_runs" : "floors";
+  const tested = t.crossBatch ? "shared cross tests" : laned ? "a lane's command" : "the floor";
+  const runsKey = t.crossBatch ? "cross_runs" : laned ? "lane_runs" : "floors";
   for (const c of batchCandidates(ws.db, t.entry, ws.config.landBatchMax - 1, ws.config.landerStaleMs, priorityNow(ws), laned?.held)) {
     const head = git(c.worktree, "rev-parse", "HEAD");
     const branch = git(c.worktree, "rev-parse", "--abbrev-ref", "HEAD");
     const clean = isClean(c.worktree);
-    if (!head.ok || !branch.ok || !clean.ok || !clean.value || deletesConfig(c.worktree, head.value)) break;
+    if (!head.ok || !branch.ok || !clean.ok || !clean.value || changesConfig(c.worktree, head.value)) break;
     if (!joinBatch(ws.db, t.entry, c.id, head.value)) break;
     members.push({ id: c.id, subject: c.subject, worktree: c.worktree, branch: branch.value, joined: head.value });
   }
@@ -161,6 +164,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       return judged.ok ? judged.value : plain;
     };
     const notes = new Map<number, Steps>();
+    const prefixSelections = new Map<number, Set<string>>();
     const check = async (l: Link): Promise<Steps> => {
       const co = git(dir, "checkout", "-q", "--detach", l.head);
       if (!co.ok) return { ok: false, reason: "environment", message: `checkout of ${l.head.slice(0, 9)} failed: ${co.error.message}` };
@@ -169,7 +173,9 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         if (pause?.kind === "wait") return { ok: false, reason: "red-main", message: pause.message };
       }
       // reason: the whole batch moves main at once, so every member is compared with main, not the member before it (BR-2248)
-      return verifyChange(ws, opts, say, { wt: dir, base: l.base, main: t.base, head: l.head, before: l.before, subject: l.subject, branch: l.branch, running: t.running, worktree: l.worktree });
+      const selection = t.crossBatch ? new Set<string>() : undefined;
+      if (selection) prefixSelections.set(l.entry, selection);
+      return verifyChange(ws, opts, say, { wt: dir, base: l.base, main: t.base, head: l.head, before: l.before, subject: l.subject, branch: l.branch, running: t.running, worktree: l.worktree }, selection);
     };
     // The leader's own steps first: they are exactly what it would get landing alone (BR-2173).
     const leader: Link = { entry: t.entry, subject: t.subject, worktree: ws.root, branch: t.branch, joined: t.head, before: t.before, base: t.base, head: t.head };
@@ -238,10 +244,37 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     const passed = new Set<number>();
     let n = links.length;
     const laneList = laned ? laned.config.lanes.filter((l) => laned.held.includes(l.name)) : [];
-    const floorOn = async (len: number): Promise<{ ok: boolean; log: string; skipped: boolean }> => {
+    const floorOn = async (len: number): Promise<{ ok: boolean; log: string; skipped: boolean; fallback?: boolean }> => {
       const tip = links[len - 1]!.head;
       const co = git(dir, "checkout", "-q", "--detach", tip);
       if (!co.ok) return { ok: false, log: co.error.message, skipped: false };
+      if (t.crossBatch) {
+        const config = readWorkConfig(dir);
+        if (!config.ok) return { ok: false, skipped: false, log: config.error.message, fallback: true };
+        const all = testFilesFor(dir, config.value);
+        if (!all.ok) return { ok: false, skipped: false, log: all.error.message, fallback: true };
+        const available = new Set(all.value);
+        const files = new Set<string>();
+        for (const link of links.slice(0, len)) {
+          for (const f of prefixSelections.get(link.entry)!) files.add(f);
+          if (link.head === tip) continue;
+          // The selector or its dependency graph may give a different answer on the combined tree.
+          const onTip = crossTests(dir, link.before, link.base, config.value.testSelectCommand, available);
+          if (!onTip.ok) return { ok: false, skipped: false, log: onTip.error.message, fallback: true };
+          for (const f of onTip.value.files) files.add(f);
+        }
+        for (const file of files) {
+          if (!available.has(file)) return { ok: false, skipped: false, log: `required test disappeared: ${file}`, fallback: true };
+        }
+        if (!files.size) return { ok: true, log: "", skipped: false };
+        const gate = await t.running.gate?.();
+        if (gate && !gate.ok) return { ok: false, skipped: false, log: gate.error.message, fallback: true };
+        run++;
+        say(`batch: ${files.size} shared cross test file(s) on ${names(links.slice(0, len))} (${tip.slice(0, 9)})`);
+        const results = await runLandingTests(ws, dir, config.value.testCommand, [...files].sort(), landingGroups(t.running), ws.config.testJobs, say);
+        const failed = results.find((r) => r.exitCode !== 0);
+        return { ok: !failed, log: failed ? `${failed.file} failed on ${tip}:\n${tail(failed.output)}` : "", skipped: false };
+      }
       if (laned) {
         // reason: each held lane's command runs once on the prefix's top; a failure is bisected like a floor's (BR-2678, D-42)
         run++;
@@ -263,6 +296,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     let skipped = false;
     for (;;) {
       const top = await floorOn(n);
+      if (top.fallback) return giveUp(top.log, "cross-tests");
       skipped = top.skipped;
       if (!top.ok) {
         // Binary search for the shortest failing prefix: the change at its top is the one whose addition fails (BR-2173).
@@ -272,6 +306,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         while (hi - lo > 1) {
           const mid = Math.floor((lo + hi) / 2);
           const r = await floorOn(mid);
+          if (r.fallback) return giveUp(r.log, "cross-tests");
           if (r.ok) {
             passed.add(mid);
             lo = mid;
@@ -283,14 +318,14 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         const culprit = links[hi - 1]!;
         ws.db.event(ws.actor, "batch.fail", t.subject, { entry: t.entry, why: `${tested} failed once ${name(culprit)} joined`, members: links.slice(1).map((l) => l.entry), culprit: culprit.entry, [runsKey]: run });
         // reason: a lane's command failing refuses with check, as it does for a landing alone (BR-2675, BR-2678)
-        const reason = laned ? "check" : "floor";
+        const reason = laned || t.crossBatch ? "check" : "floor";
         if (hi === 1) {
           sendBack(links.slice(1).map((l) => ({ entry: l.entry })), "leader-refused");
           end("refused", reason);
           return { kind: "refused", reason, message: failLog };
         }
         sendBack(links.slice(hi).map((l) => ({ entry: l.entry })), "behind", { culprit: culprit.entry });
-        noteDrop({ entry: culprit.entry }, laned ? "lane-command" : "floor"); // refused below, so it does not go back to waiting
+        noteDrop({ entry: culprit.entry }, t.crossBatch ? "cross-tests" : laned ? "lane-command" : "floor"); // refused below, so it does not go back to waiting
         refuseInBatch(ws.db, t.entry, culprit.entry, `${tested} failed once ${name(culprit)} joined the batch of ${name(leader)}:\n${failLog}`, reason);
         say(`batch: ${tested} fails once ${name(culprit)} joins; it is refused, ${links.length > hi ? `${names(links.slice(hi))} go back to the queue, ` : ""}${names(links.slice(0, hi - 1))} ${laned ? "go on to the gate" : "land"}`);
         n = hi - 1;
@@ -413,7 +448,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     const landedAt = new Map<number, number>();
     const criticalities = new Map<number, Criticality | undefined>();
     // reason: each member of a lane batch records the lanes and the batch's test base, so a red main pauses its lanes (BR-2677, BR-2678)
-    const onLanes = laned ? { floor_deferred: true, lanes: [...laned.held], lane_base: t.base } : {};
+    const onLanes = laned ? { floor_deferred: true, lanes: [...laned.held], lane_base: t.base } : t.crossBatch ? { floor_deferred: true } : {};
     for (const l of final) {
       const s = notes.get(l.entry);
       const critical = criticalityDetail(ws, { base: l.base, head: l.head, entry: l.entry, subject: l.subject }, say);
@@ -426,7 +461,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     }
     if (rest.length > 0) say(`batch: ${names(rest)} were not landed with it`);
     // The background floor starts on the main this batch made, before after_land (BR-2218, BR-2219).
-    if (laned) ensureWatcher(ws, say);
+    if (laned || t.crossBatch) ensureWatcher(ws, say);
     for (const l of final) {
       const s = notes.get(l.entry);
       afterLand(ws, say, { entry: l.entry, subject: l.subject, base: l.base, head: l.head, branch: l.branch, landed: landedAt.get(l.entry)!, review: s?.ok ? s.review : undefined, criticality: criticalities.get(l.entry) });

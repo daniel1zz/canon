@@ -60,7 +60,7 @@ export type Steps = { readonly ok: true; readonly review: ReviewNeeds; readonly 
  * runs them in its worktree; a batch, per change (BR-2172).
  */
 type ChangeInput = { wt: string; base: string; main: string; head: string; before: string; subject: string | null; branch: string; running: Running; worktree: string };
-export async function verifyChange(ws: Workspace, opts: LandOptions, say: Say, v: ChangeInput): Promise<Steps> {
+export async function verifyChange(ws: Workspace, opts: LandOptions, say: Say, v: ChangeInput, batchTests?: Set<string>): Promise<Steps> {
   const { wt, subject } = v;
   const base = { value: v.base };
   const head = { value: v.head };
@@ -87,7 +87,9 @@ export async function verifyChange(ws: Workspace, opts: LandOptions, say: Say, v
   if (!landingPolicy.ok) return refuse("config", `canon/config.yaml on ${v.main}: ${landingPolicy.error.message}`);
   const cross = landingPolicy.value.cross_tests && landing.testCommand ? crossTests(wt, v.before, v.base, landing.testSelectCommand, new Set(tests)) : ok({ files: [], sharedPaths: [], sharedTests: [] });
   if (!cross.ok) return refuse("environment", cross.error.message);
-  if (cross.value.files.length > 0 && landing.testCommand) {
+  if (batchTests) {
+    for (const file of cross.value.files) batchTests.add(file);
+  } else if (cross.value.files.length > 0 && landing.testCommand) {
     const why = [...(cross.value.sharedPaths.length ? [`both changed ${cross.value.sharedPaths.slice(0, 5).join(", ")}${cross.value.sharedPaths.length > 5 ? ", …" : ""}`] : []), ...(cross.value.sharedTests.length ? [`test_select_command picks ${cross.value.sharedTests.slice(0, 5).join(", ")}${cross.value.sharedTests.length > 5 ? ", …" : ""} for both`] : [])].join("; ");
     say(`cross tests: this change and what ${v.main} gained since it forked overlap (${why}); running the ${cross.value.files.length} test file(s) test_select_command picks for both on the tree being landed (BR-2645)`);
     const gated = await v.running.gate?.();

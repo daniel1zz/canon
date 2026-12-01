@@ -1,3 +1,4 @@
+import { landingPolicyOf } from "./config-keys.ts";
 import { redMainPause } from "./red-main-pause.ts";
 import { checkPolicyOf } from "../../knowledge/check/config-keys.ts";
 import { configAt } from "../delegation/delegate.ts";
@@ -602,8 +603,11 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   // The floor scope is decided again on the rebased tree, whose config decides (BR-2398, D-82); a scoped landing joins no batch.
   const scope = floorDeferred ? undefined : floorScope(wt, base.value, tested.value, say);
   // reason: a laned landing joins no batch here; batching within a lane is BR-2678's, not this (BR-2674)
-  if (ws.config.landBatchMax > 1 && !floorDeferred && !scope && held === undefined) {
-    const batched = await landBatch(ws, opts, say, { ...t, base: base.value, head: tested.value, before: before.value });
+  const policy = landingPolicyOf(configAt(ws, base.value), wt);
+  if (!policy.ok) return refuse("bad-config", policy.error.message);
+  const crossBatch = floorDeferred && policy.value.cross_tests && Boolean(ws.config.testCommand && ws.config.testSelectCommand);
+  if (ws.config.landBatchMax > 1 && (!floorDeferred || crossBatch) && !scope && held === undefined) {
+    const batched = await landBatch(ws, opts, say, { ...t, base: base.value, head: tested.value, before: before.value, crossBatch });
     if (batched?.kind === "landed") return finishLanding(ws, opts, say, { entry, subject, sha: tested.value });
     if (batched?.kind === "lost") return batched.outcome;
     // reason: only a lane batch goes back from the gate (BR-2678); without lanes this cannot happen, and saying so beats a silent retry
