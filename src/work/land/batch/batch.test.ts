@@ -97,13 +97,13 @@ describe("batched landings", () => {
   }
 
   test("BR-2645 BR-2218: a config-changing member keeps its own turn and test command", async () => {
-    const { root } = batchProject("floor_timing: after\nland_batch_max: 2\ntest_select_command: 'cat >/dev/null'\ntest_command: 'true'\n");
+    const { root } = batchProject("floor_timing: after\nland_batch_max: 2\ntest_select_command: 'cat >/dev/null'\ntest_command: 'sh {file} {report}'\n");
     const a = startNew(root, "Regular");
     const b = startNew(root, "New test command");
     commitFile(a.worktree, "a.txt", "a");
     const path = "canon/config.yaml";
     const config = readFileSync(join(b.worktree, path), "utf8");
-    commitFile(b.worktree, path, config.replace("test_command: 'true'", "test_command: 'exit 0'"));
+    commitFile(b.worktree, path, config.replace("test_command: 'sh {file} {report}'", "test_command: 'sh -e {file} {report}'"));
     const { out } = await landTogether(root, [a.worktree, b.worktree]);
     expect(out.map((o) => o.kind)).toEqual(["landed", "landed"]);
     expect(evs(root, "batch.start")).toHaveLength(0);
