@@ -100,7 +100,7 @@ export async function verifyChange(ws: Workspace, opts: LandOptions, say: Say, v
     const broken = runs.find((r) => r.exitCode !== 0);
     if (broken) return refuse("check", `canon check: ${broken.file} fails on the tree being landed (BR-2645): test_select_command picks it for both this change and what ${v.main} gained since this branch forked, so the two together break it; fix it here, run canon work test ${broken.file} and land again:\n${tail(broken.output)}`);
   }
-  const selected = await verifySelected(ws, say, v, v.base, tree, cross.value.files);
+  const selected = await verifySelected(ws, say, v, v.base, tree, batchTests ? [] : cross.value.files, batchTests);
   if (!selected.ok) return selected;
   const checked = checkTree(ws, say, v, tree);
   if (!checked.ok) return checked;
@@ -212,7 +212,7 @@ async function treeFor(ws: Workspace, say: Say, v: TreeInput): Promise<Tree | St
 }
 
 /** A report keyed by the test file alone cannot prove that the code it exercises still passes. */
-async function verifySelected(ws: Workspace, say: Say, v: TreeInput & { head: string }, base: string, tree: Tree, cross: readonly string[]): Promise<{ ok: true } | StepFailure> {
+async function verifySelected(ws: Workspace, say: Say, v: TreeInput & { head: string }, base: string, tree: Tree, cross: readonly string[], batchTests?: Set<string>): Promise<{ ok: true } | StepFailure> {
   const { testSelectCommand, testCommand } = tree.landing;
   if (!testSelectCommand || !testCommand) return { ok: true };
   const changed = git(v.wt, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base, v.head);
@@ -221,6 +221,10 @@ async function verifySelected(ws: Workspace, say: Say, v: TreeInput & { head: st
   if (!selection.ok) return { ok: false, reason: "environment", message: selection.error.message };
   const passed = new Set([...tree.tested, ...cross]);
   const files = [...new Set(selection.value.chosen.map((c) => c.file))].filter((file) => !passed.has(file)).sort();
+  if (batchTests) {
+    for (const file of files) batchTests.add(file);
+    return { ok: true };
+  }
   if (files.length === 0) return { ok: true };
   say(`testing ${files.length} file(s) picked by test_select_command for this landing`);
   const gated = await v.running.gate?.();

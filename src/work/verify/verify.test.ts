@@ -340,7 +340,7 @@ const lastEvent = (wt: string) => {
 };
 
 describe("a landing after canon work test", () => {
-  test("BR-2463: failures canon work test left on the branch are said as a note and the landing goes on", () => {
+  test("BR-2463: failures canon work test left on the branch are said as a note and the landing revalidates the selected files after recovery", () => {
     const flag = join(mkdtempSync(join(tmpdir(), "canon-flaky-")), "fail");
     const { root, wt } = fixture(undefined, { "run.sh": `echo "$1" >> runs.log\nif [ -e ${flag} ]; then echo "flaky in $1"; exit 1; fi\n` });
     write(wt, { "src/a.ts": "export const a = 2;\n" });
@@ -348,6 +348,7 @@ describe("a landing after canon work test", () => {
     sh(wt, "commit", "-qm", "a changes");
     writeFileSync(flag, "");
     expect(canon(wt, "work", "test").code).toBe(1);
+    rmSync(flag); // Recover the test command while retaining the recorded branch failure.
     const landed = canon(wt, "work", "land");
     expect(landed.code).toBe(0);
     expect(landed.out).toContain("note: canon work test on this branch left failures not run again since: 2 test file(s) failed: src/b.test.ts, src/c.test.ts");
