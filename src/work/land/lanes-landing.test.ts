@@ -277,6 +277,10 @@ describe("lanes start side by side (BR-2674)", () => {
 describe("the lane's tests (BR-2675)", () => {
   test("BR-2675: a lane command failing refuses with check, naming the lane, the failing file and the log, and the lane goes to the next entry", async () => {
     const { root } = laned();
+    // This case exercises the lane command and its retry. If the selector picks the same test first,
+    // BR-2381 correctly refuses before the lane command gets a turn.
+    writeFileSync(join(root, "select.sh"), 'grep -vxF game/fail-lane | (\n' + SELECT + ')\n');
+    sh(root, "commit", "-qam", "isolate the lane command failure");
     const s = change(root, "Fails", { "game/fail-lane": "x\n" });
     const r = await landHere(s.worktree);
     expect(r.out.kind).toBe("refused");
