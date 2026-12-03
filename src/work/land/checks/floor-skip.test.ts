@@ -76,13 +76,13 @@ describe("floor skip for landings that change only declared paths", () => {
     expect(events(root, "floor.skip")).toEqual([]);
   });
 
-  test("BR-2164: canon check still refuses after a skipped floor, marked floor_skipped, and stats count no floor run", async () => {
+  test("BR-2164 BR-2014: document errors refuse before the skip decision and stats count no floor run", async () => {
     const root = skipProject(SKIP);
     const s = startNew(root, "Dangling");
     commitFile(s.worktree, "canon/notes/N-1.md", `---\nid: N-1\ntitle: 笔记\n---\n\n见 ${["D", 99].join("-")}。\n`);
     const out = await land(ws(s.worktree), FAST, quiet);
     expect(out.kind === "refused" && out.reason).toBe("check");
-    expect(events(root, "land.refuse")[0]!["floor_skipped"]).toBe(true);
+    expect(events(root, "land.refuse")[0]!["floor_skipped"]).toBeUndefined();
     const { computeStats } = await import("../../stats/stats.ts");
     const stats = computeStats(ws(root).db, {}, "2026-11-03");
     expect(stats.find((x) => x.check === "floor")!.runs).toBe(0);
