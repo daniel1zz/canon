@@ -133,7 +133,7 @@ test("BR-2292: start and delegate report a malformed advances field on the chang
   writeFileSync(file, readFileSync(file, "utf8").replace(/advances:.*\n/, "advances: R-13/S3\n"));
   commit(f.worktree);
   for (const args of [["work", "start", f.change], ["work", "delegate", f.change, "--to", "w1"]]) {
-    const r = canon(f.root, "agent:s1", ...args);
+    const r = cli(f.root, "agent:s1", ...args);
     expect(r.code).toBe(2);
     expect(r.text).toContain(f.changePath);
     expect(r.text).toContain("advances");
