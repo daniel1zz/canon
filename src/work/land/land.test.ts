@@ -162,7 +162,7 @@ describe("work land", () => {
     expect(out.kind === "refused" && out.findings?.map((f) => f.rule)).toEqual(["ref-dangling"]);
   });
 
-  test("BR-2388: a content refusal is repeated at once on the same content and main; a new commit, main moving, or a floor refusal queue as usual", async () => {
+  test("BR-2388: a content refusal is repeated at once on the same content and main; new content or main rechecks documents before queueing, while floor refusals queue", async () => {
     const root = project();
     const s = startNew(root, "Bad ref");
     writeFileSync(join(s.worktree, "canon/changes/C-1-bad-ref.md"), "---\nid: C-1\ntitle: Bad ref\nowner_gate: \"none: t\"\nadvances: \"none: t\"\n---\n## 为什么\n\nSee D-99.\n\n## 要改什么\n\nX.\n\n## 任务\n\n- [ ] X\n");
@@ -180,14 +180,14 @@ describe("work land", () => {
     expect(refusals().at(-1)).toMatchObject({ reason: "check", repeat_of: original });
     expect(((await land(ws(s.worktree), FAST, quiet)) as { message: string }).message).toContain("nothing changed since");
     expect(refusals().at(-1)).toMatchObject({ repeat_of: original });
-    // main moves: the same content queues and is checked again
+    // Main moving rechecks the prospective documents before queueing.
     writeFileSync(join(root, "other.txt"), "x\n");
     sh(root, "add", "other.txt");
     sh(root, "commit", "-qm", "main moves");
     const moved = await land(ws(s.worktree), FAST, quiet);
     expect(moved.kind === "refused" && moved.message).not.toContain("nothing changed since");
-    expect(turns()).toBe(queued + 1);
-    // a new commit on the branch: queued again
+    expect(turns()).toBe(queued);
+    // A new branch commit also gets a fresh document verdict.
     writeFileSync(join(s.worktree, "note.txt"), "y\n");
     sh(s.worktree, "add", "note.txt");
     sh(s.worktree, "commit", "-qm", "more");

@@ -193,7 +193,7 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
   if (!documents.ok) return early("environment", documents.message);
   if (documents.findings.length > 0) {
     const message = `canon check: ${documents.findings.length} document finding(s)`;
-    ws.db.event(ws.actor, "land.refuse", subject, { reason: "check", message, diff: ownDiffId(wt, main), ...findingDetail(documents.findings) });
+    ws.db.event(ws.actor, "land.refuse", subject, { reason: "check", message, diff: ownDiffId(wt, main), tree, main: tip.ok ? tip.value : null, ...findingDetail(documents.findings) });
     return { kind: "refused", reason: "check", message, findings: documents.findings };
   }
   let close: CloseCommit | undefined;
