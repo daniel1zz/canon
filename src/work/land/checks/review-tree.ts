@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { addWorktree, pruneWorktrees, removeWorktree } from "../../../kernel/git.ts";
+import { addWorktree, git, pruneWorktrees, removeWorktree } from "../../../kernel/git.ts";
 import { err, ok, type Result } from "../../../kernel/result.ts";
 import type { Workspace } from "../../workspace.ts";
 import type { Running } from "../outcome.ts";
@@ -27,7 +27,7 @@ export function removeReviewTree(ws: Workspace, dir: string): Result<void> {
  * review cannot edit the reviewer's script, CLAUDE.md, .claude/settings.json or skills (BR-2216, D-51, #115).
  * It is created by the first `get()` and removed by `release()`; the signal handler finds it in `running.reviewTree`.
  */
-export function reviewTree(ws: Workspace, running: Running, rev: string): { get(): Result<string>; release(): Result<void> } {
+export function reviewTree(ws: Workspace, running: Running, rev: string, options: { readonly checkoutHooks?: boolean } = {}): { get(): Result<string>; release(): Result<void> } {
   let dir: string | undefined;
   return {
     get() {
@@ -37,13 +37,21 @@ export function reviewTree(ws: Workspace, running: Running, rev: string): { get(
       mkdirSync(dirname(next), { recursive: true });
       pruneWorktrees(ws.primary);
       // reason: --detach, so no branch is checked out and main's guard on its branch is never touched (BR-2125)
-      const added = addWorktree(ws.primary, "-q", "--detach", next, rev);
+      const added = addWorktree(ws.primary, "-q", "--detach", ...(options.checkoutHooks === false ? ["--no-checkout"] : []), next, rev);
       if (!added.ok) {
         removeReviewTree(ws, next);
         running.reviewTree = undefined;
         return err("io", `a temporary worktree at ${rev.slice(0, 9)} to run the review in could not be created: ${added.error.message.split("\n")[0]}`);
       }
       dir = next;
+      if (options.checkoutHooks === false) {
+        // reason: document preflight must not execute checkout hooks before the real rebase (BR-2014).
+        const populated = git(next, "read-tree", "--reset", "-u", "HEAD");
+        if (!populated.ok) {
+          this.release();
+          return populated;
+        }
+      }
       return ok(next);
     },
     release() {

@@ -61,11 +61,17 @@ test("BR-2014 BR-2381: a document error refuses before missing-report tests, sel
   sh(c.worktree, "commit", "-qm", "bad reference");
   writeFileSync(join(c.worktree, "t/x.sh"), readFileSync(join(c.worktree, "t/x.sh"), "utf8") + "touch test-ran\n");
   sh(c.worktree, "commit", "-qam", "test marker");
+  sh(root, "commit", "--allow-empty", "-qm", "main advanced before document preflight");
+  const hooks = join(sh(root, "rev-parse", "--path-format=absolute", "--git-common-dir"), "hooks");
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(join(hooks, "post-checkout"), `#!/bin/sh\ntouch '${join(root, "checkout-hook-ran")}'\n`, { mode: 0o755 });
   const r = await canonIn(c.worktree, "work", "land");
   expect(r.code).toBe(1);
   expect(r.out + r.err).toContain("ref-dangling");
   expect(readdirSync(c.worktree)).not.toContain("hook-ran");
   expect(readdirSync(c.worktree)).not.toContain("test-ran");
+  expect(readdirSync(root)).not.toContain("checkout-hook-ran");
+  expect(ws(root).db.db.query("SELECT 1 FROM queue").get()).toBeNull();
   expect(rowsFor(root, "t/x.sh")).toEqual([]);
 }, TIMED);
 

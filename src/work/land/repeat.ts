@@ -112,7 +112,7 @@ export function checkDocumentsBeforeQueue(ws: Workspace): ReturnType<typeof chec
   if (!merged.ok) return { ok: true, findings: [] };
   const commit = git(ws.root, "-c", "user.name=canon", "-c", "user.email=canon@localhost", "commit-tree", merged.value, "-p", main.value, "-p", head.value, "-m", "Temporary document preflight");
   if (!commit.ok) return { ok: false, message: commit.error.message };
-  const temp = reviewTree(ws, { groups: new Set() }, commit.value);
+  const temp = reviewTree(ws, { groups: new Set() }, commit.value, { checkoutHooks: false });
   const dir = temp.get();
   if (!dir.ok) return { ok: false, message: dir.error.message };
   try {
