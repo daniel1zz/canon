@@ -50,7 +50,7 @@ async function edit(root: string, title: string, line: string, where: "top" | "e
 
 const rowsFor = (root: string, path: string) => ws(root).db.db.query<{ blob: string; source: string }, [string]>("SELECT blob, source FROM test_reports WHERE path = ?").all(path);
 
-test("BR-2014 BR-2381: a document error refuses before missing-report tests, selected tests, hooks and queueing", async () => {
+test("BR-2014 BR-2381: candidate document errors refuse before tests, checkout hooks, before_land hooks and queueing", async () => {
   const root = fixture(false);
   writeFileSync(join(root, "canon/config.yaml"), readFileSync(join(root, "canon/config.yaml"), "utf8") + 'hooks:\n  before_land: "touch hook-ran"\n');
   sh(root, "commit", "-qam", "hook");
@@ -73,6 +73,26 @@ test("BR-2014 BR-2381: a document error refuses before missing-report tests, sel
   expect(readdirSync(root)).not.toContain("checkout-hook-ran");
   expect(ws(root).db.db.query("SELECT 1 FROM queue").get()).toBeNull();
   expect(rowsFor(root, "t/x.sh")).toEqual([]);
+}, TIMED);
+
+test("BR-2014 BR-2015: a conflicting candidate defers document findings to the normal rebase conflict", async () => {
+  const root = fixture(false);
+  const c = startNew(root, "Conflicting candidate");
+  writeFileSync(join(c.worktree, "app.txt"), "branch version\n");
+  const change = join(c.worktree, "canon/changes", `${c.change}.md`);
+  writeFileSync(change, readFileSync(change, "utf8") + "\nMissing reference BR-999999.\n");
+  sh(c.worktree, "commit", "-qam", "branch edits");
+  const before = sh(c.worktree, "rev-parse", "HEAD");
+  writeFileSync(join(root, "app.txt"), "main version\n");
+  sh(root, "commit", "-qam", "main conflicts");
+  const main = sh(root, "rev-parse", "HEAD");
+  const r = await canonIn(c.worktree, "work", "land");
+  expect(r.code).toBe(1);
+  expect(r.out + r.err).toContain("rebase onto main conflicts in: app.txt");
+  expect(r.out + r.err).not.toContain("ref-dangling");
+  expect(sh(root, "rev-parse", "HEAD")).toBe(main);
+  expect(sh(c.worktree, "rev-parse", "HEAD")).toBe(before);
+  expect(sh(c.worktree, "status", "--porcelain")).toBe("");
 }, TIMED);
 
 describe("a rebase that merges main's edits into a tested test file (#152)", () => {
