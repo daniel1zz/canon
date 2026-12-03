@@ -189,6 +189,8 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     }
   }
 
+  const laneConfig = laneConfigOf(configAt(ws, main), wt);
+  if (!laneConfig.ok) return early("bad-config", `canon/config.yaml on ${main}: ${laneConfig.error.message}`);
   const documents = checkDocumentsBeforeQueue(ws);
   if (!documents.ok) return early("environment", documents.message);
   if (documents.findings.length > 0) {
@@ -342,8 +344,6 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     const forkPoint = git(wt, "merge-base", main, "HEAD");
     const scopedNow = forkPoint.ok && timingOf(wt) !== "after" && floorScope(wt, forkPoint.value, "HEAD") !== undefined;
     // reason: the lanes are main's, so a change cannot pick its own (BR-2672); entries in different lanes land side by side (BR-2673, BR-2674, D-174)
-    const laneConfig = laneConfigOf(configAt(ws, main), wt);
-    if (!laneConfig.ok) return early("bad-config", `canon/config.yaml on ${main}: ${laneConfig.error.message}`);
     let lanes: string[] | undefined;
     if (laneConfig.value) {
       if (!forkPoint.ok) return early("environment", `the lanes this landing occupies could not be worked out: ${forkPoint.error.message}`);
