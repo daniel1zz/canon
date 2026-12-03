@@ -1,7 +1,8 @@
+import { cleanRevertWorktrees } from "./revert.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { land } from "../land/land.ts";
 import { dueItems } from "../reminders/agenda.ts";
 import { start, startChore } from "../session/session.ts";
@@ -74,6 +75,42 @@ const changeFile = (root: string, ref: string, change: string) => {
   const path = sh(root, "grep", "-l", `^id: ${change}$`, ref, "--", "canon/changes").split("\n")[0]!.replace(/^[^:]+:/, "");
   return sh(root, "show", `${ref}:${path}`);
 };
+
+test("BR-2536: watcher recovery removes an abandoned registered probe while preserving a live owner's worktree", async () => {
+  const root = await repo();
+  const at = ws(root);
+  const parent = dirname(at.db.db.filename);
+  const stale = join(parent, "revert-999999999-dead");
+  const live = join(parent, `revert-${process.pid}-live`);
+  sh(root, "worktree", "add", "--detach", stale, "main");
+  sh(root, "worktree", "add", "--detach", live, "main");
+  cleanRevertWorktrees(at, quiet);
+  expect(existsSync(stale)).toBe(false);
+  expect(existsSync(live)).toBe(true);
+  expect(sh(root, "worktree", "list", "--porcelain")).not.toContain(stale);
+  expect(events(root, "revert.cleanup")).toHaveLength(1);
+});
+
+test("BR-2535 BR-2536: a fix landing while the old failure is being probed preserves the accepted change and triggers a full test of the repaired tip", async () => {
+  const control = mkdtempSync(join(tmpdir(), "canon-recovery-"));
+  roots.push(control);
+  const started = join(control, "started"), go = join(control, "go");
+  const root = await repo(`case "$PWD" in *revert-*) touch ${started}; while [ ! -e ${go} ]; do sleep 0.05; done;; esac\ngrep -q good value.txt\n`);
+  const bad = await landing(root, "Break the value", { "value.txt": "bad\n" });
+  const running = watch(ws(root), quiet, { now: true });
+  for (let i = 0; i < 600 && !existsSync(started); i++) await Bun.sleep(25);
+  expect(existsSync(started)).toBe(true);
+  writeFileSync(join(root, "value.txt"), "good\n");
+  sh(root, "commit", "-qam", "fix on latest main");
+  const fixed = sh(root, "rev-parse", "main");
+  writeFileSync(go, "");
+  expect((await running).ok).toBe(true);
+  expect(sh(root, "rev-parse", "main")).toBe(fixed);
+  expect(events(root, "land.revert")).toEqual([]);
+  expect(events(root, "revert.fixed").at(-1)?.detail.sha).toBe(fixed);
+  expect(changeFile(root, "main", bad)).toMatch(/^status: done$/m);
+  expect(sh(root, "rev-parse", GREEN_REF)).toBe(fixed);
+});
 
 describe("the background floor after a failure", () => {
   test("BR-2534: a disk-full floor records one environment failure, leaves no flaky files and retests the commit after recovery", async () => {

@@ -1,8 +1,10 @@
+import { processStart } from "../claims/liveness.ts";
+import { processesIn } from "../../kernel/process.ts";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { readConfig, type Config } from "../../invocation/config.ts";
-import { addWorktree, git, pruneWorktrees, removeWorktree } from "../../kernel/git.ts";
+import { addWorktree, git, listWorktreesLocked, pruneWorktrees, removeWorktree } from "../../kernel/git.ts";
 import { touchedClasses } from "../../knowledge/check/design-basis/design-basis.ts";
 import { floorWithReport } from "../land/checks/floor.ts";
 import { REPORT_PLACEHOLDER } from "../verify/report.ts";
@@ -40,7 +42,7 @@ export interface Failure {
   readonly reported: boolean;
 }
 
-type Outcome = { kind: "reverted"; subject: string; revert: string; branch: string | null } | { kind: "skipped"; reason: string };
+type Outcome = { kind: "fixed"; sha: string } | { kind: "reverted"; subject: string; revert: string; branch: string | null } | { kind: "skipped"; reason: string };
 
 const skip = (reason: string): Outcome => ({ kind: "skipped", reason });
 
@@ -55,6 +57,25 @@ export function landingsBetween(ws: Workspace, green: string, tip: string): Land
     if (typeof d.sha === "string" && typeof d.base === "string") bySha.set(d.sha, { subject: r.subject, sha: d.sha, base: d.base });
   }
   return chain.value.split("\n").flatMap((sha) => bySha.get(sha) ?? []);
+}
+
+/** Reclaim only registered probe worktrees whose owner is provably gone and that no process uses. */
+export function cleanRevertWorktrees(ws: Workspace, say: Say): void {
+  const listed = listWorktreesLocked(ws.primary);
+  if (!listed.ok) { say(listed.error.message); return; }
+  const candidates = listed.value.filter((w) => {
+    const match = /^revert-(\d+)-[a-z0-9]+$/.exec(basename(w.path));
+    return dirname(w.path) === dirname(ws.db.db.filename) && match && processStart(Number(match[1])) === null;
+  });
+  if (!candidates.length) return;
+  const occupied = processesIn(candidates.map((w) => w.path));
+  if (!occupied.ok) { say(occupied.error.message); return; }
+  for (const w of candidates) {
+    if (occupied.value.get(w.path)?.length) continue;
+    const removed = removeWorktree(ws.primary, "--force", w.path);
+    if (!removed.ok) { say(`revert cleanup: ${removed.error.message}`); continue; }
+    ws.db.event(ws.actor, "revert.cleanup", null, { worktree: w.path });
+  }
 }
 
 /** A detached worktree at `sha` for the duration of `use`; removed afterwards. */
@@ -187,11 +208,15 @@ async function checkTree(ws: Workspace, dir: string, f: Failure): Promise<string
 }
 
 /** Steps 2 to 4 of BR-2536 once, on main as it is now. */
-async function revertOnce(ws: Workspace, say: Say, f: Failure, l: Landing & { subject: string }): Promise<{ moved: string } | { again: true } | { reason: string }> {
+async function revertOnce(ws: Workspace, say: Say, f: Failure, l: Landing & { subject: string }): Promise<{ moved: string } | { fixed: string } | { again: true } | { reason: string }> {
   const main = ws.config.main;
   const m = git(ws.primary, "rev-parse", "--verify", `refs/heads/${main}^{commit}`);
   if (!m.ok) return { reason: `cannot read ${main}: ${m.error.message}` };
   return atCommit(ws, m.value, async (dir) => {
+    if (m.value !== f.sha && await probeIn(ws, dir, f)) {
+      const tip = git(ws.primary, "rev-parse", `refs/heads/${main}`);
+      return tip.ok && tip.value === m.value ? { fixed: m.value } : { again: true };
+    }
     const rev = git(dir, "revert", "--no-commit", "--no-edit", `${l.base}..${l.sha}`);
     if (!rev.ok) {
       git(dir, "revert", "--abort");
@@ -257,6 +282,11 @@ export async function revertBad(ws: Workspace, say: Say, f: Failure): Promise<Ou
 }
 
 async function locateAndRevert(ws: Workspace, say: Say, f: Failure): Promise<Outcome> {
+  const tip = git(ws.primary, "rev-parse", `refs/heads/${ws.config.main}`);
+  if (tip.ok && tip.value !== f.sha && await probe(ws, f, tip.value, "current main")) {
+    const now = git(ws.primary, "rev-parse", `refs/heads/${ws.config.main}`);
+    if (now.ok && now.value === tip.value) return recovered(ws, say, f, tip.value);
+  }
   const found = await locate(ws, f);
   if (typeof found === "string") return skipped(ws, say, f, found);
   // reason: the landing found is recorded whether or not it can be reverted, so landing knows which lanes it occupied (BR-2535, BR-2677)
@@ -268,6 +298,7 @@ async function locateAndRevert(ws: Workspace, say: Say, f: Failure): Promise<Out
   const l = { ...found, subject: found.subject };
   for (let i = 0; i < 3; i++) {
     const r = await revertOnce(ws, say, f, l);
+    if ("fixed" in r) return recovered(ws, say, f, r.fixed);
     if ("reason" in r) return skipped(ws, say, f, r.reason);
     if ("moved" in r) {
       const branch = await sendBack(ws, l.subject, l.sha, r.moved, f.files, f.log);
@@ -276,6 +307,12 @@ async function locateAndRevert(ws: Workspace, say: Say, f: Failure): Promise<Out
     }
   }
   return skipped(ws, say, f, `${ws.config.main} kept moving while the revert of ${l.subject} was checked`);
+}
+
+function recovered(ws: Workspace, say: Say, f: Failure, sha: string): Outcome {
+  ws.db.event(ws.actor, "revert.fixed", null, { failed_on: f.sha, sha, files: f.files, log: f.log });
+  say(`floor watch: the original failure passes on current main ${sha.slice(0, 9)}; testing its full floor next`);
+  return { kind: "fixed", sha };
 }
 
 function skipped(ws: Workspace, say: Say, f: Failure, reason: string): Outcome {
@@ -287,6 +324,7 @@ function skipped(ws: Workspace, say: Say, f: Failure, reason: string): Outcome {
 
 /** Before a test: revert commits on main with the trailer but no `land.revert` get their branch and event (BR-2536). */
 export async function finishInterrupted(ws: Workspace, say: Say): Promise<void> {
+  cleanRevertWorktrees(ws, say);
   const log = git(ws.primary, "log", "--first-parent", "-n", "200", "--format=%H%x00%B%x1e", `refs/heads/${ws.config.main}`);
   if (!log.ok) return;
   for (const entry of log.value.split("\u001e")) {
