@@ -15,7 +15,7 @@ import { selfProcess, sessionProcess } from "../claims/liveness.ts";
 import { noticeOverlaps } from "../session/overlap.ts";
 import { remindLand } from "../../knowledge/changes/duplicates.ts";
 import type { Change } from "../../knowledge/documents/model.ts";
-import { choreIn, isChore } from "../session/subject.ts";
+import { branchSubject, choreIn, isChore } from "../session/subject.ts";
 import { findDoc } from "../../knowledge/query/query.ts";
 import { readCorpus } from "../../knowledge/documents/read.ts";
 import { setMeta } from "../../knowledge/documents/write.ts";
@@ -98,6 +98,18 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
   // reason: another session's live claim is a claim conflict (recorded as claim.refuse, exit 5), not a landing check (BR-2104).
   if (!renewed.ok) return { kind: "refused", reason: "claimed", message: renewed.error.message };
   const claim = renewed.value;
+  const currentBranch = git(wt, "symbolic-ref", "--quiet", "--short", "HEAD");
+  const change = currentBranch.ok ? branchSubject(currentBranch.value) : undefined;
+  if (change && !isChore(change) && (!claim || claim.subject !== change)) {
+    const delegated = delegation(ws.db, change);
+    const next = delegated && !delegated.ended
+      ? `delegated to ${delegated.worker}; run canon work take ${change} --from ${delegated.worker}, then canon work start ${change}`
+      : `run canon work start ${change}`;
+    const reason = claim ? "claimed" : "no-claim";
+    const message = `${change} has ${claim ? "a different claim in this worktree" : "no claim in this worktree"}; ${next}`;
+    ws.db.event(ws.actor, "land.refuse", change, { reason, message });
+    return { kind: "refused", reason, message };
+  }
   const subject = claim?.subject ?? identity.value ?? null;
   // A previous landing from this worktree that was killed leaves no event; it is said and cleaned up first (BR-2309, D-58).
   const recovered = settleInterrupted(ws, say);

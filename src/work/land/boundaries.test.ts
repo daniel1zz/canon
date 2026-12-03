@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { claims, takeClaim } from "../claims/claims.ts";
+import { claims, takeClaim, releaseOwnClaim } from "../claims/claims.ts";
 import { enqueue, finishEntry, heartbeat, tryTurn } from "./queue/queue.ts";
 import { start } from "../session/session.ts";
 import { land } from "./land.ts";
@@ -15,6 +15,26 @@ const TIMED = 30_000;
 describe("boundaries record and clean up", () => {
   const events = (root: string, kind: string) =>
     ws(root).db.db.query<{ subject: string | null; detail: string }, [string]>("SELECT subject, detail FROM events WHERE kind = ? ORDER BY id").all(kind);
+
+  test("BR-2685: a change without a claim retains its identity and refuses before hooks or queueing; a dead delegation names take and start", async () => {
+    for (const delegated of [false, true]) {
+      const root = project();
+      writeFileSync(join(root, "canon/config.yaml"), "floor: 'true'\ntests: []\nhooks:\n  before_land: touch hook-ran\n");
+      sh(root, "commit", "-qam", "hook marker");
+      const c = startNew(root, "Lost worker");
+      const at = ws(c.worktree);
+      releaseOwnClaim(at.db, c.change, c.worktree, at.actor);
+      if (delegated) at.db.db.query("INSERT INTO delegations(subject, worker, owner, revision, epoch, manifest, task_hash) VALUES (?, 'w1', ?, 'revision', 1, '[]', 'task')").run(c.change, at.actor);
+      const r = await land(at, FAST, quiet);
+      expect(r).toMatchObject({ kind: "refused", reason: "no-claim" });
+      if (r.kind !== "refused") throw new Error("expected refusal");
+      expect(r.message).toContain(`canon work start ${c.change}`);
+      if (delegated) expect(r.message).toContain(`canon work take ${c.change} --from w1`);
+      expect(existsSync(join(c.worktree, "hook-ran"))).toBe(false);
+      expect(events(root, "queue.enter")).toHaveLength(0);
+      expect(events(root, "land.refuse").at(-1)?.subject).toBe(c.change);
+    }
+  }, TIMED);
 
   test("BR-2026: early land refusals and a refused claim are recorded with their reason", async () => {
     const root = project();
