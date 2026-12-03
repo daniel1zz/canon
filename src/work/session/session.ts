@@ -1,5 +1,5 @@
 import { parseDocFile } from "../../knowledge/documents/docfile.ts";
-import { existsSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, statSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { choreOffMain, isChore, normalizeSubject, branchSubject } from "./subject.ts";
 import { tmpdir } from "node:os";
@@ -337,7 +337,7 @@ export function corpusOf(ws: Workspace, ref: string, subject?: string): Result<C
     if (subject && !findDoc(read.corpus, subject)) {
       for (const problem of read.problems) {
         const file = join(root, problem.path);
-        if (!existsSync(file)) continue;
+        if (!existsSync(file) || !statSync(file).isFile()) continue;
         const parsed = parseDocFile(readFileSync(file, "utf8"), problem.path);
         const matches = parsed.ok && parsed.value.meta.id === subject;
         if (matches || basename(problem.path) === subject + ".md" || basename(problem.path).startsWith(subject + "-")) {
