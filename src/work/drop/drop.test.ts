@@ -102,12 +102,18 @@ describe("dropping a change", () => {
     const root = project();
     ignoring(root);
     const deps = released(startNew(root, "Deps only"));
+    const depsOwner = ws(deps.worktree);
+    expect(takeClaim(depsOwner.db, deps.change, deps.worktree, depsOwner.actor).ok).toBe(true);
     expect((await land(ws(deps.worktree), FAST, quiet)).kind).toBe("landed");
+    released(deps);
     mkdirSync(join(deps.worktree, "node_modules"), { recursive: true });
     writeFileSync(join(deps.worktree, "node_modules/i.js"), "1\n");
     expect(drop(ws(root), deps.change, quiet)).toMatchObject({ ok: true, value: { archive: null } });
     const secret = released(startNew(root, "Has env"));
+    const secretOwner = ws(secret.worktree);
+    expect(takeClaim(secretOwner.db, secret.change, secret.worktree, secretOwner.actor).ok).toBe(true);
     expect((await land(ws(secret.worktree), FAST, quiet)).kind).toBe("landed");
+    released(secret);
     writeFileSync(join(secret.worktree, ".env"), "TOKEN=1\n");
     const r = drop(ws(root), secret.change, quiet);
     if (!r.ok || !r.value.archive) throw new Error("expected an archive");
