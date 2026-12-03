@@ -258,7 +258,7 @@ describe("batched landings", () => {
     expect(floorRuns()).toBe(0);
   }, TIMED);
 
-  test("BR-2173 BR-2377 BR-2378: a member its own steps refuse leaves the batch alone; the others land together under one floor, and it is judged again on its own turn", async () => {
+  test("BR-2014 BR-2173 BR-2377: a member with a document finding refuses before queueing and the valid changes share one floor", async () => {
     const { root, floorRuns } = batchProject();
     const a = startNew(root, "A");
     commitFile(a.worktree, "a.txt", "a\n");
@@ -268,17 +268,16 @@ describe("batched landings", () => {
     sh(b.worktree, "commit", "-qam", "dangling");
     const c = startNew(root, "C");
     commitFile(c.worktree, "c.txt", "c\n");
-    const { out, said } = await landTogether(root, [a.worktree, b.worktree, c.worktree]);
+    const { out } = await landTogether(root, [a.worktree, b.worktree, c.worktree]);
     expect(out.map((o) => (o.kind === "refused" ? o.reason : o.kind))).toEqual(["landed", "check", "landed"]);
-    expect(said[0]!.some((m) => m.startsWith(`batch: ${b.change} was refused in the batch (check); it goes back to the queue, the others go on`))).toBe(true);
+    expect(evs(root, "queue.enter").some((e) => e.subject === b.change)).toBe(false);
     const oks = landOks(root);
     expect(oks.find((o) => o["subject"] === c.change)!["batched_by"]).toBeDefined();
     expect(floorRuns()).toBe(1); // A and C together; B's own landing is refused by canon check before its floor (BR-2014)
     expect(ws(root).db.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM events WHERE kind = 'batch.fail'").get()?.n).toBe(0);
-    expect(ws(root).db.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM events WHERE kind = 'batch.drop'").get()?.n).toBe(1);
-    const bid = entryId(root, b.worktree);
-    expect(evs(root, "batch.drop")).toEqual([{ subject: b.change, entry: bid, leader: entryId(root, a.worktree), reason: "steps", step: "check" }]);
-    expect(evs(root, "batch.end")).toEqual([{ subject: a.change, entry: entryId(root, a.worktree), leader: "landed", landed: [entryId(root, c.worktree)], sent_back: [{ entry: bid, reason: "steps" }], floors: 1 }]);
+    expect(ws(root).db.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM events WHERE kind = 'batch.drop'").get()?.n).toBe(0);
+    expect(evs(root, "batch.drop")).toEqual([]);
+    expect(evs(root, "batch.end")).toEqual([{ subject: a.change, entry: entryId(root, a.worktree), leader: "landed", landed: [entryId(root, c.worktree)], sent_back: [], floors: 1 }]);
   }, TIMED);
 
   test("BR-2173 BR-2106 BR-2378: a member whose worktree changes during the batch goes back to the queue; the leader is tested again without it and lands", async () => {
