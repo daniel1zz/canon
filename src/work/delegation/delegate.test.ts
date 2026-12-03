@@ -126,3 +126,18 @@ test("BR-2497: invalid actors, names, missing or closed changes and other primar
   const file = join(f.worktree, f.changePath); writeFileSync(file, readFileSync(file, "utf8").replace("status: open", "status: done")); commit(f.worktree);
   expect(dispatch(f.root, f.change).code).toBe(3); expect(record(f.root, f.change)).toBeUndefined();
 });
+
+test("BR-2292: start and delegate report a malformed advances field on the change branch instead of claiming it is missing", () => {
+  const f = fixture();
+  const file = join(f.worktree, f.changePath);
+  writeFileSync(file, readFileSync(file, "utf8").replace(/advances:.*\n/, "advances: R-13/S3\n"));
+  commit(f.worktree);
+  for (const args of [["work", "start", f.change], ["work", "delegate", f.change, "--to", "w1"]]) {
+    const r = canon(f.root, "agent:s1", ...args);
+    expect(r.code).toBe(2);
+    expect(r.text).toContain(f.changePath);
+    expect(r.text).toContain("advances");
+    expect(r.text).toContain("list");
+    expect(r.text).not.toContain("does not exist");
+  }
+});

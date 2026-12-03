@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { parseDocFile } from "../../knowledge/documents/docfile.ts";
+import { existsSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { choreOffMain, isChore, normalizeSubject, branchSubject } from "./subject.ts";
 import { tmpdir } from "node:os";
@@ -112,7 +113,7 @@ export function start(ws: Workspace, target: { change: string } | { title: strin
   let fresh = false;
   let remind = false;
   let rules: readonly string[] = [];
-  const onMain = mainCorpus(ws);
+  const onMain = corpusOf(ws, ws.config.main, "change" in target ? target.change.toUpperCase() : undefined);
   if (!onMain.ok) return onMain;
   let existing: { branch: string; worktree: string | undefined } | undefined;
   if ("change" in target) {
@@ -316,7 +317,7 @@ export function changeOffMain(ws: Workspace, id: string): Result<{ doc: Change; 
   if (branches.length === 0) return ok(undefined);
   if (branches.length > 1) return err("invalid", `${id} has more than one branch (${branches.join(", ")}); remove the stray ones with \`canon work drop\` first`);
   const branch = branches[0]!;
-  const corpus = corpusOf(ws, branch);
+  const corpus = corpusOf(ws, branch, id);
   if (!corpus.ok) return corpus;
   const doc = findDoc(corpus.value, id);
   if (!doc || doc.kind !== "change") return ok(undefined);
@@ -326,12 +327,27 @@ export function changeOffMain(ws: Workspace, id: string): Result<{ doc: Change; 
 }
 
 /** The corpus as committed on a branch, or as it stands in the worktree that has the branch checked out. */
-export function corpusOf(ws: Workspace, ref: string): Result<Corpus> {
+export function corpusOf(ws: Workspace, ref: string, subject?: string): Result<Corpus> {
   const main = ref;
   const wts = listWorktreesLocked(ws.primary);
   if (!wts.ok) return wts;
   const holder = wts.value.find((w) => w.branch === main);
-  if (holder) return ok(readCorpus(holder.path, ws.config.types, ws.config).corpus);
+  const readAt = (root: string): Result<Corpus> => {
+    const read = readCorpus(root, ws.config.types, ws.config);
+    if (subject && !findDoc(read.corpus, subject)) {
+      for (const problem of read.problems) {
+        const file = join(root, problem.path);
+        if (!existsSync(file)) continue;
+        const parsed = parseDocFile(readFileSync(file, "utf8"), problem.path);
+        const matches = parsed.ok && parsed.value.meta.id === subject;
+        if (matches || basename(problem.path) === subject + ".md" || basename(problem.path).startsWith(subject + "-")) {
+          return err("invalid", `${problem.path} on ${ref}: ${problem.message}`);
+        }
+      }
+    }
+    return ok(read.corpus);
+  };
+  if (holder) return readAt(holder.path);
   // reason: a ref git cannot read (no such branch, missing objects) is an environment failure, exit 4; only a
   // readable ref without canon/ reads as an empty corpus (BR-2022, issue #77).
   const readable = git(ws.primary, "rev-parse", "--verify", "--quiet", `${main}^{commit}`);
@@ -346,7 +362,7 @@ export function corpusOf(ws: Workspace, ref: string): Result<Corpus> {
       const tar = Bun.spawnSync(["tar", "-x", "-C", dir], { stdin: archive.stdout, stderr: "pipe" });
       if (tar.exitCode !== 0) return err("io", `cannot read canon/ from ${main}: ${tar.stderr.toString().trim()}`);
     }
-    return ok(readCorpus(dir, ws.config.types, ws.config).corpus);
+    return readAt(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

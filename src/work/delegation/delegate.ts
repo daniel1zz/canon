@@ -49,7 +49,7 @@ export function configAt(ws: Workspace, revision: string): Record<string, unknow
 export const designPathsOf = (ws: Workspace, config: Record<string, unknown>): Result<readonly string[]> => delegationKeys.designPaths.read(config.design_paths ?? [], { root: ws.primary, raw: config });
 
 function changeAt(ws: Workspace, revision: string, subject: string): Result<{ corpus: Corpus; change: Change }> {
-  const corpus = corpusOf(ws, revision);
+  const corpus = corpusOf(ws, revision, subject);
   if (!corpus.ok) return corpus;
   const change = corpus.value.docs.find((d): d is Change => d.id === subject && d.kind === "change");
   return change ? ok({ corpus: corpus.value, change }) : err("not_found", `${subject} does not exist`);
