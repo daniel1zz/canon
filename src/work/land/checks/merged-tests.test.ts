@@ -79,7 +79,7 @@ test("BR-2014 BR-2015: a conflicting candidate defers document findings to the n
   const root = fixture(false);
   const c = startNew(root, "Conflicting candidate");
   writeFileSync(join(c.worktree, "app.txt"), "branch version\n");
-  const change = join(c.worktree, "canon/changes", `${c.change}.md`);
+  const change = join(c.worktree, "canon/changes", readdirSync(join(c.worktree, "canon/changes")).find((f) => f.startsWith(c.change))!);
   writeFileSync(change, readFileSync(change, "utf8") + "\nMissing reference BR-999999.\n");
   sh(c.worktree, "commit", "-qam", "branch edits");
   const before = sh(c.worktree, "rev-parse", "HEAD");
