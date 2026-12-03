@@ -89,3 +89,10 @@ export function repeatedRefusal(db: CoordDb, subject: string | null, now: Refuse
   }
   return { event: last.id, at: last.at, reason: d.reason, message: d.message ?? "" };
 }
+
+
+/** Document findings are decided before expensive tests; report-dependent findings are checked after those tests. */
+export function checkDocuments(ws: Workspace, wt: string, main: string): ReturnType<typeof checkNow> {
+  const checked = checkNow(ws, wt, main);
+  return checked.ok ? { ok: true, findings: checked.findings.filter((f) => f.rule !== "test-report-missing" && f.rule !== "rule-untested") } : checked;
+}

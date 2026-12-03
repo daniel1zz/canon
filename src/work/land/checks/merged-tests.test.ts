@@ -50,6 +50,25 @@ async function edit(root: string, title: string, line: string, where: "top" | "e
 
 const rowsFor = (root: string, path: string) => ws(root).db.db.query<{ blob: string; source: string }, [string]>("SELECT blob, source FROM test_reports WHERE path = ?").all(path);
 
+test("BR-2014 BR-2381: a document error refuses before missing-report tests, selected tests, hooks and queueing", async () => {
+  const root = fixture(false);
+  writeFileSync(join(root, "canon/config.yaml"), readFileSync(join(root, "canon/config.yaml"), "utf8") + 'hooks:\n  before_land: "touch hook-ran"\n');
+  sh(root, "commit", "-qam", "hook");
+  const c = await edit(root, "Bad document", "# changed", "end", false);
+  const path = join(c.worktree, "canon/changes", readdirSync(join(c.worktree, "canon/changes")).find((f) => f.startsWith(c.change + "-") || f === c.change + ".md")!);
+  writeFileSync(path, readFileSync(path, "utf8") + "\nMissing reference BR-999999.\n");
+  sh(c.worktree, "add", "-A");
+  sh(c.worktree, "commit", "-qm", "bad reference");
+  writeFileSync(join(c.worktree, "t/x.sh"), readFileSync(join(c.worktree, "t/x.sh"), "utf8") + "touch test-ran\n");
+  sh(c.worktree, "commit", "-qam", "test marker");
+  const r = await canonIn(c.worktree, "work", "land");
+  expect(r.code).toBe(1);
+  expect(r.out + r.err).toContain("ref-dangling");
+  expect(readdirSync(c.worktree)).not.toContain("hook-ran");
+  expect(readdirSync(c.worktree)).not.toContain("test-ran");
+  expect(rowsFor(root, "t/x.sh")).toEqual([]);
+}, TIMED);
+
 describe("a rebase that merges main's edits into a tested test file (#152)", () => {
   test("BR-2381: without main moving, an unchanged selected test can refuse a source-only landing", async () => {
     const root = fixture(false);

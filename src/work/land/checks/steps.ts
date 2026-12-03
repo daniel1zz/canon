@@ -1,3 +1,4 @@
+import { checkDocuments } from "../repeat.ts";
 import { hasLessons, LESSONS_SECTION } from "../../../knowledge/documents/templates.ts";
 import { metaAt } from "../../execution/landing.ts";
 import { runSelectCommand } from "../../verify/select-command.ts";
@@ -180,6 +181,9 @@ type TreeInput = Pick<ChangeInput, "wt" | "main" | "running">;
 async function treeFor(ws: Workspace, say: Say, v: TreeInput): Promise<Tree | StepFailure> {
   const { wt } = v;
   const refuse = (reason: StepFailure["reason"], message: string): StepFailure => ({ ok: false, reason, message });
+  const documents = checkDocuments(ws, wt, v.main);
+  if (!documents.ok) return refuse("environment", documents.message);
+  if (documents.findings.length > 0) return { ok: false, reason: "check", message: `canon check: ${documents.findings.length} document finding(s)`, findings: documents.findings };
   const read = readCorpus(wt, ws.config.types, ws.config);
   const testsFound = testFilesFor(wt, ws.config);
   if (!testsFound.ok) return refuse("check", testsFound.error.message);
