@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { processOf } from "../claims/liveness.ts";
-import { claims } from "../claims/claims.ts";
+import { claims, takeClaim } from "../claims/claims.ts";
 import { drop } from "./drop.ts";
 import { writeSchemaFile } from "../../invocation/reference/reference.ts";
 import { hang, FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
@@ -67,7 +67,10 @@ describe("dropping a change", () => {
   test("BR-2064: a fully landed change is dropped at once without an archive: worktree, branch, claim and handoff go", async () => {
     const root = project();
     const s = released(startNew(root, "Landed"));
+    const at = ws(s.worktree);
+    expect(takeClaim(at.db, s.change, s.worktree, at.actor).ok).toBe(true);
     expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    released(s);
     const r = drop(ws(root, "agent:a"), s.change, quiet);
     expect(r.ok && r.value.archive).toBe(null);
     expect(existsSync(s.worktree)).toBe(false);
@@ -81,7 +84,10 @@ describe("dropping a change", () => {
   test("BR-2064: a branch without a worktree is dropped when all its commits are on main; inside the worktree or with nothing there it is refused", async () => {
     const root = project();
     const s = released(startNew(root, "Branch only"));
+    const at = ws(s.worktree);
+    expect(takeClaim(at.db, s.change, s.worktree, at.actor).ok).toBe(true);
     expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    released(s);
     const inside = drop(ws(s.worktree), s.change, quiet);
     expect(!inside.ok && inside.error.code).toBe("invalid");
     sh(root, "worktree", "remove", s.worktree);
@@ -114,7 +120,10 @@ describe("dropping a change", () => {
     writeFileSync(join(root, "canon/config.yaml"), "floor: test ! -e FAIL\ntests: []\nregenerable: [node_modules]\n");
     sh(root, "commit", "-qam", "regenerable");
     const s = released(startNew(root, "Schema only"));
+    const at = ws(s.worktree);
+    expect(takeClaim(at.db, s.change, s.worktree, at.actor).ok).toBe(true);
     expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    released(s);
     const w = writeSchemaFile(s.worktree);
     if (!w.ok) throw new Error(w.error.message);
     expect(drop(ws(root), s.change, quiet)).toMatchObject({ ok: true, value: { archive: null } });
@@ -147,7 +156,10 @@ describe("dropping a change", () => {
   test("BR-2064: a worktree another process is in is not dropped or archived, landed or not: exit 5 naming the pid", async () => {
     const root = project();
     const s = released(startNew(root, "Busy"));
+    const at = ws(s.worktree);
+    expect(takeClaim(at.db, s.change, s.worktree, at.actor).ok).toBe(true);
     expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    released(s);
     const unlanded = released(withCommit(root, "Busy and unlanded"));
     for (const t of [s, unlanded]) {
       const proc = hang({ cwd: t.worktree });
@@ -168,7 +180,10 @@ describe("dropping a change", () => {
   test.skipIf(process.platform === "linux")("BR-2064: while drop runs the change is held: a start arriving meanwhile is refused with exit 5", async () => {
     const root = project();
     const s = released(startNew(root, "Racing"));
-    expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed"); // the change is open on main
+    const at = ws(s.worktree);
+    expect(takeClaim(at.db, s.change, s.worktree, at.actor).ok).toBe(true);
+    expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    released(s); // the change is open on main
     writeFileSync(join(s.worktree, "wip.txt"), "wip\n");
     sh(s.worktree, "add", "wip.txt");
     sh(s.worktree, "commit", "-qm", "wip");
@@ -194,7 +209,10 @@ describe("dropping a change", () => {
   test.skipIf(process.platform === "linux")("BR-2064 BR-2026: when processes cannot be listed nothing is deleted, the error is an environment failure, and a drop.refuse is written", async () => {
     const root = project();
     const s = released(startNew(root, "No lsof"));
+    const at = ws(s.worktree);
+    expect(takeClaim(at.db, s.change, s.worktree, at.actor).ok).toBe(true);
     expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    released(s);
     const bin = mkdtempSync(join(tmpdir(), "canon-nolsof-"));
     writeFileSync(join(bin, "lsof"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const path = process.env["PATH"];
@@ -362,7 +380,10 @@ describe("dropping a change", () => {
   test("BR-2064: through the CLI a lower-case id is dropped as its upper-case change, and a change still open on main gets the canon change drop hint", async () => {
     const root = project();
     const s = released(startNew(root, "Open on main"));
-    expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed"); // without --finish: still open on main
+    const at = ws(s.worktree);
+    expect(takeClaim(at.db, s.change, s.worktree, at.actor).ok).toBe(true);
+    expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    released(s); // without --finish: still open on main
     const r = canon(root, "agent:a", "work", "drop", s.change.toLowerCase());
     expect(r.code).toBe(0);
     expect(r.out).toContain(`dropped ${s.change}`);
@@ -385,7 +406,10 @@ describe("dropping a change", () => {
   test("BR-2064: through the CLI a drop arriving while the same human's clean removes the change is refused with exit 5", async () => {
     const root = project();
     const s = released(startNew(root, "Cleaned"));
+    const at = ws(s.worktree);
+    expect(takeClaim(at.db, s.change, s.worktree, at.actor).ok).toBe(true);
     expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    released(s);
     // clean deletes the branch while it still holds the change: the moment another terminal runs drop.
     const out = join(mkdtempSync(join(tmpdir(), "canon-cleandrop-")), "drop-exit");
     const hook = join(root, ".git", "hooks", "reference-transaction");
