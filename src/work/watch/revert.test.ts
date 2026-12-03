@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { land } from "../land/land.ts";
 import { dueItems } from "../reminders/agenda.ts";
 import { start, startChore } from "../session/session.ts";
-import { project, quiet, sh, startNew, ws } from "../testkit.ts";
+import { hang, project, quiet, sh, startNew, ws } from "../testkit.ts";
 import { redMain, startFixMain } from "./redmain.ts";
 import { GREEN_REF, watch } from "./watch.ts";
 
@@ -82,11 +82,17 @@ test("BR-2536: watcher recovery removes an abandoned registered probe while pres
   const parent = dirname(at.db.db.filename);
   const stale = join(parent, "revert-999999999-dead");
   const live = join(parent, `revert-${process.pid}-live`);
+  const used = join(parent, "revert-999999998-used");
   sh(root, "worktree", "add", "--detach", stale, "main");
   sh(root, "worktree", "add", "--detach", live, "main");
+  sh(root, "worktree", "add", "--detach", used, "main");
+  const child = hang({ cwd: used });
   cleanRevertWorktrees(at, quiet);
   expect(existsSync(stale)).toBe(false);
   expect(existsSync(live)).toBe(true);
+  expect(existsSync(used)).toBe(true);
+  child.kill();
+  await child.exited;
   expect(sh(root, "worktree", "list", "--porcelain")).not.toContain(stale);
   expect(events(root, "revert.cleanup")).toHaveLength(1);
 });

@@ -94,7 +94,7 @@ flowchart LR
   F --> H[after_land 后台]
   F --> I[floor watch 后台] -->|通过| J[after_green]
   I -->|重跑通过| J
-  I -->|没通过| N[定位并撤回 退回分支]
+  I -->|没通过| N[验证最新主干的故障症状 定位并撤回]
   N -->|撤回不了| K[fix-main 变更向前修]
 ```
 
