@@ -195,7 +195,7 @@ describe("batched landings", () => {
     expect(evs(root, "batch.end")).toMatchObject([{ leader: "refused", reason: "floor", landed: [], floors: 2 }]);
   }, TIMED);
 
-  test("BR-2173 BR-2378 BR-2377: a leader its own steps refuse sends every member back as leader-refused and ends the batch refused with that step", async () => {
+  test("BR-2014 BR-2173 BR-2378: a leader with a document finding refuses before forming a batch and the next entry lands", async () => {
     const { root } = batchProject();
     const a = startNew(root, "Dangling leader");
     const file = sh(a.worktree, "ls-files", "canon/changes").split("\n").find((f) => f.includes(a.change))!;
@@ -205,8 +205,8 @@ describe("batched landings", () => {
     commitFile(b.worktree, "b.txt", "b\n");
     const { out } = await landTogether(root, [a.worktree, b.worktree]);
     expect(out.map((o) => (o.kind === "refused" ? o.reason : o.kind))).toEqual(["check", "landed"]);
-    expect(evs(root, "batch.drop").map((d) => [d["entry"], d["reason"]])).toEqual([[entryId(root, b.worktree), "leader-refused"]]);
-    expect(evs(root, "batch.end")).toMatchObject([{ leader: "refused", reason: "check", landed: [] }]);
+    expect(evs(root, "batch.drop")).toEqual([]);
+    expect(evs(root, "batch.start")).toEqual([]);
   }, TIMED);
 
   test("BR-2173 BR-2378 BR-2377: a leader whose worktree changes during the batch is refused as moved-during-land, and the member is leader-refused, not main-not-moved", async () => {

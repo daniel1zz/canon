@@ -33,7 +33,7 @@ import { forgetEnded } from "../verify/stop-groups.ts";
 import { landingGroups, type LandOptions, type LandOutcome, type Running } from "./outcome.ts";
 import { stopGroupsSync, TERM_WAIT_MS } from "../verify/stop-groups.ts";
 import { changesIn, ownDiffId, rebaseInProgress } from "./worktree-state.ts";
-import { checkDocuments, checkNow, CONTENT_REASONS, contentTree, repeatedRefusal } from "./repeat.ts";
+import { checkDocumentsBeforeQueue, checkNow, CONTENT_REASONS, contentTree, repeatedRefusal } from "./repeat.ts";
 import { counted, isSubagent, refusalsInARow, STALL_LIMIT, stallAdvice, stalled } from "./stall.ts";
 import { keptNote, lostTurn, predictedConflicts, priorityNow, waitPollMs } from "./queue/wait.ts";
 import { removeReviewTree } from "./checks/review-tree.ts";
@@ -189,7 +189,7 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     }
   }
 
-  const documents = checkDocuments(ws, wt, main);
+  const documents = checkDocumentsBeforeQueue(ws);
   if (!documents.ok) return early("environment", documents.message);
   if (documents.findings.length > 0) {
     const message = `canon check: ${documents.findings.length} document finding(s)`;

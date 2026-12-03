@@ -1,3 +1,4 @@
+import { reviewTree } from "./checks/review-tree.ts";
 import { checkPolicyOf } from "../../knowledge/check/config-keys.ts";
 import { configAt } from "../delegation/delegate.ts";
 import { git } from "../../kernel/git.ts";
@@ -5,7 +6,7 @@ import type { CoordDb } from "../db.ts";
 import type { Workspace } from "../workspace.ts";
 import { closeSubject } from "./finish/finish.ts";
 import { changeIdsOnBranches } from "../session/inflight.ts";
-import { readConfig } from "../../invocation/config.ts";
+import { readWorkConfig } from "../workspace.ts";
 import { check, type Finding } from "../../knowledge/check/check.ts";
 import { reportsFor } from "../verify/changes.ts";
 import { backlogAt } from "../../knowledge/documents/backlog.ts";
@@ -45,7 +46,7 @@ export function checkNow(ws: Workspace, wt: string, main: string): { ok: true; f
   const read = readCorpus(wt, ws.config.types, ws.config);
   const tests = testFilesFor(wt, ws.config);
   if (!tests.ok) return { ok: false, message: tests.error.message };
-  const landing = readConfig(wt);
+  const landing = readWorkConfig(wt);
   if (!landing.ok) return { ok: false, message: landing.error.message };
   const onBranches = changeIdsOnBranches(ws);
   if (!onBranches.ok) return { ok: false, message: onBranches.error.message };
@@ -95,4 +96,26 @@ export function repeatedRefusal(db: CoordDb, subject: string | null, now: Refuse
 export function checkDocuments(ws: Workspace, wt: string, main: string): ReturnType<typeof checkNow> {
   const checked = checkNow(ws, wt, main);
   return checked.ok ? { ok: true, findings: checked.findings.filter((f) => f.rule !== "test-report-missing" && f.rule !== "rule-untested") } : checked;
+}
+
+
+/** Check the prospective combined tree before queueing so files supplied by newer main commits are visible. */
+export function checkDocumentsBeforeQueue(ws: Workspace): ReturnType<typeof checkNow> {
+  const head = git(ws.root, "rev-parse", "HEAD");
+  const main = git(ws.root, "rev-parse", ws.config.main);
+  if (!head.ok || !main.ok) return { ok: false, message: !head.ok ? head.error.message : !main.ok ? main.error.message : "" };
+  if (git(ws.root, "merge-base", "--is-ancestor", main.value, head.value).ok) return checkDocuments(ws, ws.root, ws.config.main);
+  const merged = git(ws.root, "merge-tree", "--write-tree", main.value, head.value);
+  // Conflicts are reported by the normal rebase. A partial merge cannot provide a document verdict.
+  if (!merged.ok) return { ok: true, findings: [] };
+  const commit = git(ws.root, "-c", "user.name=canon", "-c", "user.email=canon@localhost", "commit-tree", merged.value, "-p", main.value, "-p", head.value, "-m", "Temporary document preflight");
+  if (!commit.ok) return { ok: false, message: commit.error.message };
+  const temp = reviewTree(ws, { groups: new Set() }, commit.value);
+  const dir = temp.get();
+  if (!dir.ok) return { ok: false, message: dir.error.message };
+  try {
+    return checkDocuments(ws, dir.value, ws.config.main);
+  } finally {
+    temp.release();
+  }
 }

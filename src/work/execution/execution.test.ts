@@ -644,7 +644,7 @@ describe("wording-only edits (BR-2243, BR-2239)", () => {
     landedUnverified(root, s.change, br(1), await land(ws(s.worktree), FINISH, c.say), c.lines);
   }, TIMED);
 
-  test("BR-2243: a rule moved to a subdomain with only its statement changed still finds its earlier version", async () => {
+  test("BR-2014 BR-2243: preflight sees the domain main added while a rule moved to a subdomain still finds its earlier version", async () => {
     const { root, s } = await wordingProject((r) => reviewing(r, `{"verdict":"ok","findings":[],"wording":{"${br(1)}":"wording"}}`));
     // reason: the subdomain is not what this case is about; on main it is not a domain the change adds (BR-2446)
     mkdirSync(join(root, "canon/rules/billing/refunds"), { recursive: true });
