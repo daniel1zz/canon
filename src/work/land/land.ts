@@ -391,6 +391,8 @@ function waitWhileLocked(ws: Workspace, entry: number, say: Say): true {
 
 async function queueAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Promise<LandOutcome> {
   const wt = ws.root;
+  // reason: document preflight may outlast a short lease; refresh before the first queued await (BR-2108).
+  keepClaim(ws.db, wt, ws.actor, ws.config.claimLeaseMs);
   // The claim stays renewed for as long as this landing waits and runs, so it cannot expire under it (BR-2108).
   const keep = setInterval(() => keepClaim(ws.db, wt, ws.actor, ws.config.claimLeaseMs), Math.min(60_000, Math.max(50, ws.config.claimLeaseMs / 3)));
   try {

@@ -66,7 +66,7 @@ describe("lessons when a change closes", () => {
 });
 
 describe("the claim during a landing", () => {
-  test("BR-2108: a landing that waits longer than the lease keeps its claim renewed, so no one takes it meanwhile", async () => {
+  test("BR-2108: queue entry refreshes a lease spent in preflight and keeps renewing through a longer wait", async () => {
     const root = project();
     writeFileSync(join(root, "canon/config.yaml"), "floor: \"true\"\ntests: []\nclaim_lease_hours: 0.0003\n"); // about 1 s
     sh(root, "commit", "-qam", "tiny lease");
