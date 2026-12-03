@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { reviewTree } from "./checks/review-tree.ts";
 import { checkPolicyOf } from "../../knowledge/check/config-keys.ts";
 import { configAt } from "../delegation/delegate.ts";
@@ -46,7 +48,7 @@ export function checkNow(ws: Workspace, wt: string, main: string): { ok: true; f
   const read = readCorpus(wt, ws.config.types, ws.config);
   const tests = testFilesFor(wt, ws.config);
   if (!tests.ok) return { ok: false, message: tests.error.message };
-  const landing = readWorkConfig(wt);
+  const landing = readWorkConfig(existsSync(join(wt, "canon/config.yaml")) ? wt : ws.root);
   if (!landing.ok) return { ok: false, message: landing.error.message };
   const onBranches = changeIdsOnBranches(ws);
   if (!onBranches.ok) return { ok: false, message: onBranches.error.message };

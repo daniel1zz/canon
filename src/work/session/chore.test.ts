@@ -209,6 +209,7 @@ test("BR-2458: a chore deleting config retries with the current custom main floo
   writeFileSync(join(a.worktree, "FAIL"), "x\n");
   sh(a.worktree, "add", "FAIL");
   sh(a.worktree, "commit", "-qm", "remove config");
+  sh(root, "commit", "--allow-empty", "-qm", "main advanced before config deletion");
   const failed = cli(a.worktree, "chore", "land");
   expect([failed.exitCode, failed.stderr.toString()]).toEqual([1, expect.stringContaining("floor")]);
   expect(failed.stderr.toString()).toContain("floor");
