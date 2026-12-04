@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FAST, project, quiet, sh, startNew, waitFor, ws } from "../testkit.ts";
@@ -260,5 +260,31 @@ test("BR-2616 BR-2172 BR-2173: in a batch each gated change's approval is checke
     // reason: a member refused in the leader's batch goes back to the queue and is refused on its own turn (BR-2173); the batch ran
     const drops = other.db.db.query<{ subject: string | null; detail: string }, []>("SELECT subject, detail FROM events WHERE kind = 'batch.drop'").all().map((e) => ({ subject: e.subject, ...(JSON.parse(e.detail) as { reason: string; step?: string }) }));
     expect(drops).toEqual([expect.objectContaining(revoked === "member" ? { subject: b.change, reason: "steps", step: "owner-gate" } : { subject: b.change, reason: "leader-refused" })]);
+  }
+});
+
+test("BR-2616 BR-2634: an approval the owner withdraws while the landing's floor runs refuses it just before main moves, main unchanged; one not withdrawn lands", async () => {
+  for (const revoke of [true, false]) {
+    const f = gated();
+    const sync = mkdtempSync(join(tmpdir(), "canon-floor-sync-"));
+    roots.push(sync);
+    // reason: the floor holds until the test says go, so the answer lands while it runs, after the turn's own checks
+    writeFileSync(join(sync, "floor.sh"), `touch ${sync}/started\ni=0; while [ ! -e ${sync}/go ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\n`);
+    writeFileSync(join(f.root, "canon/config.yaml"), `floor: "sh ${join(sync, "floor.sh")}"\ntests: []\nreview: none\n`);
+    sh(f.root, "commit", "-qam", "holding floor");
+    // reason: the landing runs the floor its worktree's config names
+    sh(f.worktree, "rebase", "-q", "main");
+    answered(f.root, `approve ${f.change}: 设计稿?`, "批准");
+    const before = sh(f.root, "rev-parse", "main");
+    const pending = land(ws(f.worktree, "agent:s1"), { ...FAST, finish: true, timeoutMs: 60_000 }, quiet);
+    await waitFor("floor running", () => existsSync(join(sync, "started")), 40_000);
+    if (revoke) answered(f.root, `approve ${f.change}: 设计稿?`, "不批准");
+    writeFileSync(join(sync, "go"), "");
+    const r = await pending;
+    if (revoke) {
+      expect(r).toMatchObject({ kind: "refused", reason: "owner-gate" });
+      expect(r.kind === "refused" && r.message).toContain('answered "不批准"');
+      expect(sh(f.root, "rev-parse", "main")).toBe(before);
+    } else expect(r).toMatchObject({ kind: "landed", finished: true });
   }
 });

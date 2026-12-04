@@ -356,35 +356,37 @@ describe("the gate (BR-2676)", () => {
     expect(events(root, "gate.stale")).toEqual([]);
   });
 
-  test("BR-2676 BR-2616: an owner approval revoked while the lane command runs refuses the landing in the gate; main does not move", async () => {
-    const { root, sync } = laned();
-    const s = startNew(root, "Gated");
-    const dir = join(s.worktree, "canon/changes");
-    const doc = join(dir, readdirSync(dir).find((p) => p.startsWith(`${s.change}-`) || p === `${s.change}.md`)!);
-    writeFileSync(doc, readFileSync(doc, "utf8").replace(/owner_gate: .*\n/, "").replace("status: open\n", 'status: open\nowner_gate: "设计稿"\n'));
-    sh(s.worktree, "add", "-A");
-    sh(s.worktree, "commit", "-qm", "gate");
-    commitFile(s.worktree, "game/a.gd", "a\n");
-    const answer = (text: string) => {
-      const now = new Date().toISOString();
-      ws(root).db.db.query("INSERT INTO questions(subject, asked_by, question, options, answer, answered_by, asked_at, answered_at) VALUES (NULL, 'agent:a', ?, '[\"批准\",\"不批准\"]', ?, 'human:dz', ?, ?)").run(`approve ${s.change}: 设计稿?`, text, now, now);
-    };
-    answer("批准");
-    writeFileSync(join(sync, "hold-game"), "");
-    const said: string[] = [];
-    const landing = land(ws(s.worktree), { ...FAST, finish: true }, (l) => said.push(l));
-    await until(() => existsSync(join(sync, "started-game")));
-    answer("不批准");
-    // reason: main moves without touching game, so the gate rebases and checks again rather than redoing the segment
-    commitFile(root, "tools/z.py", "z\n");
-    const tip = sh(root, "rev-parse", "main");
-    writeFileSync(join(sync, "go-game"), "");
-    const r = await landing;
-    expect(r).toMatchObject({ kind: "refused", reason: "owner-gate" });
-    expect(r.kind === "refused" && r.message).toContain('answered "不批准"');
-    expect(said.some((l) => l.includes("without touching lane(s) game; running canon check and before_land again"))).toBe(true);
-    expect(sh(root, "rev-parse", "main")).toBe(tip);
-    expect(events(root, "land.ok")).toEqual([]);
+  test("BR-2676 BR-2616 BR-2634: an owner approval revoked while the lane command runs refuses the landing in the gate, whether main moved meanwhile or not; main does not move", async () => {
+    for (const moves of [true, false]) {
+      const { root, sync } = laned();
+      const s = startNew(root, "Gated");
+      const dir = join(s.worktree, "canon/changes");
+      const doc = join(dir, readdirSync(dir).find((p) => p.startsWith(`${s.change}-`) || p === `${s.change}.md`)!);
+      writeFileSync(doc, readFileSync(doc, "utf8").replace(/owner_gate: .*\n/, "").replace("status: open\n", 'status: open\nowner_gate: "设计稿"\n'));
+      sh(s.worktree, "add", "-A");
+      sh(s.worktree, "commit", "-qm", "gate");
+      commitFile(s.worktree, "game/a.gd", "a\n");
+      const answer = (text: string) => {
+        const now = new Date().toISOString();
+        ws(root).db.db.query("INSERT INTO questions(subject, asked_by, question, options, answer, answered_by, asked_at, answered_at) VALUES (NULL, 'agent:a', ?, '[\"批准\",\"不批准\"]', ?, 'human:dz', ?, ?)").run(`approve ${s.change}: 设计稿?`, text, now, now);
+      };
+      answer("批准");
+      writeFileSync(join(sync, "hold-game"), "");
+      const said: string[] = [];
+      const landing = land(ws(s.worktree), { ...FAST, finish: true }, (l) => said.push(l));
+      await until(() => existsSync(join(sync, "started-game")));
+      answer("不批准");
+      // reason: main moving without touching game makes the gate rebase and check again; unmoved, only the check as main moves sees the answer
+      if (moves) commitFile(root, "tools/z.py", "z\n");
+      const tip = sh(root, "rev-parse", "main");
+      writeFileSync(join(sync, "go-game"), "");
+      const r = await landing;
+      expect(r).toMatchObject({ kind: "refused", reason: "owner-gate" });
+      expect(r.kind === "refused" && r.message).toContain('answered "不批准"');
+      expect(said.some((l) => l.includes("without touching lane(s) game; running canon check and before_land again"))).toBe(moves);
+      expect(sh(root, "rev-parse", "main")).toBe(tip);
+      expect(events(root, "land.ok")).toEqual([]);
+    }
   });
 
   test("BR-2676: without lanes a landing moves main as before, with no gate events", async () => {

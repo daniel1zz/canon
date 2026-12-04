@@ -705,7 +705,7 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   let snapshots: Extract<ReturnType<typeof moveMainGuarded>, { kind: "moved" }>["snapshots"];
   if (held !== undefined) {
     // reason: with lanes main moves only in the gate, one landing at a time; a stale lane result redoes the segment (BR-2676)
-    const gate = await throughGate(ws, say, { wt, entry, subject, branch: t.branch, laneBase: base.value, head: head.value, held, running: t.running, me });
+    const gate = await throughGate(ws, say, { wt, entry, subject, branch: t.branch, laneBase: base.value, head: head.value, held, running: t.running, me, closing: steps.closing });
     if (gate.kind === "lost") return lostTurn(ws, subject, wt, gate.state, "before-main");
     if (gate.kind === "refused") return refuse(gate.reason, gate.message, gate.findings);
     if (gate.kind === "stale") {
@@ -719,9 +719,11 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
     landedSha = gate.head;
     snapshots = gate.snapshots;
   } else {
-    // reason: main can get a failure record while this landing tests; checked again as main moves (BR-2644, #348)
-    const moved = moveMainGuarded(ws, base.value, head.value, [me], [{ subject, wt, facts: () => treeFacts(ws, wt, base.value, base.value, head.value) }]);
+    // reason: main can get a failure record while this landing tests; checked again as main moves (BR-2644, #348); so are
+    // the owner's approval of the changes it closes, which can be withdrawn during the floor (BR-2616, BR-2634)
+    const moved = moveMainGuarded(ws, base.value, head.value, [me], [{ subject, wt, facts: () => treeFacts(ws, wt, base.value, base.value, head.value), closing: steps.closing }]);
     if (moved.kind === "stale") return refuse("delegation", moved.message);
+    if (moved.kind === "closing") return refuse(moved.reason, moved.message);
     if (moved.kind === "red-main") return refuse("red-main", moved.message);
     if (moved.kind === "failed") return refuse(moved.reason, moved.message);
     snapshots = moved.snapshots;

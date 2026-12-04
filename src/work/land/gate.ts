@@ -2,7 +2,7 @@ import { git } from "../../kernel/git.ts";
 import type { Finding } from "../../knowledge/check/check.ts";
 import { configAt } from "../delegation/delegate.ts";
 import type { Say, Workspace } from "../workspace.ts";
-import { gateRecheck } from "./checks/steps.ts";
+import { gateRecheck, type ClosingChange } from "./checks/steps.ts";
 import { moveMainGuarded, type GuardedMove, type RedMainCheck, type WorkerLanding } from "./checks/delegation.ts";
 import { treeFacts } from "./red-main-pause.ts";
 import { laneConfigOf, staleFor, staleLine } from "./lanes.ts";
@@ -36,6 +36,8 @@ export interface GateInput {
   readonly held: readonly string[];
   readonly running: Running;
   readonly me: WorkerLanding;
+  /** The changes this landing closes, whose owner approval is checked again as main moves (BR-2616, BR-2634). */
+  readonly closing?: readonly ClosingChange[];
   /** The members this landing tested with it in its lane, when it leads a lane batch (BR-2678). */
   readonly batch?: GateBatch;
 }
@@ -53,7 +55,7 @@ export interface GateBatch {
   readonly unlock: () => void;
   /** Every landing of the chain, the leader first, for the delegation check as main moves (BR-2501). */
   readonly landers: readonly WorkerLanding[];
-  /** The members (not the leader), for the red-main check as main moves (BR-2644). */
+  /** The members (not the leader), for the red-main and closing checks as main moves (BR-2644, BR-2634). */
   readonly redMain: readonly RedMainCheck[];
 }
 
@@ -145,12 +147,14 @@ export async function throughGate(ws: Workspace, say: Say, g: GateInput): Promis
     if (locked && !locked.ok) return redo(locked.why, now);
     // reason: main can get a failure record while the lanes test; checked again as main moves, the leader on its rebased tree
     // and each member on its own changes (BR-2644, BR-2677, #348)
-    const leader: RedMainCheck = { subject: g.subject, wt: g.wt, facts: () => treeFacts(ws, g.wt, now, now, head, g.held) };
+    const leader: RedMainCheck = { subject: g.subject, wt: g.wt, facts: () => treeFacts(ws, g.wt, now, now, head, g.held), ...(g.closing ? { closing: g.closing } : {}) };
     const moved = moveMainGuarded(ws, now, top, g.batch?.landers ?? [g.me], [leader, ...(g.batch?.redMain ?? [])]);
     if (moved.kind !== "moved") g.batch?.unlock();
     if (moved.kind === "stale") return { kind: "refused", reason: "delegation", message: moved.message, staleSubject: moved.subject };
     // reason: a member that waits for the failing main is refused on its own turn, so the batch redoes its segment without it, as a stale delegation does (BR-2644, BR-2678)
     if (moved.kind === "red-main") return { kind: "refused", reason: "red-main", message: moved.message, staleSubject: moved.subject };
+    // reason: a member whose owner approval was withdrawn just before main moved is refused on its own turn, as a stale delegation is (BR-2634, BR-2678)
+    if (moved.kind === "closing") return { kind: "refused", reason: moved.reason, message: moved.message, staleSubject: moved.subject };
     // reason: main moved without the gate (an automatic revert, BR-2536) between the read and the swap: start over from the rebase (BR-2676)
     const after = moved.kind === "failed" && moved.reason === "main-moved" ? git(g.wt, "rev-parse", main) : undefined;
     if (after?.ok && after.value !== now) {

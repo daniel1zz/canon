@@ -57,7 +57,14 @@ export interface StepFailure {
 }
 /** `retired`: the rules and decisions retired or superseded on the tree that lands, whose open findings the landing closes (BR-2435). */
 /** `review`: what the reviews after the landing read and main's reviewer (BR-2441). */
-export type Steps = { readonly ok: true; readonly review: ReviewNeeds; readonly retired: readonly string[] } | StepFailure;
+/** `closing`: the changes this landing closes, whose owner approval moving main checks once more (BR-2616, BR-2634). */
+export type Steps = { readonly ok: true; readonly review: ReviewNeeds; readonly retired: readonly string[]; readonly closing: readonly ClosingChange[] } | StepFailure;
+
+/** A change a landing closes, as the check just before main moves needs it: no git or files read under the write lock (BR-2634). */
+export interface ClosingChange {
+  readonly id: string;
+  readonly ownerGate: string | undefined;
+}
 
 /**
  * One change's own landing steps before the floor (BR-2014), on the checkout `wt` at `head` (main or the batch chain at
@@ -161,7 +168,7 @@ export async function verifyChange(ws: Workspace, opts: LandOptions, say: Say, v
   const proposed = noticeProposedDecisions(ws, say, { wt, base: base.value, head: head.value, subject, corpus: read.corpus });
   if (!proposed.ok) return refuse("environment", proposed.error.message);
   const retired = read.corpus.docs.filter((d) => (d.kind === "rule" && d.status === "retired") || (d.kind === "decision" && d.status === "superseded")).map((d) => d.id);
-  return { ok: true, review, retired };
+  return { ok: true, review, retired, closing: checked.closing };
 }
 
 /** The landing tree as canon check reads it: its documents, test files, config and reports (BR-2005, BR-2381). */
@@ -244,7 +251,7 @@ async function verifySelected(ws: Workspace, say: Say, v: TreeInput & { head: st
 }
 
 /** canon check on the landing tree, by main's check policies (BR-2641); its notes are said, its findings refuse. */
-function checkTree(ws: Workspace, say: Say, v: Pick<ChangeInput, "wt" | "main" | "base" | "head">, tree: Tree): { readonly ok: true } | StepFailure {
+function checkTree(ws: Workspace, say: Say, v: Pick<ChangeInput, "wt" | "main" | "base" | "head">, tree: Tree): { readonly ok: true; readonly closing: readonly ClosingChange[] } | StepFailure {
   // reason: which checks refuse comes from main's landed config, never the change's own tree, so a change cannot relax them for itself (BR-2641, BR-2074)
   const policy = checkPolicyOf(configAt(ws, v.main), v.wt);
   if (!policy.ok) return { ok: false, reason: "config", message: `canon/config.yaml on ${v.main}: ${policy.error.message}` };
@@ -274,7 +281,7 @@ function checkTree(ws: Workspace, say: Say, v: Pick<ChangeInput, "wt" | "main" |
   // reason: what this work should still complete in its documents is said, never refused (D-139)
   for (const n of checkNotes(input)) say(noteLine(n));
   if (findings.length > 0) return { ok: false, reason: "check", message: `canon check: ${findings.length} finding(s)`, findings };
-  return { ok: true };
+  return { ok: true, closing: closing.map((doc) => ({ id: doc.id, ownerGate: doc.ownerGate })) };
 }
 
 /**

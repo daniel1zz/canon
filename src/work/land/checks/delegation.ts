@@ -12,6 +12,8 @@ import type { Workspace } from "../../workspace.ts";
 import { moveMain } from "../finish/finish.ts";
 import { judgeRedMain, type TreeFacts } from "../red-main-pause.ts";
 import { redMain } from "../../watch/redmain.ts";
+import { approvalOf, gateRefusal } from "../owner-gate.ts";
+import type { ClosingChange } from "./steps.ts";
 
 /**
  * The checks a worker's landing passes after the rebase and before main moves (BR-2501, D-128): it changed no design,
@@ -160,6 +162,8 @@ export type GuardedMove =
   | { readonly kind: "stale"; readonly subject: string | null; readonly message: string }
   /** Main has had a failure record since the landing's last check, and `subject`'s landing waits for it (BR-2644). */
   | { readonly kind: "red-main"; readonly subject: string | null; readonly message: string }
+  /** A change `subject`'s landing closes lost the owner's approval since its turn checked it (BR-2616, BR-2634). */
+  | { readonly kind: "closing"; readonly subject: string | null; readonly reason: "owner-gate"; readonly message: string }
   | { readonly kind: "failed"; readonly reason: "main-moved" | "main-dirty" | "environment"; readonly message: string };
 
 /**
@@ -171,12 +175,14 @@ export interface RedMainCheck {
   readonly subject: string | null;
   readonly wt: string;
   readonly facts: () => TreeFacts;
+  /** The changes this landing closes, whose owner approval is checked again as main moves (BR-2616, BR-2634). */
+  readonly closing?: readonly ClosingChange[];
 }
 
 /**
  * Moves main from `expected` to `next` as moveMain does, right after checking again, in one coordination-db write
  * transaction, what may have changed while the landing tested: the epochs of the worker landings among `landings`
- * (BR-2501), and whether main got a failure record that each of `checks` waits for (BR-2644, BR-2677). With worker
+ * (BR-2501), whether the owner still approves each change `checks` close (BR-2616, BR-2634), and whether main got a failure record that each of `checks` waits for (BR-2644, BR-2677). With worker
  * landings main moves inside that transaction, so a redelegation or a take (which write in their own transactions)
  * lands either before the check or after main moved, never in between; without them main moves just after it.
  */
@@ -201,6 +207,15 @@ export function moveMainGuarded(ws: Workspace, expected: string, next: string, l
         for (const l of workers) {
           const stale = staleEpoch(ws.db, l);
           if (stale) return { kind: "stale", subject: l.subject, message: `${l.subject}: worker ${l.actor} cannot land it (BR-2501):\n  ${stale}\n${HAND_BACK}` };
+        }
+        // reason: the owner may withdraw an approval while the floor or the lane commands run (BR-2616, BR-2634); main's lessons
+        // policy needs no check here, as it changes only with main, which then fails the compare-and-swap or is rechecked in the gate
+        for (const c of checks) {
+          for (const d of c.closing ?? []) {
+            if (d.ownerGate === undefined) continue;
+            const approval = approvalOf(ws.db, d.id, d.ownerGate);
+            if (!approval.approved) return { kind: "closing", subject: c.subject, reason: "owner-gate", message: gateRefusal(d.id, d.ownerGate, approval, isWorker(ws.actor)) };
+          }
         }
         const red = redMain(ws.db);
         if (red) {

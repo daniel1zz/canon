@@ -364,8 +364,14 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     const fingerprints = new Map(landing.map((l) => [l.entry, ownDiffId(l.worktree, main)]));
     // reason: main can get a failure record while the batch tests; each landing is checked again as main moves, on its own
     // changes, its tree facts worked out in the batch worktree at its commit only when main is failing (BR-2644, #348)
+    // reason: and so is the owner's approval of the changes each closes, as its own steps found them (BR-2616, BR-2634)
+    const closingOf = (l: Link) => {
+      const s = notes.get(l.entry);
+      return s?.ok ? s.closing : [];
+    };
     const redCheck = (l: Link): RedMainCheck => ({
       subject: l.subject,
+      closing: closingOf(l),
       wt: l.entry === t.entry ? ws.root : dir,
       facts: () => {
         if (l.entry === t.entry) return treeFacts(ws, ws.root, t.base, t.base, t.head, laned?.held);
@@ -411,7 +417,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         landers: landing.map(lander),
         redMain: landing.slice(1).map(redCheck),
       };
-      const gate = await throughGate(ws, say, { wt: ws.root, entry: t.entry, subject: t.subject, branch: t.branch, laneBase: t.base, head: t.head, held: laned.held, running: t.running, me: batch.landers[0]!, batch });
+      const gate = await throughGate(ws, say, { wt: ws.root, entry: t.entry, subject: t.subject, branch: t.branch, laneBase: t.base, head: t.head, held: laned.held, running: t.running, me: batch.landers[0]!, closing: closingOf(landing[0]!), batch });
       if (gate.kind === "lost") {
         sendBack(landing.slice(1).map((l) => ({ entry: l.entry })), "leader-lost-turn");
         end("lost-turn");
@@ -452,11 +458,17 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       unlockBatch(ws.db, t.entry, memberIds);
       return giveUp(`${moved.subject} waits for the failing ${main}: ${moved.message}`, "red-main");
     }
+    if (moved.kind === "closing" && moved.subject !== t.subject) {
+      // reason: a member lost its owner approval while the batch tested: its members go back, each judged on its
+      // own turn, and this landing goes on alone, where it is judged again as main moves (BR-2634, BR-2616)
+      unlockBatch(ws.db, t.entry, memberIds);
+      return giveUp(`${moved.subject}: ${moved.message}`, moved.reason);
+    }
     if (moved.kind !== "moved") {
       unlockBatch(ws.db, t.entry, memberIds);
       for (const l of landing.slice(1)) {
         reopenForGoneLander(ws, l, say);
-        noteDrop({ entry: l.entry }, moved.kind === "stale" || moved.kind === "red-main" ? "leader-refused" : "main-not-moved");
+        noteDrop({ entry: l.entry }, moved.kind === "stale" || moved.kind === "red-main" || moved.kind === "closing" ? "leader-refused" : "main-not-moved");
       }
       const reason = moved.kind === "stale" ? "delegation" : moved.kind === "red-main" ? "red-main" : moved.reason;
       end("refused", reason);
