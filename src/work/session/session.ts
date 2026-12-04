@@ -421,7 +421,7 @@ export function stop(ws: Workspace, next: string, note: string | undefined, rele
  * Removes the change worktrees that cannot lose work (BR-2019). With `only`, just those changes' worktrees
  * (BR-2152): every name must be a change, or nothing is removed; a named change without a worktree is kept, saying so.
  */
-export function clean(ws: Workspace, say: Say, only?: readonly string[]): Result<{ removed: string[]; kept: string[] }> {
+export function clean(ws: Workspace, say: Say, only?: readonly string[], opts: { released?: boolean } = {}): Result<{ removed: string[]; kept: string[] }> {
   const wts = listWorktreesLocked(ws.primary);
   if (!wts.ok) return wts;
   const removed: string[] = [];
@@ -465,7 +465,7 @@ export function clean(ws: Workspace, say: Say, only?: readonly string[]): Result
   const candidates: WorktreeInfo[] = [];
   for (const w of ours) {
     if (named && !named.has(basename(w.path))) continue;
-    const why = keepReason(ws, w, held);
+    const why = keepReason(ws, w, held, opts.released === true);
     if (why) kept.push(`${w.path}: ${why}`);
     else candidates.push(w);
   }
@@ -498,7 +498,8 @@ export function clean(ws: Workspace, say: Say, only?: readonly string[]): Result
         continue;
       }
       gone = true;
-      if (w.branch) deleteLandedBranch(ws, w.branch);
+      // reason: a released change's branch is how canon work start checks it out again (BR-2025)
+      if (w.branch && !opts.released) deleteLandedBranch(ws, w.branch);
     } finally {
       // reason: a claim that no longer bound goes with its worktree; putting it back would name a removed worktree (BR-2019)
       unholdClaim(ws.db, gone ? { ...hold.value, prior: null } : hold.value);
@@ -521,20 +522,28 @@ function deleteLandedBranch(ws: Workspace, branch: string): void {
   git(ws.primary, "update-ref", "-d", `refs/heads/${branch}`, tip.value);
 }
 
-/** Why `clean` must keep a worktree, cheapest check first; undefined when only the process check remains. */
-export function keepReason(ws: Workspace, w: WorktreeInfo, held: ReadonlySet<string>): string | undefined {
+/**
+ * Why `clean` must keep a worktree, cheapest check first; undefined when only the process check remains. `released`: the
+ * worktree of a change just released with `canon work stop --release` (BR-2025), whose branch stays, so its commits need
+ * not be on main; they must be on that branch, so a detached checkout is kept.
+ */
+export function keepReason(ws: Workspace, w: WorktreeInfo, held: ReadonlySet<string>, released = false): string | undefined {
   if (w.path === ws.root) return "you are in it";
   if (held.has(w.path)) return "claimed";
   if (!existsSync(w.path)) return "already removed";
   const c = isClean(w.path);
   if (!c.ok || !c.value) return "uncommitted changes";
-  const subject = branchSubject(w.branch);
-  if (isChore(subject)) {
-    const completed = ws.db.db.query("SELECT 1 FROM events WHERE subject = ? AND kind = 'land.ok' LIMIT 1").get(subject!);
-    if (!completed) return "chore has not completed a landing";
+  if (released) {
+    if (!w.branch) return "no branch is checked out, so its commits are on no branch";
+  } else {
+    const subject = branchSubject(w.branch);
+    if (isChore(subject)) {
+      const completed = ws.db.db.query("SELECT 1 FROM events WHERE subject = ? AND kind = 'land.ok' LIMIT 1").get(subject!);
+      if (!completed) return "chore has not completed a landing";
+    }
+    const ahead = git(ws.primary, "rev-list", "--count", `${ws.config.main}..${w.head}`);
+    if (!ahead.ok || ahead.value !== "0") return `${ahead.ok ? ahead.value : "?"} commit(s) not on ${ws.config.main}`;
   }
-  const ahead = git(ws.primary, "rev-list", "--count", `${ws.config.main}..${w.head}`);
-  if (!ahead.ok || ahead.value !== "0") return `${ahead.ok ? ahead.value : "?"} commit(s) not on ${ws.config.main}`;
   // `git status` and `git worktree remove` both ignore git-ignored files, so a `.env` would vanish silently.
   const ignored = ignoredPaths(w.path);
   if (!ignored.ok) return `cannot list ignored files (${ignored.error.message})`;

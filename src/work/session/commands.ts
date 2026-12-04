@@ -38,7 +38,7 @@ import { firstLine, handoffs, HANDOFF_REASONS, reasonText, setHandoffReason } fr
 import { reasonArg, whyOn } from "./reason.ts";
 import { overlapsOf } from "./overlap.ts";
 import { clean, LESSON_REMINDER, mainCorpus, start, startChore, stop } from "./session.ts";
-import { CLEAN_DONE, cleanAfterLanding } from "./clean-after-land.ts";
+import { AFTER_RELEASE_FLAG, CLEAN_DONE, cleanAfterLanding, removeReleased } from "./clean-after-land.ts";
 import { choreIn, choresInFlight, isChore, normalizeSubject } from "./subject.ts";
 import { redMainNotice, startFixMain } from "../watch/redmain.ts";
 import { ensureWatcher, untestedNotice } from "../watch/watch.ts";
@@ -115,6 +115,8 @@ const stopCmd = defineCommand({
     const ws = workspace(args.as);
     const subject = must(stop(ws, String(args.next), typeof args.note === "string" ? args.note : undefined, Boolean(args.release), { reason: args.reason, on: args.on }, say));
     say(`${subject}: handoff recorded${args.release ? ", claim released" : ""}`);
+    // reason: a released change's worktree is removed and its branch kept, so stopped work does not hold a whole checkout (BR-2025, #315)
+    if (args.release) removeReleased(ws, say, subject, ws.root);
     if (!isChore(subject)) say(LESSON_REMINDER);
   },
 });
@@ -198,15 +200,18 @@ const cleanCmd = takesMany(defineCommand({
   args: {
     changes: { type: "positional", required: false, description: "Only these changes' worktrees (C-n ...)" },
     "after-landing": { type: "boolean", description: "Started by land --finish: retry for about two minutes while a process is still inside the one named worktree (BR-2486)" },
+    [AFTER_RELEASE_FLAG]: { type: "boolean", description: "Started by stop --release: remove the one named released change's worktree even with commits not on main, keeping its branch; retry like --after-landing (BR-2025)" },
   },
   async run({ args }) {
     const ws = workspace();
     const names = args._.map(String);
-    if (args["after-landing"]) {
-      if (names.length !== 1) fail({ code: "invalid", message: "--after-landing takes exactly one change or chore" });
+    const released = Boolean(args[AFTER_RELEASE_FLAG]);
+    if (args["after-landing"] || released) {
+      if (args["after-landing"] && released) fail({ code: "invalid", message: `--after-landing and --${AFTER_RELEASE_FLAG} do not go together` });
+      if (names.length !== 1) fail({ code: "invalid", message: `--${released ? AFTER_RELEASE_FLAG : "after-landing"} takes exactly one change or chore` });
       let r: Awaited<ReturnType<typeof cleanAfterLanding>>;
       try {
-        r = await cleanAfterLanding(ws, say, names[0]!);
+        r = await cleanAfterLanding(ws, say, names[0]!, undefined, released);
       } finally {
         // reason: canon work after-land waits for this line, so it is written however the removal ends (BR-2486)
         say(CLEAN_DONE);

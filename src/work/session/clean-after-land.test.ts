@@ -1,10 +1,16 @@
-import { describe, expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { land } from "../land/land.ts";
 import { renderAfterLandAll, waitAfterLand } from "../hooks/after-land.ts";
-import { FAST, project, quiet, startNew, ws } from "../testkit.ts";
+import { FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
+import { git } from "../../kernel/git.ts";
+import { handoffs } from "./handoffs.ts";
+import { start } from "./session.ts";
 import { CLEAN_AFTER_LAND_ENV, cleanAfterLanding } from "./clean-after-land.ts";
+
+// reason: the stop --release cases spawn the CLI, which under load can take seconds per run (C-111)
+setDefaultTimeout(60_000);
 
 async function landed(root: string, title: string) {
   const s = startNew(root, title);
@@ -82,5 +88,117 @@ describe("the landed worktree removed after land --finish (BR-2486)", () => {
     if (!r.ok) throw new Error(r.error.message);
     expect(Date.now() - started).toBeLessThan(30_000);
     expect(said).toEqual([`kept ${s.worktree}: uncommitted changes`]);
+  });
+});
+
+const MAIN = join(import.meta.dir, "../../invocation/main.ts");
+
+/** `canon work <args>` run inside `cwd` as agent:a, as a session stops in its own worktree. */
+function work(cwd: string, ...args: string[]) {
+  const r = Bun.spawnSync(["bun", MAIN, "work", ...args], { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, CANON_ACTOR: "agent:a" } });
+  return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+}
+
+/** A started change with one commit of its own that main does not have. */
+function withCommit(root: string, title: string) {
+  const s = startNew(root, title);
+  writeFileSync(join(s.worktree, "work.txt"), "done so far\n");
+  sh(s.worktree, "add", "work.txt");
+  sh(s.worktree, "commit", "-qm", "work so far");
+  return { ...s, tip: sh(s.worktree, "rev-parse", "HEAD") };
+}
+
+const hasBranch = (root: string, branch: string) => git(root, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).ok;
+
+describe("stop --release removes the stopped change's worktree and keeps its branch (BR-2025, #315)", () => {
+  test("BR-2025: a clean change with unlanded commits: the worktree is removed, the branch and handoff stay, and canon work start checks it out again with its commits", () => {
+    const root = project();
+    const s = withCommit(root, "Released");
+    const r = work(s.worktree, "stop", "--reason", "partial", "--release", "--next", "write the test");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`${s.change}: removed its worktree ${s.worktree}; its branch is kept, and canon work start ${s.change} checks it out again`);
+    expect(existsSync(s.worktree)).toBe(false);
+    expect(hasBranch(root, s.branch)).toBe(true);
+    expect(sh(root, "rev-parse", s.branch)).toBe(s.tip);
+    expect(handoffs(ws(root).db).map((h) => [h.subject, h.next])).toEqual([[s.change, "write the test"]]);
+    const again = start(ws(root), { change: s.change }, quiet);
+    if (!again.ok) throw new Error(again.error.message);
+    expect(again.value.worktree).toBe(s.worktree);
+    expect(again.value.created).toBe(true);
+    expect(sh(s.worktree, "rev-parse", "HEAD")).toBe(s.tip);
+    expect(readFileSync(join(s.worktree, "work.txt"), "utf8")).toBe("done so far\n");
+    const brief = Bun.spawnSync(["bun", MAIN, "brief"], { cwd: s.worktree, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, CANON_ACTOR: "agent:a" } });
+    expect(brief.stdout.toString()).toContain("next — write the test");
+  });
+
+  test("BR-2025, BR-2019: uncommitted changes keep the worktree, saying why", () => {
+    const root = project();
+    const s = withCommit(root, "Left a draft");
+    writeFileSync(join(s.worktree, "draft.txt"), "x\n");
+    const r = work(s.worktree, "stop", "--reason", "partial", "--release", "--next", "go on");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`${s.change}: kept its worktree ${s.worktree}: uncommitted changes`);
+    expect(existsSync(join(s.worktree, "draft.txt"))).toBe(true);
+    expect(hasBranch(root, s.branch)).toBe(true);
+  });
+
+  test("BR-2025, BR-2019: an ignored file that cannot be regenerated keeps the worktree, naming it", () => {
+    const root = project();
+    const s = withCommit(root, "Has env");
+    writeFileSync(join(s.worktree, ".gitignore"), ".env\n");
+    sh(s.worktree, "add", ".gitignore");
+    sh(s.worktree, "commit", "-qm", "ignore .env");
+    writeFileSync(join(s.worktree, ".env"), "SECRET=1\n");
+    const r = work(s.worktree, "stop", "--reason", "partial", "--release", "--next", "go on");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`${s.change}: kept its worktree ${s.worktree}: ignored files that cannot be regenerated: .env`);
+    expect(existsSync(join(s.worktree, ".env"))).toBe(true);
+  });
+
+  test("BR-2025: a plain stop keeps the worktree and says nothing of removing it", () => {
+    const root = project();
+    const s = withCommit(root, "Kept");
+    const r = work(s.worktree, "stop", "--reason", "partial", "--next", "go on");
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain("worktree");
+    expect(existsSync(join(s.worktree, "work.txt"))).toBe(true);
+  });
+
+  test.skipIf(process.platform === "linux")("BR-2025, BR-2486: with the shell that ran stop --release still inside, the worktree is removed in the background once it leaves, and the branch stays", async () => {
+    const root = project();
+    const s = withCommit(root, "Shell ran stop");
+    const p = sitIn(s.worktree, 2);
+    const r = Bun.spawnSync(["bun", MAIN, "work", "stop", "--reason", "partial", "--release", "--next", "go on"], { cwd: s.worktree, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, CANON_ACTOR: "agent:a", [CLEAN_AFTER_LAND_ENV]: "1" } });
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.toString()).toContain(`${s.change}: its worktree ${s.worktree} is removed in the background once nothing runs inside it (log: `);
+    expect(r.stdout.toString()).toContain(`its branch is kept, and canon work start ${s.change} checks it out again`);
+    await p.exited;
+    const done = await waitAfterLand(ws(root), s.change, 30_000, 200);
+    expect(done.clean?.done).toBe(true);
+    expect(done.clean?.lines).toContain(`removed ${s.worktree}; its branch is kept, and canon work start ${s.change} checks it out again`);
+    expect(existsSync(s.worktree)).toBe(false);
+    expect(sh(root, "rev-parse", s.branch)).toBe(s.tip);
+  });
+
+  test.skipIf(process.platform === "linux")("BR-2025, BR-2486: --after-release waits for a process inside, then removes the released worktree with unlanded commits and keeps its branch; a plain clean keeps it", async () => {
+    const root = project();
+    const s = withCommit(root, "Shell inside");
+    expect(work(s.worktree, "stop", "--reason", "partial", "--next", "go on").code).toBe(0);
+    // the claim is still held after a plain stop: neither removes it
+    const held = await cleanAfterLanding(ws(root), quiet, s.change, [], true);
+    if (!held.ok) throw new Error(held.error.message);
+    expect(held.value.kept).toEqual([`${s.worktree}: claimed`]);
+    ws(root).db.db.query("DELETE FROM claims").run();
+    const plain = await cleanAfterLanding(ws(root), quiet, s.change, []);
+    if (!plain.ok) throw new Error(plain.error.message);
+    expect(plain.value.kept).toEqual([`${s.worktree}: 2 commit(s) not on main`]);
+    const p = sitIn(s.worktree, 1);
+    const said: string[] = [];
+    const r = await cleanAfterLanding(ws(root), (l) => said.push(l), s.change, [500, 1000, 2000, 4000], true);
+    await p.exited;
+    if (!r.ok) throw new Error(r.error.message);
+    expect(said).toEqual([`removed ${s.worktree}; its branch is kept, and canon work start ${s.change} checks it out again`]);
+    expect(existsSync(s.worktree)).toBe(false);
+    expect(sh(root, "rev-parse", s.branch)).toBe(s.tip);
   });
 });

@@ -4,7 +4,8 @@ import type { CoordDb } from "../db.ts";
 import type { Say, Workspace } from "../workspace.ts";
 import { logFile } from "../hooks/hooks.ts";
 import { canonCommand } from "../watch/watch.ts";
-import type { Result } from "../../kernel/result.ts";
+import { err, ok, type Result } from "../../kernel/result.ts";
+import { isChore } from "./subject.ts";
 import { clean } from "./session.ts";
 import { isGone, processOf } from "../claims/liveness.ts";
 
@@ -14,7 +15,7 @@ import { isGone, processOf } from "../claims/liveness.ts";
  * The landing's own processes, and the shell it was run from, sit inside the worktree until they exit, so it waits for them.
  */
 
-/** Set to 0, `land --finish` does not start the background removal (tests run it themselves). */
+/** Set to 0, neither `land --finish` nor `stop --release` starts the background removal (tests run it themselves). */
 export const CLEAN_AFTER_LAND_ENV = "CANON_CLEAN_AFTER_LAND";
 
 /** The last line of a finished removal's log. */
@@ -25,41 +26,96 @@ export const CLEAN_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000,
 
 export const cleanLog = (db: CoordDb, subject: string): string => logFile(db, `clean-${subject}.log`);
 
-/** Starts the background removal of `subject`'s worktree; never waits for it. One that cannot be started is said, not fatal. */
-export function startCleanAfterLanding(ws: Workspace, say: Say, subject: string): void {
-  if (process.env[CLEAN_AFTER_LAND_ENV] === "0") return;
+/** The flag of `canon work clean` that removes a released change's worktree and keeps its branch (BR-2025). */
+export const AFTER_RELEASE_FLAG = "after-release";
+
+/**
+ * Spawns `canon work clean <subject> --<flag>` in the background, logging to the subject's clean log; the log, or the
+ * reason it could not be started.
+ */
+function spawnClean(ws: Workspace, subject: string, flag: string): Result<string> {
   const log = cleanLog(ws.db, subject);
   mkdirSync(dirname(log), { recursive: true });
   const fd = openSync(log, "w");
   try {
-    // reason: its own process group, from the primary checkout, so it outlives the landing and is never inside the worktree it removes (BR-2486)
-    const p = Bun.spawn([...canonCommand(), "work", "clean", subject, "--after-landing"], { cwd: ws.primary, stdout: fd, stderr: fd, stdin: "ignore", detached: true, env: { ...(process.env as Record<string, string>) } });
+    // reason: its own process group, from the primary checkout, so it outlives the command and is never inside the worktree it removes (BR-2486)
+    const p = Bun.spawn([...canonCommand(), "work", "clean", subject, `--${flag}`], { cwd: ws.primary, stdout: fd, stderr: fd, stdin: "ignore", detached: true, env: { ...(process.env as Record<string, string>) } });
     p.unref();
     // reason: canon uninstall waits for a removal still running, so the process is recorded where it can be checked (BR-2283, BR-2486)
     const proc = processOf(p.pid);
     ws.db.event(ws.actor, "clean.start", subject, { log, pid: p.pid, start: proc?.start ?? null });
+    return ok(log);
   } catch (e) {
-    say(`${subject}'s worktree was not removed: \`canon work clean ${subject} --after-landing\` could not be started in the background (${(e as Error).message}); run canon work clean ${subject} once you have left it`);
-    return;
+    return err("io", (e as Error).message);
   } finally {
     closeSync(fd);
   }
-  say(`${subject}'s worktree is removed in the background once nothing runs inside it, when canon work clean would remove it (log: ${log}); canon work after-land --wait ${subject} reports it`);
+}
+
+/** Starts the background removal of `subject`'s worktree; never waits for it. One that cannot be started is said, not fatal. */
+export function startCleanAfterLanding(ws: Workspace, say: Say, subject: string): void {
+  if (process.env[CLEAN_AFTER_LAND_ENV] === "0") return;
+  const log = spawnClean(ws, subject, "after-landing");
+  if (!log.ok) {
+    say(`${subject}'s worktree was not removed: \`canon work clean ${subject} --after-landing\` could not be started in the background (${log.error.message}); run canon work clean ${subject} once you have left it`);
+    return;
+  }
+  say(`${subject}'s worktree is removed in the background once nothing runs inside it, when canon work clean would remove it (log: ${log.value}); canon work after-land --wait ${subject} reports it`);
 }
 
 const inUse = (kept: readonly string[]): boolean => kept.some((k) => k.includes(": in use by "));
 
+/** The command that checks a released change's worktree out again (BR-2025). */
+const resumeCommand = (subject: string): string => (isChore(subject) ? `canon chore start ${subject}` : `canon work start ${subject}`);
+
+/**
+ * After `canon work stop --release` (BR-2025, #315): removes the released change's worktree and keeps its branch and handoff,
+ * under the conditions `canon work clean` removes one (BR-2019) except that its commits need not be on main, since the branch
+ * holds them. Judged from the primary checkout, since the command runs in the worktree itself. A process inside, such as the
+ * shell that ran the command, leaves the removal to the background, as `land --finish` does (BR-2486); any other reason keeps
+ * the worktree, saying why. Never fails the stop: the handoff and release are recorded already.
+ */
+export function removeReleased(ws: Workspace, say: Say, subject: string, worktree: string): void {
+  const resume = `its branch is kept, and ${resumeCommand(subject)} checks it out again`;
+  const r = clean({ ...ws, root: ws.primary }, () => {}, [subject], { released: true });
+  if (!r.ok) {
+    say(`${subject}: kept its worktree ${worktree}: ${r.error.message}`);
+    return;
+  }
+  if (r.value.removed.length > 0) {
+    say(`${subject}: removed its worktree ${worktree}; ${resume}`);
+    return;
+  }
+  const kept = r.value.kept[0] ?? `${worktree}: not found among the change worktrees`;
+  if (!inUse([kept])) {
+    say(`${subject}: kept its worktree ${kept}`);
+    return;
+  }
+  if (process.env[CLEAN_AFTER_LAND_ENV] === "0") {
+    say(`${subject}: kept its worktree ${kept}`);
+    return;
+  }
+  const log = spawnClean(ws, subject, AFTER_RELEASE_FLAG);
+  if (!log.ok) {
+    say(`${subject}: kept its worktree ${kept}; \`canon work clean ${subject} --${AFTER_RELEASE_FLAG}\` could not be started in the background (${log.error.message}): run it once you have left the worktree`);
+    return;
+  }
+  say(`${subject}: its worktree ${worktree} is removed in the background once nothing runs inside it (log: ${log.value}); ${resume}`);
+}
+
 /**
  * `canon work clean <subject> --after-landing` (BR-2486): `clean` of that one worktree, tried again after each delay while
  * the only reason it stays is a process inside it; any other reason, or the last try, ends it with the reason said.
+ * `released`: `--after-release`, the worktree of a released change, whose branch is kept (BR-2025).
  */
-export async function cleanAfterLanding(ws: Workspace, say: Say, subject: string, delaysMs: readonly number[] = CLEAN_RETRY_DELAYS_MS): Promise<Result<{ removed: string[]; kept: string[] }>> {
+export async function cleanAfterLanding(ws: Workspace, say: Say, subject: string, delaysMs: readonly number[] = CLEAN_RETRY_DELAYS_MS, released = false): Promise<Result<{ removed: string[]; kept: string[] }>> {
+  const again = released ? `canon work clean ${subject} --${AFTER_RELEASE_FLAG}` : `canon work clean ${subject}`;
   for (let i = 0; ; i++) {
-    const r = clean(ws, () => {}, [subject]);
+    const r = clean(ws, () => {}, [subject], { released });
     if (!r.ok || r.value.removed.length > 0 || !inUse(r.value.kept) || i >= delaysMs.length) {
       if (r.ok) {
-        for (const p of r.value.removed) say(`removed ${p}`);
-        for (const k of r.value.kept) say(`kept ${k}${inUse([k]) ? `; run canon work clean ${subject} once you have left it` : ""}`);
+        for (const p of r.value.removed) say(`removed ${p}${released ? `; its branch is kept, and ${resumeCommand(subject)} checks it out again` : ""}`);
+        for (const k of r.value.kept) say(`kept ${k}${inUse([k]) ? `; run ${again} once you have left it` : ""}`);
       }
       return r;
     }
