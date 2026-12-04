@@ -174,11 +174,11 @@ export interface RedMainCheck {
 }
 
 /**
- * Moves main from `expected` to `next` as moveMain does, in one coordination-db write transaction that first checks
- * again what may have changed while the landing tested: the epochs of the worker landings among `landings` (BR-2501),
- * and whether main got a failure record that each of `checks` waits for (BR-2644, BR-2677). A redelegation, a take or
- * the background floor's failure record (which write in their own transactions) lands either before the check or after
- * main moved, never in between.
+ * Moves main from `expected` to `next` as moveMain does, right after checking again, in one coordination-db write
+ * transaction, what may have changed while the landing tested: the epochs of the worker landings among `landings`
+ * (BR-2501), and whether main got a failure record that each of `checks` waits for (BR-2644, BR-2677). With worker
+ * landings main moves inside that transaction, so a redelegation or a take (which write in their own transactions)
+ * lands either before the check or after main moved, never in between; without them main moves just after it.
  */
 export function moveMainGuarded(ws: Workspace, expected: string, next: string, landings: readonly WorkerLanding[], checks: readonly RedMainCheck[]): GuardedMove {
   const workers = landings.filter((l) => isWorker(l.actor));
@@ -194,9 +194,10 @@ export function moveMainGuarded(ws: Workspace, expected: string, next: string, l
   };
   const facts = new Map<number, TreeFacts>();
   for (;;) {
-    // reason: main moves while this transaction holds the write lock, so no redelegation, take or failure record slips between check and move (BR-2501, BR-2644)
+    // reason: with worker landings main moves while this transaction holds the write lock, so no redelegation or take slips
+    // between check and move (BR-2501); the failure record is checked in it too (BR-2644)
     const r = ws.db.db
-      .transaction((): GuardedMove | { readonly kind: "need-facts"; readonly at: number } => {
+      .transaction((): GuardedMove | { readonly kind: "need-facts"; readonly at: number } | { readonly kind: "checked" } => {
         for (const l of workers) {
           const stale = staleEpoch(ws.db, l);
           if (stale) return { kind: "stale", subject: l.subject, message: `${l.subject}: worker ${l.actor} cannot land it (BR-2501):\n  ${stale}\n${HAND_BACK}` };
@@ -209,9 +210,12 @@ export function moveMainGuarded(ws: Workspace, expected: string, next: string, l
             if (v?.kind === "wait") return { kind: "red-main", subject: c.subject, message: `just before ${ws.config.main} moved: ${v.message}` };
           }
         }
-        return move();
+        return workers.length > 0 ? move() : { kind: "checked" };
       })
       .immediate();
+    // reason: without worker landings main moves right after the check, outside the write lock: moving it can run git hooks
+    // in main's checkout, and holding the lock through them would make other canon writers fail past busy_timeout (#348)
+    if (r.kind === "checked") return move();
     if (r.kind !== "need-facts") return r;
     // reason: the tree facts may run test_select_command, so they are worked out outside the write lock and the check runs again (BR-2644)
     facts.set(r.at, checks[r.at]!.facts());
