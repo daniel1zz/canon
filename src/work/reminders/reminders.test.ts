@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { project, sh, startNew, ws } from "../testkit.ts";
 import type { Workspace } from "../workspace.ts";
-import { age, renderDue } from "./due.ts";
+import { age, findingItem, renderDue } from "./due.ts";
 import { agenda, agendaJson, agendaLines, dueItems, summary, type Readings } from "./agenda.ts";
 import { runningFullRuns, type Loads, type Slots } from "./heavy.ts";
 import { roomOf } from "./room.ts";
@@ -604,4 +604,13 @@ test("BR-2684: landing-stalled reaches watch after two hours without main progre
   expect(critical[0]).toContain("120 min; waiting: 1 (C-3)");
   expect(critical[0]).toContain("notify the owner now");
   expect(out.filter((line) => line === "resolved: landing-stalled")).toHaveLength(1);
+});
+
+test("#346: a finding whose text the agenda clips points at canon finding show for the full text; one that fits does not", () => {
+  const base = { identity: "x", criterion: "contradiction", ids: ["BR-1"], docs: ["BR-1"], change: null, event: 1, sha: null, openedAt: minutesAgo(5), tier: "A" };
+  const long = findingItem({ ...base, id: 41, text: `${"很长的意见文字".repeat(30)}结尾` });
+  expect(long.summary).toEndWith("… (full: canon finding show 41)");
+  expect(long.summary).not.toContain("结尾");
+  const fits = findingItem({ ...base, id: 42, text: "BR-1 的「尽快」\n无法测试" });
+  expect(fits.summary).toBe("tier A [contradiction] BR-1: BR-1 的「尽快」 无法测试");
 });

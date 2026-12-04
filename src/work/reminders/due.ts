@@ -86,11 +86,14 @@ export function findingsAwaitingOwner(ws: Workspace): Set<number> {
 export function findingItem(f: OpenFinding): DueItem {
   const contradiction = f.criterion === "contradiction";
   const owner = f.tier === "C";
+  const short = clip(f.text);
+  // reason: a clipped summary drops the words a session must judge; point at the command that prints them whole (#346)
+  const clipped = short === f.text.replace(/\s+/g, " ").trim() ? short : `${short} (full: canon finding show ${f.id})`;
   return {
     key: `finding:${f.id}`,
     kind: contradiction && !owner ? "finding contradiction" : `finding ${f.tier ?? "untriaged"}`,
     since: f.openedAt,
-    summary: `${f.tier ? `tier ${f.tier}` : "untriaged"} [${f.criterion}] ${f.ids.length > 0 ? f.ids.join(",") : "-"}: ${clip(f.text)}`,
+    summary: `${f.tier ? `tier ${f.tier}` : "untriaged"} [${f.criterion}] ${f.ids.length > 0 ? f.ids.join(",") : "-"}: ${clipped}`,
     next: findingNext(f.tier, String(f.id)),
     foldNext: findingNext(f.tier, "<n>"),
     group: owner ? "owner" : "judge",
