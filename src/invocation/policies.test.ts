@@ -20,6 +20,7 @@ test("BR-2638: without policies every group has its defaults; a group given in p
   if (!none.ok) throw new Error(none.error.message);
   expect(none.value.agendaPolicy).toEqual({ slow_hours: 6, slow_test_failures: 4, interrupt_tiers: ["P0", "P1"], flaky_days: 7 });
   expect(none.value.capacityPolicy.full_run_load_share).toBe(0.9);
+  expect(none.value.capacityPolicy.min_free_disk_gb).toBe(5);
   expect(none.value.checkPolicy["rule-no-example"]).toBe("refuse");
   const part = read("policies:\n  agenda:\n    slow_hours: 12\n  capacity: null\n");
   if (!part.ok) throw new Error(part.error.message);
@@ -52,6 +53,9 @@ test("BR-2639: policies.agenda takes tiers from P0 to P3 only and a whole number
   expect(message("policies:\n  capacity:\n    memory_tight_level: high\n")).toContain("`policies.capacity.memory_tight_level` must be one of warn, critical");
   expect(message("policies:\n  capacity:\n    full_run_load_share: 1.5\n")).toContain("`policies.capacity.full_run_load_share` must be a share");
   expect(message("policies:\n  capacity:\n    memory_psi_percent: 0\n")).toContain("must be a percent");
+  expect(message("policies:\n  capacity:\n    min_free_disk_gb: -1\n")).toContain("`policies.capacity.min_free_disk_gb` must be a number of GB, at least 0");
+  const disk = read("policies:\n  capacity:\n    min_free_disk_gb: 0\n");
+  expect(disk.ok && [disk.value.capacityPolicy.min_free_disk_gb, disk.value.capacityPolicy.memory_tight_level]).toEqual([0, "warn"]);
   const ok = read("policies:\n  agenda:\n    interrupt_tiers: []\n");
   expect(ok.ok && ok.value.agendaPolicy.interrupt_tiers).toEqual([]);
 });

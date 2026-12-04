@@ -2,7 +2,7 @@ import { alertLine } from "./alerts.ts";
 import { existsSync } from "node:fs";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { claimsWithState } from "../claims/claims.ts";
-import { readings } from "../delegation/capacity.ts";
+import { diskCheck, readings } from "../delegation/capacity.ts";
 import { isWorker } from "../delegation/worker.ts";
 import { eventsSince, lastEventId, type EventRow } from "../stats/window.ts";
 import type { Workspace } from "../workspace.ts";
@@ -99,7 +99,8 @@ export interface WatchDeps {
 
 /** Runs until `io.stopped()`; an error other than a busy database is said in a `watch stopped` line and returned (BR-2528 point 8). */
 export async function watchDue(ws: Workspace, since: number | undefined, io: WatchIo, deps: WatchDeps = {}): Promise<Result<void>> {
-  const read = deps.read ?? readings;
+  // reason: busy by the project's policies.capacity, memory level and free disk alike, as the agenda judges it (BR-2640, BR-2528 point 5)
+  const read = deps.read ?? (() => readings(process.env, ws.config.capacityPolicy, diskCheck(ws)));
   const worker = isWorker(ws.actor);
   let cursor = 0;
   const file = ws.db.db.filename;

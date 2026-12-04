@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statfsSync } from "node:fs";
+import { dirname } from "node:path";
 
 /**
  * The machine's memory pressure, read from the operating system's own signal (BR-2526, D-136): macOS's pressure level,
@@ -75,4 +76,24 @@ export function memoryNow(src: MemorySources = systemSources, limits: MemoryLimi
   if (!(total > 0) || !(available >= 0)) return undefined;
   const share = available / total;
   return { tight: share * 100 < limits.memory_available_percent, text: `MemAvailable ${Math.round(share * 100)}% of MemTotal, limit ${limits.memory_available_percent}%` };
+}
+
+/** Bytes in one GB as `policies.capacity.min_free_disk_gb` counts it: 1024³, as `df -g` does. */
+export const GB = 1024 ** 3;
+
+/**
+ * The free space, in GB, on the disk holding `path` (BR-2526): the space an unprivileged process may still write
+ * (`statfs`'s available blocks), read at the nearest existing ancestor, since the worktree a worker will get may not
+ * exist yet. Undefined when it cannot be read (BR-2526: not measured).
+ */
+export function diskFreeNow(path: string, stat: (p: string) => { readonly bavail: number; readonly bsize: number } = statfsSync): number | undefined {
+  let at = path;
+  while (!existsSync(at) && dirname(at) !== at) at = dirname(at);
+  try {
+    const s = stat(at);
+    const free = s.bavail * s.bsize;
+    return Number.isFinite(free) && free >= 0 ? free / GB : undefined;
+  } catch {
+    return undefined;
+  }
 }

@@ -9,17 +9,20 @@ export interface CapacityPolicy extends MemoryLimits {
   readonly full_run_load_share: number;
   /** Named-file test runs of a change others wait on skip the load and run one at a time (BR-2643). */
   readonly critical_lane: boolean;
+  /** The free disk space, in GB, under which canon work delegate adds no worker; 0 checks nothing (BR-2526, #316). */
+  readonly min_free_disk_gb: number;
 }
-export const CAPACITY_DEFAULTS: CapacityPolicy = { ...MEMORY_LIMITS, full_run_load_share: 0.9, critical_lane: true };
+export const CAPACITY_DEFAULTS: CapacityPolicy = { ...MEMORY_LIMITS, full_run_load_share: 0.9, critical_lane: true, min_free_disk_gb: 5 };
 const bool = (v: unknown, name: string) => (typeof v === "boolean" ? ok(v) : fail("invalid", `\`${name}\` must be true or false`));
 const percent = (v: unknown, name: string) => (typeof v === "number" && v > 0 && v <= 100 ? ok(v) : fail("invalid", `\`${name}\` must be a percent above 0 and at most 100`));
+const gigabytes = (v: unknown, name: string) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? ok(v) : fail("invalid", `\`${name}\` must be a number of GB, at least 0 (0 checks nothing)`));
 const share = (v: unknown, name: string) => (typeof v === "number" && v > 0 && v <= 1 ? ok(v) : fail("invalid", `\`${name}\` must be a share above 0 and at most 1`));
 
 export const delegationKeys = {
   capacityPolicy: configKey<CapacityPolicy>({
     key: "policies.capacity",
     local: true,
-    doc: "When the machine counts as busy for delegating and the agenda: memory_tight_level (macOS warn|critical), memory_psi_percent and memory_available_percent (Linux), full_run_load_share, critical_lane (BR-2643); an entry left out keeps its default (BR-2640).",
+    doc: "When the machine counts as busy for delegating and the agenda: memory_tight_level (macOS warn|critical), memory_psi_percent and memory_available_percent (Linux), full_run_load_share, critical_lane (BR-2643), min_free_disk_gb (free disk under which no worker is added; 0 checks nothing); an entry left out keeps its default (BR-2640).",
     default: CAPACITY_DEFAULTS,
     schema: {
       type: ["object", "null"],
@@ -31,9 +34,10 @@ export const delegationKeys = {
         memory_available_percent: { type: "number", exclusiveMinimum: 0, maximum: 100, default: 10 },
         full_run_load_share: { type: "number", exclusiveMinimum: 0, maximum: 1, default: 0.9 },
         critical_lane: { type: "boolean", default: true },
+        min_free_disk_gb: { type: "number", minimum: 0, default: 5 },
       },
     },
-    read: (v) => readGroup("policies.capacity", v, CAPACITY_DEFAULTS, { memory_tight_level: oneOfEntry(["warn", "critical"] as const), memory_psi_percent: percent, memory_available_percent: percent, full_run_load_share: share, critical_lane: bool }),
+    read: (v) => readGroup("policies.capacity", v, CAPACITY_DEFAULTS, { memory_tight_level: oneOfEntry(["warn", "critical"] as const), memory_psi_percent: percent, memory_available_percent: percent, full_run_load_share: share, critical_lane: bool, min_free_disk_gb: gigabytes }),
     flow: { steps: ["start.delegate"], role: TUNABLE },
     listed: 401,
     checked: 401,

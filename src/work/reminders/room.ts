@@ -1,4 +1,5 @@
 import type { Memory } from "../../kernel/machine.ts";
+import { diskShort, type DiskReading } from "../delegation/capacity.ts";
 import type { Machine } from "../session/load.ts";
 import type { Workspace } from "../workspace.ts";
 
@@ -37,7 +38,7 @@ const short = (n: number): string => String(Math.round(n * 10) / 10);
  * `held` is the slots in use (BR-2526's count), `fullRuns` the full test runs running (BR-2582). With `wasBusy` (watch,
  * BR-2528) the load must fall below HYSTERESIS of the limit before there is room again.
  */
-export function roomOf(ws: Workspace, read: { memory: Memory | undefined; machine: Machine | undefined }, held: number, fullRuns: number, wasBusy = false, light: readonly string[] = []): Room {
+export function roomOf(ws: Workspace, read: { memory: Memory | undefined; machine: Machine | undefined; disk?: DiskReading | undefined }, held: number, fullRuns: number, wasBusy = false, light: readonly string[] = []): Room {
   const max = ws.config.delegateMaxWorkers;
   const reasons: string[] = [];
   if (read.memory?.tight) reasons.push(read.memory.text);
@@ -51,6 +52,9 @@ export function roomOf(ws: Workspace, read: { memory: Memory | undefined; machin
     if (m.load5 >= line) byLoad = true;
     if (m.load5 >= line) reasons.push(`5-minute load ${m.load5.toFixed(1)} on ${m.cpus} CPUs (limit ${short(limit)}${fullRuns > 0 ? " while a full test run is running" : ""})`);
   }
+  // reason: too little free disk is a machine condition like memory, with no hysteresis: it does not swing as the load does (BR-2581, BR-2526)
+  const disk = diskShort(ws, read.disk);
+  if (disk) reasons.push(disk);
   const fits = Math.max(0, max - held - fullRuns);
   if (fits === 0) reasons.push(held >= max ? `${held} of delegate_max_workers (${max}) in use${lightNote(light)}` : `${held} of delegate_max_workers (${max}) in use${lightNote(light)}; ${fullRuns} full test run(s) take the last slot(s)`);
   const loadOnly = byLoad && reasons.length === 1;

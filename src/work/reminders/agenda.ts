@@ -1,7 +1,7 @@
 import { alertLine, projectAlerts, type ProjectAlert } from "./alerts.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { changeStates, isClosed, startable as canStart, type ChangeState } from "../../knowledge/changes/state.ts";
-import { readings } from "../delegation/capacity.ts";
+import { diskCheck, readings } from "../delegation/capacity.ts";
 import { isWorker } from "../delegation/worker.ts";
 import { mainCorpus } from "../session/session.ts";
 import type { Workspace } from "../workspace.ts";
@@ -112,8 +112,8 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
   const states = all.value.states;
   let machine: ReturnType<Readings>;
   try {
-    // reason: memory counts as tight by the project's policies.capacity (BR-2640)
-    machine = (opts.read ?? (() => readings(process.env, ws.config.capacityPolicy)))();
+    // reason: memory and free disk count as short by the project's policies.capacity (BR-2640, BR-2526)
+    machine = (opts.read ?? (() => readings(process.env, ws.config.capacityPolicy, diskCheck(ws))))();
   } catch (e) {
     // reason: CANON_MACHINE written wrong is a usage error said loudly, never a silent unmeasured machine (BR-2526)
     if (e instanceof Error && /CANON_MACHINE/.test(e.message)) return err("invalid", e.message);

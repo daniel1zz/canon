@@ -198,3 +198,31 @@ test("BR-2526: whether a delegation adds a worker is decided in its transaction:
   expect(again.code).toBe(1);
   expect(again.text).toContain("memory pressure critical");
 });
+
+test("BR-2526: too little free disk refuses a new worker, naming the free space, the limit and the key; enough free disk delegates", () => {
+  const f = fixture(2);
+  const short = cli(f.root, "normal,1,8,1", "work", "delegate", f.changes[0]!, "--to", "w1");
+  expect(short.code).toBe(1);
+  expect(short.text).toContain("free disk 1.0 GB (limit 5 GB, policies.capacity.min_free_disk_gb)");
+  expect(short.text).toContain("or free disk space");
+  expect(delegated(f.root)).toEqual([]);
+  expect(events(f.root, "delegation.refuse")[0]).toMatchObject({ subject: f.changes[0], detail: { reason: "capacity", diskFreeGb: 1, minFreeDiskGb: 5 } });
+  const roomy = cli(f.root, "normal,1,8,10", "work", "delegate", f.changes[1]!, "--to", "w2");
+  expect(roomy.code).toBe(0);
+  expect(roomy.text).not.toContain("free disk");
+  expect(delegated(f.root)).toEqual([f.changes[1]!]);
+});
+
+test("BR-2526: min_free_disk_gb 0 checks no disk; an unreadable disk is not measured, said in one line and recorded", () => {
+  const f = fixture(1);
+  appendFileSync(join(f.root, "canon/config.yaml"), "policies:\n  capacity:\n    min_free_disk_gb: 0\n");
+  sh(f.root, "add", "-A"); sh(f.root, "commit", "-qm", "no disk check");
+  const off = cli(f.root, "normal,1,8,1", "work", "delegate", f.changes[0]!, "--to", "w1");
+  expect(off.code).toBe(0);
+  expect(off.text).not.toContain("disk");
+  const g = fixture(1);
+  const unread = cli(g.root, "normal,1,8,none", "work", "delegate", g.changes[0]!, "--to", "w1");
+  expect(unread.code).toBe(0);
+  expect(unread.text).toContain("capacity: disk not measured on this platform; delegated without that check");
+  expect(events(g.root, "delegation.create")[0]!.detail.unmeasured).toEqual(["disk"]);
+});
