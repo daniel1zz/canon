@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { project, sh, ws } from "../../work/testkit.ts";
 import { reviewScope } from "../../work/land/checks/review-scope.ts";
 import { readCorpus } from "./read.ts";
-import { reviewPrompt, reviewPromptParts } from "../review/review.ts";
+import { reviewPrompt, reviewPromptParts, reviewPrompts } from "../review/review.ts";
 
 const MAIN = join(import.meta.dir, "../../invocation/main.ts");
 const rule = (id: string, status: string, extra = "") => `---\nid: ${id}\ntitle: Rule ${id}\nstatus: ${status}\nuntested: demo\n${extra}---\n\n## 规则\n\nRefusal reasons are a and b.\n\n## 例子\n\n- x → y\n`;
@@ -61,6 +61,66 @@ describe("the review and a declared future change (BR-2036)", () => {
     expect(prompt).toContain("Report any other conflict between them as usual");
     expect(prompt).toContain("- BR-1022 [game] [规划中] [生效时改 BR-300] Rule BR-1022");
     expect(prompt).toContain("will_amend: BR-300\n");
+  });
+});
+
+describe("a planned rule that may contradict an active rule it does not list in will_amend (BR-2496, #259)", () => {
+  const SECTION = "# Active rules a changed planned rule may contradict without listing them in will_amend";
+  const sectionOf = (prompt: string): string => {
+    const at = prompt.indexOf(SECTION);
+    if (at < 0) return "";
+    const end = prompt.slice(at + SECTION.length).search(/\n# /);
+    return end < 0 ? prompt.slice(at) : prompt.slice(at, at + SECTION.length + end);
+  };
+  const billing = (root: string, files: Record<string, string>) => {
+    mkdirSync(join(root, "canon/rules/billing"), { recursive: true });
+    writeFileSync(join(root, "canon/rules/billing/README.md"), "---\ncode: [src/billing]\n---\n# billing\n\n## 术语\n\n- **原因**：拒绝的理由\n\n## 业务\n\n- **x**：y\n");
+    mkdirSync(join(root, "src/billing"), { recursive: true });
+    writeFileSync(join(root, "src/billing/.keep"), "");
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(root, "canon/rules/billing", name), text);
+  };
+
+  test("BR-2496 BR-2036: a planned rule naming an active rule of another domain it does not list gets the section, the pair and that rule's whole text", () => {
+    const root = repo({ "BR-1022.md": rule("BR-1022", "planned").replace("Refusal reasons are a and b.", "Unlike BR-300, refunds wait 60 days.") });
+    billing(root, { "BR-300.md": rule("BR-300", "active").replace("Refusal reasons are a and b.", "SENTINEL-300: refunds wait 30 days at most.") });
+    const c = corpus(root);
+    const section = sectionOf(reviewPrompt(root, c, [c.docs.find((d) => d.id === "BR-1022")!]));
+    expect(section).toContain("suggests adding the active rule to the planned rule's will_amend");
+    expect(section).toContain("- BR-1022 (will_amend: none): BR-300");
+    expect(section).toContain("SENTINEL-300: refunds wait 30 days at most.");
+  });
+
+  test("BR-2496: an active rule of the same top domain that shares an identifier is a suspect too; its text already in the domain context is pointed to, not repeated", () => {
+    const root = repo({ "BR-1022.md": rule("BR-1022", "planned").replace("Refusal reasons are a and b.", "`refund.window` is 60 days."), "BR-300.md": rule("BR-300", "active").replace("Refusal reasons are a and b.", "SENTINEL-300: `refund.window` is 30 days.") });
+    const c = corpus(root);
+    const prompt = reviewPrompt(root, c, [c.docs.find((d) => d.id === "BR-1022")!]);
+    expect(sectionOf(prompt)).toContain("- BR-1022 (will_amend: none): BR-300");
+    expect(sectionOf(prompt)).toContain("## BR-300 Rule BR-300 (whole text in the current context of its domain below)");
+    expect(sectionOf(prompt)).not.toContain("SENTINEL-300");
+    expect(prompt).toContain("SENTINEL-300: `refund.window` is 30 days.");
+  });
+
+  test("BR-2496: listing the active rule in will_amend, or an active rule that shares nothing, asks for nothing", () => {
+    const root = repo({ "BR-1022.md": rule("BR-1022", "planned", "will_amend: [BR-300]\n").replace("Refusal reasons are a and b.", "Unlike BR-300, `refund.window` is 60 days."), "BR-300.md": rule("BR-300", "active").replace("Refusal reasons are a and b.", "`refund.window` is 30 days."), "BR-301.md": rule("BR-301", "active").replace("Refusal reasons are a and b.", "Invoices are monthly.") });
+    const c = corpus(root);
+    expect(reviewPrompt(root, c, [c.docs.find((d) => d.id === "BR-1022")!])).not.toContain(SECTION);
+    // an active rule changed in the same landing is no suspect of itself, and an active rule changed alone gets no section
+    expect(reviewPrompt(root, c, [c.docs.find((d) => d.id === "BR-300")!])).not.toContain(SECTION);
+  });
+
+  test("BR-2496: over review_max_prompt_kb the suspect's whole text gives way to its first line", () => {
+    const tail = "TAIL-300 ".repeat(3000);
+    const root = repo({ "BR-1022.md": rule("BR-1022", "planned").replace("Refusal reasons are a and b.", "Unlike BR-300, refunds wait 60 days.") });
+    billing(root, { "BR-300.md": rule("BR-300", "active").replace("Refusal reasons are a and b.", `FIRST-300 refunds wait 30 days.\n\n${tail}`) });
+    const c = corpus(root);
+    const planned = [c.docs.find((d) => d.id === "BR-1022")!];
+    const whole = Buffer.byteLength(reviewPrompt(root, c, planned));
+    const r = reviewPrompts(root, c, planned, {}, whole - 10_000);
+    if (!r.ok) throw new Error(r.error.message);
+    const all = r.value.join("\n");
+    expect(all).toContain("- BR-1022 (will_amend: none): BR-300");
+    expect(all).toContain("(only the first line here: its whole text does not fit in this call): FIRST-300 refunds wait 30 days.");
+    expect(all).not.toContain("TAIL-300");
   });
 });
 

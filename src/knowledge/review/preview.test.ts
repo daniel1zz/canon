@@ -243,3 +243,28 @@ describe("canon work review", () => {
     expect(r.stdout.toString()).toContain("note: 1 test file(s) this change added or changed name a reviewed rule and have not been run (src/billing/refund.test.ts): run canon work test first for a closer review");
   }, 60_000);
 });
+
+describe("canon work review of a planned rule and the active rules it does not list in will_amend (BR-2496, #259)", () => {
+  const SECTION = "# Active rules a changed planned rule may contradict without listing them in will_amend";
+  const active = ["BR", 300].join("-");
+  const planned = (extra: string) => `---\nid: ${id}\ntitle: Refund window\nstatus: planned\nuntested: demo\n${extra}---\n## 规则\n\n退款窗口 \`refund.window\` 改成 60 天，和 ${active} 不同。\n\n## 例子\n\n- a → b\n`;
+
+  test("BR-2496 BR-2036: the prompt asks to name the contradicted active rule and suggest adding it to will_amend, with its text; once listed, nothing is asked", async () => {
+    const t = billing("on");
+    writeFileSync(join(t.root, `canon/rules/billing/${active}.md`), `---\nid: ${active}\ntitle: Refunds within 30 days\nuntested: demo\n---\n## 规则\n\nSENTINEL-300 退款窗口 \`refund.window\` 是 30 天，不能更长。\n\n## 例子\n\n- a → b\n`);
+    sh(t.root, "add", "-A");
+    sh(t.root, "commit", "-qm", "active rule");
+    const s = startNew(t.root, "Planned refund window");
+    writeFileSync(join(s.worktree, `canon/rules/billing/${id}.md`), planned(""));
+    expect((await previewReview(ws(s.worktree), guide)).kind).toBe("ok");
+    const prompt = t.lastPrompt();
+    expect(prompt).toContain(SECTION);
+    expect(prompt).toContain("suggests adding the active rule to the planned rule's will_amend");
+    expect(prompt).toContain(`- ${id} (will_amend: none): ${active}`);
+    expect(prompt).toContain(`SENTINEL-300 退款窗口 \`refund.window\` 是 30 天，不能更长。`);
+    writeFileSync(join(s.worktree, `canon/rules/billing/${id}.md`), planned(`will_amend: [${active}]\n`));
+    expect((await previewReview(ws(s.worktree), guide)).kind).toBe("ok");
+    expect(t.lastPrompt()).not.toContain(SECTION);
+    expect(t.lastPrompt()).toContain(`will_amend: ${active}`);
+  });
+});

@@ -11,7 +11,7 @@ import { coverage, DECISION_LABEL } from "../quality/aspects.ts";
 import { inRelease, releaseScope } from "../releases/features.ts";
 import { idsIn } from "../documents/types.ts";
 import { contextFor, referencedIds, renderContext, ruleSection, willAmendMark, type Context } from "../query/query.ts";
-import { live, RELATED_LIMIT, relatedIndex, relatedTo } from "../query/related.ts";
+import { COMMON_IN, identifiersOf, live, RELATED_LIMIT, relatedIndex, relatedTo } from "../query/related.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { LESSONS_SECTION, section } from "../documents/templates.ts";
 import { shippedUnedited } from "../../install/install.ts";
@@ -116,6 +116,13 @@ export interface ReviewExtras {
   /** Named documents that did not fit in full beside the domain text a call needs: listed by id, title and first line (BR-2488, #229). */
   readonly citedListed?: readonly Doc[];
   /**
+   * Active rules a changed planned rule may contradict without listing them in will_amend (`amendSuspects`) that are shown
+   * only by id, title and first line in this call: their whole text does not fit beside the domain text (BR-2496, #259).
+   */
+  readonly amendListed?: ReadonlySet<string>;
+  /** Those of them whose whole text this single prompt's domain context already shows; the section points there (BR-2496). */
+  readonly amendBelow?: ReadonlySet<string>;
+  /**
    * In the calls after the first of a split review: the releases the changed documents bring in are shown whole in call 1,
    * which holds every changed document; here they are listed by id and title (BR-2359, #242).
    */
@@ -219,8 +226,11 @@ function scopedCorpus(corpus: Corpus, changed: readonly Doc[], extras: ReviewExt
 export function reviewPrompt(root: string, corpus: Corpus, changed: readonly Doc[], extras: ReviewExtras = {}): string {
   const summaries = changedRuleIds(changed);
   const scoped = scopedCorpus(corpus, changed, extras);
-  const contexts = contextTops(scoped, changed, extras).map((top) => contextSection(root, scoped, top, summaries));
-  return assemble(promptHead(corpus, changed, extras), contexts, promptTail(corpus));
+  const tops = contextTops(scoped, changed, extras);
+  const contexts = tops.map((top) => contextSection(root, scoped, top, summaries));
+  // reason: one prompt shows these rules whole in their domain's context already; repeating them only adds bytes (BR-2009, BR-2496)
+  const below = new Set(scoped.docs.filter((d) => d.kind === "rule" && !summaries.has(d.id) && tops.includes(d.domain.split("/")[0]!)).map((d) => d.id));
+  return assemble(promptHead(corpus, changed, { ...extras, amendBelow: below }), contexts, promptTail(corpus));
 }
 
 /** A rule this landing makes active and the active rules its planned version said it would change (BR-2496). */
@@ -308,6 +318,7 @@ function promptHead(corpus: Corpus, changed: readonly Doc[], extras: ReviewExtra
     parts.push("# More documents the changed documents name (only id, title and first line here: their whole text does not fit in a call beside the domain text; they are not changed by this landing)", "");
     parts.push(...extras.citedListed.map((d) => `- ${d.id} ${d.title} (${d.kind}${"status" in d ? `, ${d.status}` : ""}): ${firstLine(d)}`), "");
   }
+  parts.push(...amendSection(corpus, changed, extras));
   const changedRules = changed.filter((d) => d.kind === "rule");
   if (extras.tests && changedRules.length) {
     // reason: the review judged untestable from the rule text alone and flagged rules tests already decide (#265, D-137)
@@ -410,6 +421,83 @@ function promptHead(corpus: Corpus, changed: readonly Doc[], extras: ReviewExtra
     for (const r of extras.deletedReadmes ?? []) parts.push(`## deleted domain README ${r.path}\n\n${r.text.trim()}\n`);
   }
   if (extras.readmes?.length) parts.push(`# Domain READMEs changed: ${extras.readmes.join(", ")} (their new text is in the current context below)`);
+  return parts;
+}
+
+/** How many live documents name each identifier, per corpus: a common one says nothing about one behaviour (BR-2387). */
+const identifierCounts = new WeakMap<Corpus, Map<string, number>>();
+function identifierCount(corpus: Corpus): Map<string, number> {
+  let counts = identifierCounts.get(corpus);
+  if (counts) return counts;
+  counts = new Map();
+  for (const d of corpus.docs) if (live(d)) for (const n of identifiersOf(d, corpus.types)) counts.set(n, (counts.get(n) ?? 0) + 1);
+  identifierCounts.set(corpus, counts);
+  return counts;
+}
+
+/**
+ * The active rules a planned rule may contradict without listing them in its will_amend (BR-2496, #259): those it names, in
+ * any domain, then those of its top-level domain that name it or share an identifier with it (a code span such as a command
+ * or config key, or a document id) that at most COMMON_IN other live documents have, most shared first, at most RELATED_LIMIT
+ * of these. A hint for the review only: whether one is contradicted is the review's judgement, so canon check says nothing.
+ */
+export function amendSuspects(corpus: Corpus, planned: Rule): Rule[] {
+  if (planned.status !== "planned") return [];
+  const listed = new Set(planned.willAmend ?? []);
+  const candidate = (d: Doc): d is Rule => d.kind === "rule" && d.status === "active" && d.id !== planned.id && !listed.has(d.id);
+  const named = referencedIds(planned, corpus.types);
+  const top = planned.domain.split("/")[0]!;
+  const mine = identifiersOf(planned, corpus.types);
+  const counts = identifierCount(corpus);
+  // reason: how common a name is counts the documents other than the planned rule itself (BR-2387)
+  const rare = (n: string): boolean => (counts.get(n) ?? 0) - (live(planned) ? 1 : 0) <= COMMON_IN;
+  const byNumber = (a: Rule, b: Rule): number => a.id.localeCompare(b.id, "en", { numeric: true });
+  const first = corpus.docs.filter(candidate).filter((r) => named.has(r.id)).sort(byNumber);
+  const shared: { rule: Rule; n: number }[] = [];
+  for (const r of corpus.docs.filter(candidate)) {
+    if (named.has(r.id) || r.domain.split("/")[0] !== top) continue;
+    const theirs = identifiersOf(r, corpus.types);
+    const n = [...mine].filter((x) => theirs.has(x) && rare(x)).length + (theirs.has(planned.id) ? 1 : 0);
+    if (n > 0) shared.push({ rule: r, n });
+  }
+  shared.sort((a, b) => b.n - a.n || byNumber(a.rule, b.rule));
+  return [...first, ...shared.slice(0, RELATED_LIMIT).map((s) => s.rule)];
+}
+
+/** Every active rule `amendSuspects` gives for the changed planned rules, each once, in order (BR-2496). */
+function allAmendSuspects(corpus: Corpus, changed: readonly Doc[]): Rule[] {
+  const own = new Set(changed.map((d) => d.id));
+  const out = new Map<string, Rule>();
+  for (const d of changed) if (d.kind === "rule") for (const r of amendSuspects(corpus, d)) if (!own.has(r.id) && !out.has(r.id)) out.set(r.id, r);
+  return [...out.values()];
+}
+
+/**
+ * The section asking the review to name the active rules a changed planned rule contradicts without listing them in
+ * will_amend, and to suggest adding them, with those rules' text (BR-2496, BR-2036, #259): the index gives only their titles.
+ * It reminds through the review's findings; nothing refuses for it (D-139, D-152).
+ */
+function amendSection(corpus: Corpus, changed: readonly Doc[], extras: ReviewExtras): string[] {
+  const own = new Set(changed.map((d) => d.id));
+  const pairs = changed.flatMap((d) => (d.kind === "rule" ? [{ planned: d, suspects: amendSuspects(corpus, d) }] : [])).filter((p) => p.suspects.length > 0);
+  if (pairs.length === 0) return [];
+  const cited = new Set((extras.cited ?? []).map((d) => d.id));
+  const parts = [
+    "# Active rules a changed planned rule may contradict without listing them in will_amend",
+    "",
+    // reason: a planned rule that contradicts an active rule it does not list was found only when the landing that activated it failed (#259); remind, never refuse (D-139, D-152)
+    "Each changed planned rule below names these active rules, is named by them, or shares an identifier with them (a command, config key, field or document id), and does not list them in will_amend. For each pair, when what the planned rule requires cannot hold together with what the active rule says under the same conditions, give a `contradiction` that quotes both and, in the same finding, suggests adding the active rule to the planned rule's will_amend when the change that activates the planned rule will change it. A pair with no such conflict needs no finding.",
+    "",
+    ...pairs.map((p) => `- ${p.planned.id} (will_amend: ${p.planned.willAmend?.length ? p.planned.willAmend.join(", ") : "none"}): ${p.suspects.map((r) => r.id).join(", ")}`),
+    "",
+  ];
+  for (const r of allAmendSuspects(corpus, changed)) {
+    if (own.has(r.id)) continue;
+    if (cited.has(r.id)) parts.push(`## ${r.id} ${r.title} (whole text above, under the documents the changed documents name)\n`);
+    else if (extras.amendBelow?.has(r.id)) parts.push(`## ${r.id} ${r.title} (whole text in the current context of its domain below)\n`);
+    else if (extras.amendListed?.has(r.id) || extras.citedListed?.some((d) => d.id === r.id)) parts.push(`## ${r.id} ${r.title} (only the first line here: its whole text does not fit in this call): ${firstLine(r)}\n`);
+    else parts.push(docSection(r));
+  }
   return parts;
 }
 
@@ -954,6 +1042,9 @@ export function reviewPrompts(root: string, corpus: Corpus, changed: readonly Do
   const sizes = domainPieces(root, scoped, contextTops(scoped, changed, extras), summaries);
   const largest = Math.max(0, ...contextTops(scoped, changed, extras).map((t) => sizes.find((p) => p.top === t)?.piece ?? 0));
   const roomFor = (ex: ReviewExtras): number => bytes([...promptHead(corpus, changed, ex), ...tail].join("\n")) + noteRoom(corpus, maxCalls(root, scoped, contextTops(scoped, changed, ex))) + largest;
+  // reason: the planned rule's suspects are a hint; their whole text gives way first, last suspect first, before the documents it names (BR-2496, BR-2488)
+  const suspects = allAmendSuspects(corpus, changed);
+  for (let i = suspects.length - 1; i >= 0 && roomFor(extras) > budgetBytes; i--) extras = { ...extras, amendListed: new Set([...(extras.amendListed ?? []), suspects[i]!.id]) };
   if (roomFor(extras) > budgetBytes) {
     const kept: Doc[] = [];
     const listed: Doc[] = [];
