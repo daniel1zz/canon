@@ -62,7 +62,8 @@ interface FindingRow {
   text: string;
 }
 
-function findingNumber(raw: string): Result<number> {
+/** A finding number as the commands take it: a positive whole number, `#` allowed in front (BR-2453). */
+export function findingNumber(raw: string): Result<number> {
   const s = raw.replace(/^#/, "");
   const n = Number(s);
   return /^\d+$/.test(s) && Number.isSafeInteger(n) && n > 0 ? ok(n) : err("invalid", `the finding number must be a positive whole number, got ${JSON.stringify(raw)}`);

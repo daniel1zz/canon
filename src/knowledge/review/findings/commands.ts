@@ -1,14 +1,28 @@
 import { defineCommand } from "citty";
-import { entry, must, say, workspace, type DomainCommands } from "../../../invocation/command.ts";
+import { entry, json, must, say, workspace, type DomainCommands } from "../../../invocation/command.ts";
 import { amendFinding, closeFinding, renderClosed } from "./close.ts";
 import { err } from "../../../kernel/result.ts";
 import { advise, APPROVE, askOwner, callerOf, REJECT, setTier } from "./tier.ts";
 import { reconcileFindings, renderReconciled } from "./reconcile.ts";
+import { renderShown, showFinding } from "./show.ts";
 
 /** `canon finding`: the main agent or a person settles an open review finding (BR-2453, D-99), as its tier allows (BR-2477, BR-2478, D-118). */
 const finding = defineCommand({
-  meta: { description: "Settle open review findings: close one as fixed by a commit on main, or as spurious with a quote from a document it names" },
+  meta: { description: "Show a review finding by number, or settle an open one: close it as fixed by a commit on main, or as spurious with a quote from a document it names" },
   subCommands: {
+    show: defineCommand({
+      meta: { description: "Show one review finding by number, open or closed: criterion, tier, state, full text, named ids, attached documents with their files on main, and the change and event it came from" },
+      args: {
+        id: { type: "positional", required: true, description: "The finding's number (finding:<n> in canon work due, #n in canon context)" },
+        json: { type: "boolean", description: "Print the same fields as JSON" },
+      },
+      run({ args }) {
+        const ws = workspace();
+        const f = must(showFinding(ws.db, { cwd: ws.root, main: ws.config.main, id: String(args.id) }));
+        if (args.json) json(f);
+        else say(renderShown(f));
+      },
+    }),
     close: defineCommand({
       meta: { description: "Close one open review finding: --fixed <commit on main that changed a document it names> or --spurious \"<quote from one of them>\", with --reason" },
       args: {

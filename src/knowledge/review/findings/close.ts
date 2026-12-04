@@ -154,7 +154,6 @@ export interface EarlierClosing {
   readonly reason: string | null;
 }
 
-/** The closing a closed finding has now, read from the event its row points at; a closing with no such event keeps how only. */
 /**
  * The document of `docs` on main that holds `spurious` word for word, at least MIN_QUOTE characters once whitespace is
  * squashed (BR-2453); `canon finding ask` checks the same before asking the owner, so an approved close can be made (BR-2480).
@@ -170,7 +169,8 @@ export function quotedIn(cwd: string, main: string, mainName: string, n: number,
   return found ? ok(found) : err("refused", `--spurious: the quote is in none of the documents #${n} is attached to on ${mainName}: ${docs.join(", ")}`);
 }
 
-function earlierClosing(db: CoordDb, row: Row): EarlierClosing {
+/** The closing a closed finding has now, read from the event its row points at; a closing with no such event keeps how only. */
+export function earlierClosing(db: CoordDb, row: { readonly closed_how: string | null; readonly closed_event: number | null }): EarlierClosing {
   const ev = row.closed_event === null ? null : db.db.query<{ detail: string | null }, [number]>("SELECT detail FROM events WHERE id = ?").get(row.closed_event);
   const d = ev?.detail ? (JSON.parse(ev.detail) as { commit?: string; quote?: string; reason?: string }) : {};
   return { how: row.closed_how ?? "", target: d.commit ?? d.quote ?? "", event: row.closed_event, reason: d.reason ?? null };
