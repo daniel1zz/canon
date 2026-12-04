@@ -34,7 +34,7 @@ export interface RedMain {
   /** The test files the latest failure named, sorted by path (BR-2599). */
   readonly files: readonly string[];
   /**
-   * Why `files` is empty: the floor writes no report, or it failed before the tests; null when files are named, or on a
+   * Why `files` is empty: no report was read from the floor, or it failed before the tests; null when files are named, or on a
    * record written before canon recorded them.
    */
   readonly filesUnknown: FilesUnknown | null;
@@ -145,7 +145,7 @@ function filesLine(r: RedMain): string | undefined {
     const more = r.files.length > FILES_SHOWN ? ` … and ${r.files.length - FILES_SHOWN} more` : "";
     return `  failing test files (${r.files.length}): ${r.files.slice(0, FILES_SHOWN).join(", ")}${more}`;
   }
-  if (r.filesUnknown === "no-report") return "  failing test files: not known, the floor writes no report ({report})";
+  if (r.filesUnknown === "no-report") return "  failing test files: not known, the floor wrote no report canon could read ({report})";
   if (r.filesUnknown === "before-tests") return "  failing test files: none, it failed before the tests (setup or typecheck)";
   return undefined;
 }

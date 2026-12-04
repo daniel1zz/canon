@@ -195,14 +195,17 @@ export async function watch(ws: Workspace, say: Say, opts: { readonly now?: bool
             announced = key;
             say(`floor watch: ${todo.backlog.landings} landing(s) on ${ws.config.main} ${tip.value.slice(0, 9)} are not tested yet; waiting until ${new Date(todo.at).toISOString()} (${todo.why}) or until more landings make it due, and main moving restarts the wait (BR-2311)`);
           }
+          // reason: only a watcher waiting for its thresholds shows no sha; canon floor watch --now stops such a one (BR-2311)
+          ws.db.db.query("UPDATE watcher SET sha = NULL WHERE id = 1 AND pid = ? AND sha IS NOT NULL").run(self.pid);
           // reason: main moving changes when the test is due, so the wait is cut short and everything is read again (BR-2311).
           await Bun.sleep(Math.max(50, Math.min(todo.at - nowMs(), pollMs())));
           continue;
         }
         say(`floor watch: ${ws.config.main} ${tip.value.slice(0, 9)} is due: ${todo.why}`);
         ws.db.db.query("UPDATE watcher SET sha = ? WHERE id = 1 AND pid = ?").run(tip.value, self.pid);
+        // reason: the sha stays set until this watcher waits for its thresholds again: while it tests, locates and reverts,
+        // and between commits, canon floor watch --now waits for it instead of stopping it halfway (BR-2311, #311)
         const r = await testCommit(ws, say, tip.value);
-        ws.db.db.query("UPDATE watcher SET sha = NULL WHERE id = 1 AND pid = ?").run(self.pid);
         if (!r.ok) return r;
         results.push({ sha: r.value.sha, passed: r.value.passed, log: r.value.log });
         // reason: a failure under overload is no failing main: nothing is reverted, and main is tested again behind the load gate (BR-2666)
@@ -360,13 +363,14 @@ async function testCommit(ws: Workspace, say: Say, sha: string): Promise<Result<
         code = 2;
         why = "it has no floor";
       } else {
-        reported = config.value.floor.includes(REPORT_PLACEHOLDER);
         const setup = config.value.setup ? await runLogged(config.value.setup, dir, fd) : 0;
         if (setup !== 0) {
           code = setup;
           why = `setup exited ${setup}`;
+          reported = config.value.floor.includes(REPORT_PLACEHOLDER);
         } else {
-          code = await floorWithReport(ws.db, config.value, dir, config.value.floor, (command) => runLogged(command, dir, fd, HEAVY_ENV), (line) => writeSync(fd, `${line}\n`), (f) => { failing = f; }, { actor: ws.actor, worktree: dir, say: (line) => writeSync(fd, `${line}\n`), gate: gateOnce(() => passHeavyStep(ws, { kind: "floor", subject: "main", worktree: dir, say: (line) => writeSync(fd, `${line}\n`) })) });
+          // reason: only a report actually read says the failure was outside the test files; a runner that died before writing one leaves that unknown (BR-2535, BR-2599, #287)
+          code = await floorWithReport(ws.db, config.value, dir, config.value.floor, (command) => runLogged(command, dir, fd, HEAVY_ENV), (line) => writeSync(fd, `${line}\n`), (f) => { failing = f; reported = true; }, { actor: ws.actor, worktree: dir, say: (line) => writeSync(fd, `${line}\n`), gate: gateOnce(() => passHeavyStep(ws, { kind: "floor", subject: "main", worktree: dir, say: (line) => writeSync(fd, `${line}\n`) })) });
           why = `floor exited ${code}`;
           if (code !== 0 && await diskFullIn(log)) {
             const message = `disk full during the floor on ${sha.slice(0, 9)} (log: ${log}); free disk space and run canon floor watch --now to retry`;

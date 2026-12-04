@@ -36,9 +36,10 @@ if sh "$f" >/dev/null 2>&1; then x=""; else x='<failure message="x"/>'; fi
 printf '<testsuites><testsuite name="s"><testcase classname="c" name="%s" file="%s">%s</testcase></testsuite></testsuites>' "$f" "$f" "$x" > "$r"
 [ -z "$x" ]
 `;
-/** floor with `{report}`: every test file, one report; FAIL_EARLY in the tree fails it before the tests, with an empty report. */
+/** floor with `{report}`: every test file, one report; FAIL_EARLY in the tree fails it before the tests, with an empty report; CRASH fails it with no report written. */
 const FLOOR = `r="$1"
 if [ -e FAIL_EARLY ]; then printf '<testsuites></testsuites>' > "$r"; exit 1; fi
+if [ -e CRASH ]; then exit 1; fi
 out='<testsuites><testsuite name="s">'; rc=0
 for f in t/*.test.sh; do if sh "$f" >/dev/null 2>&1; then x=""; else x='<failure message="x"/>'; rc=1; fi; out="$out<testcase classname=\\"c\\" name=\\"$f\\" file=\\"$f\\">$x</testcase>"; done
 printf '%s</testsuite></testsuites>' "$out" > "$r"; exit $rc
@@ -120,12 +121,20 @@ describe("the failing test files on the failing-main record", () => {
     expect(briefAfterGuide(root)).toContain("failing test files: none, it failed before the tests");
   });
 
+  test("BR-2599: a floor with {report} that ends without writing its report records no report, not a failure before the tests (#287)", async () => {
+    const root = repo();
+    await commitAndWatch(root, { CRASH: "x\n" });
+    const r = redMain(ws(root).db)!;
+    expect([r.files, r.filesUnknown]).toEqual([[], "no-report"]);
+    expect(briefAfterGuide(root)).toContain("failing test files: not known, the floor wrote no report canon could read");
+  });
+
   test("BR-2599: a floor without {report} records no files and canon brief says which ones is not known", async () => {
     const root = repo(false);
     await commitAndWatch(root, { "t/a.test.sh": "exit 1\n" });
     const r = redMain(ws(root).db)!;
     expect([r.files, r.filesUnknown]).toEqual([[], "no-report"]);
-    expect(briefAfterGuide(root)).toContain("failing test files: not known, the floor writes no report");
+    expect(briefAfterGuide(root)).toContain("failing test files: not known, the floor wrote no report canon could read");
   });
 });
 

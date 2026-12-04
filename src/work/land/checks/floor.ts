@@ -143,7 +143,9 @@ function isTestPath(config: Config, path: string): boolean {
 /**
  * Runs the floor `command` through `run`; when it holds `{report}`, that is replaced by a temporary path, and once the
  * command ends the JUnit report written there is recorded for each test file in it, read at the blob `HEAD` of `cwd` has
- * (BR-2339, D-64). A report problem fails a floor that passed; a floor that failed keeps its own exit code.
+ * (BR-2339, D-64). A report problem fails a floor that passed; a floor that failed keeps its own exit code. `failed` is
+ * called with the files that have a failing test only once a report was actually read and recorded: a floor whose runner
+ * ended without writing one (crashed, killed) never calls it, so its failure is not taken as outside the test files (BR-2535).
  */
 export async function floorWithReport(
   db: CoordDb,

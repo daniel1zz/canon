@@ -13,6 +13,8 @@ import { GREEN_REF, watch } from "./watch.ts";
 // reason: each case lands real changes and runs real background floors and probes in worktrees (BR-2534 to BR-2536)
 setDefaultTimeout(240_000);
 
+const MAIN = join(import.meta.dir, "../../invocation/main.ts");
+
 const roots: string[] = [];
 afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
@@ -226,10 +228,53 @@ describe("the background floor after a failure", () => {
     expect(sh(root, "show", "main:notes.txt")).toBe("n");
   });
 
+  test("BR-2535 BR-2599: a floor with {report} whose runner dies without writing the report is a failure with no report, not one before the tests: it is probed with the whole floor and the landing found and reverted (#287)", async () => {
+    // typecheck_command passes on every commit: taking the failure as outside the test files would probe with it and clear every landing
+    const config = CONFIG.concat("typecheck_command: \"true\"\n");
+    const root = await repo(undefined, config, FLOOR.replace("printf", '[ $rc = 0 ] || exit 1; printf'));
+    await landing(root, "Add notes", { "notes.txt": "n\n" });
+    const bad = await landing(root, "Break the value", { "value.txt": "bad\n" });
+    await watch(ws(root), quiet, { now: true });
+    expect([events(root, "revert.skip").map((e) => e.detail.reason), sh(root, "log", "-1", "--format=%s", "main")]).toEqual([[], `canon: revert ${bad} (the background floor failed on ${events(root, "floor.fail")[0]!.detail.sha.slice(0, 9)})`]);
+    expect(sh(root, "show", "main:value.txt")).toBe("good");
+    expect(sh(root, "show", "main:notes.txt")).toBe("n");
+  });
+
+  test("BR-2311 BR-2535: canon floor watch --now waits for a watcher that is locating a failure instead of stopping it halfway (#311)", async () => {
+    const control = mkdtempSync(join(tmpdir(), "canon-now-"));
+    roots.push(control);
+    const started = join(control, "started"), go = join(control, "go");
+    // probes run in revert-* worktrees; the first one holds until `go`
+    const root = await repo(`case "$PWD" in *revert-*) touch ${started}; while [ ! -e ${go} ]; do sleep 0.05; done;; esac\ngrep -q good value.txt\n`);
+    const bad = await landing(root, "Break the value", { "value.txt": "bad\n" });
+    const locating = Bun.spawn(["bun", MAIN, "floor", "watch", "--now"], { cwd: root, stdout: "ignore", stderr: "ignore", stdin: "ignore", env: { ...process.env, CANON_ACTOR: "agent:a" } });
+    let now: Promise<unknown> | undefined;
+    try {
+      for (let i = 0; i < 2400 && !existsSync(started); i++) await Bun.sleep(25);
+      expect(existsSync(started)).toBe(true);
+      const said: string[] = [];
+      now = watch(ws(root), (line) => void said.push(line), { now: true });
+      // reason: --now looks at the watcher's row at once; a watcher it stops ends within this wait
+      for (let i = 0; i < 100 && locating.exitCode === null; i++) await Bun.sleep(50);
+      expect([locating.exitCode, said.filter((l) => l.includes("stopping the watcher"))]).toEqual([null, []]);
+      writeFileSync(go, "");
+      expect(await locating.exited).toBe(0);
+      expect(((await now) as { ok: boolean }).ok).toBe(true);
+      expect(events(root, "land.revert").map((e) => e.subject)).toEqual([bad]);
+      expect(sh(root, "show", "main:value.txt")).toBe("good");
+    } finally {
+      writeFileSync(go, "");
+      locating.kill();
+      await locating.exited;
+      // reason: the in-process --now must end before afterEach removes the repository under its database
+      await now;
+    }
+  });
+
   test("BR-2535: when the probe passes on the last landing too it says it cannot tell landings apart, not that no landing is to blame", async () => {
     const config = CONFIG.concat("typecheck_command: \"true\"\n");
-    // the floor fails without naming a test file: its report is never written
-    const root = await repo(undefined, config, FLOOR.replace('printf', 'grep -q good value.txt || exit 1; printf'));
+    // the floor fails outside every test file: its report names no failing test, so the probe is typecheck_command
+    const root = await repo(undefined, config, FLOOR.replace('printf', `grep -q good value.txt || { printf '<testsuites></testsuites>' > "$r"; exit 1; }; printf`));
     await landing(root, "Break the value", { "value.txt": "bad\n" });
     await watch(ws(root), quiet, { now: true });
     expect(events(root, "revert.skip").map((e) => e.detail.reason)).toEqual([expect.stringMatching(/does not reproduce the failure and cannot tell landings apart$/)]);
