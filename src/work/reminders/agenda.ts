@@ -1,6 +1,6 @@
 import { alertLine, projectAlerts, type ProjectAlert } from "./alerts.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
-import { changeStates, isClosed, type ChangeState } from "../../knowledge/changes/state.ts";
+import { changeStates, isClosed, startable as canStart, type ChangeState } from "../../knowledge/changes/state.ts";
 import { readings } from "../delegation/capacity.ts";
 import { isWorker } from "../delegation/worker.ts";
 import { mainCorpus } from "../session/session.ts";
@@ -52,7 +52,7 @@ export interface Agenda {
   readonly heavy: HeavyRuns;
   /** With lanes on main, the landing queue lane by lane and the landing in the gate (BR-2674); undefined without lanes. */
   readonly landing?: LandingLanes | undefined;
-  /** The changes that can start now (ready-delegatable or ready-self), in the owner's order: watch's "can start now" (BR-2528). */
+  /** The changes that can start now (ready-delegatable or ready-self, not of a release not started), in the owner's order: watch's "can start now" (BR-2528). */
   readonly startable: readonly string[];
   /** The change states it was worked out from (BR-2571); empty for a worker. */
   readonly states: readonly ChangeState[];
@@ -133,12 +133,13 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
   const ctx = contextOf(corpus.value, states, ws.db);
   const items = withHolds(ws, [...mainItems(ws, now, states, corpus.value), ...interruptItems(ws, states, room, ctx)], states).filter((it) => keep(it.key, it.since));
   // reason: the main agent chooses who does a change, so every change that can start is listed with both ways, not only the delegatable ones (BR-2607, D-156)
-  const startable = states.filter((s): s is ChangeState & { change: NonNullable<ChangeState["change"]> } => (s.state === "ready-delegatable" || s.state === "ready-self") && s.change !== undefined && keep(`ready:${s.id}`, null));
+  // reason: a change of a planned release not yet in progress does not start yet, so it is neither listed nor counted for workers-low (C-802, BR-2505)
+  const startable = states.filter((s): s is ChangeState & { change: NonNullable<ChangeState["change"]> } => canStart(s) && s.change !== undefined && keep(`ready:${s.id}`, null));
   const ready: ReadyItem[] = startable.map((s) => {
     const delegatable = s.state === "ready-delegatable";
     return { id: s.id, title: s.change.title, tier: s.priority?.tier ?? DEFAULT_TIER, delegatable, notDelegatable: s.notDelegatable, facts: changeFacts(ctx, s.id, s.change, delegatable) };
   });
-  const dispatchable = room.room ? [...ready.map((r) => r.id), ...states.filter((s) => s.state === "handed-off" && s.handoff?.reason === "partial" && !s.waiting.length).map((s) => s.id)] : [];
+  const dispatchable = room.room ? [...ready.map((r) => r.id), ...states.filter((s) => s.state === "handed-off" && s.handoff?.reason === "partial" && !s.waiting.length && s.notStarted === undefined).map((s) => s.id)] : [];
   return ok({
     alerts: projectAlerts(ws, now, states, dispatchable),
     delegate: { room, changes: ready.filter((r) => r.delegatable).map((r) => ({ id: r.id, title: r.title })), ready },
@@ -147,7 +148,7 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
     yours: [],
     heavy,
     landing,
-    startable: states.filter((s) => s.state === "ready-delegatable" || s.state === "ready-self").map((s) => s.id),
+    startable: states.filter(canStart).map((s) => s.id),
     states,
   });
 }

@@ -1,6 +1,6 @@
 import type { Change, Corpus, Feature, Release } from "../documents/model.ts";
 import { criteriaOf, type Criterion } from "./criteria.ts";
-import { releaseScope } from "./features.ts";
+import { landsIn, releaseScope, releasesListing } from "./features.ts";
 import type { ReleaseStatus, Workload } from "./status.ts";
 
 /**
@@ -42,6 +42,23 @@ export function releasesInProgress(corpus: Corpus): { doc: Release; fallback: bo
   if (active.length > 0) return active.map((doc) => ({ doc, fallback: false }));
   const planned = of("planned")[0];
   return planned ? [{ doc: planned, fallback: true }] : [];
+}
+
+/**
+ * Of a change that is not in a release in progress, the planned release it belongs to (C-802, BR-2604): its `release`, or the
+ * releases listing its `feature`, each followed through `merged_into`. Undefined when it belongs to a release in progress, to
+ * no release, or only to releases that are not planned (shipped, dropped with nowhere to go): those are not held for later.
+ * Returns a function so the releases in progress are worked out once for every change.
+ */
+export function notStartedRelease(corpus: Corpus): (change: Pick<Change, "release" | "feature">) => string | undefined {
+  const current = new Set(releasesInProgress(corpus).map((r) => r.doc.id));
+  const status = new Map(corpus.docs.filter((d): d is Release => d.kind === "release").map((r) => [r.id, r.status]));
+  return (change) => {
+    const named = change.release !== undefined ? [change.release] : change.feature !== undefined ? releasesListing(corpus, change.feature).map((r) => r.id) : [];
+    const targets = [...new Set(named.map((id) => landsIn(corpus, id)).filter((id): id is string => id !== undefined))];
+    if (targets.length === 0 || targets.some((id) => current.has(id))) return undefined;
+    return targets.filter((id) => status.get(id) === "planned").sort((a, b) => number(a) - number(b))[0];
+  };
 }
 
 /** How many changes advancing a criterion are named (BR-2519). */

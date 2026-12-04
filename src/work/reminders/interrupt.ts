@@ -1,5 +1,5 @@
 import type { ChangeState } from "../../knowledge/changes/state.ts";
-import { isClosed } from "../../knowledge/changes/state.ts";
+import { isClosed, startable } from "../../knowledge/changes/state.ts";
 import { DEFAULT_TIER, type Tier } from "../priority/tiers.ts";
 import type { Workspace } from "../workspace.ts";
 import { changeFacts, type NoticeContext } from "../delegation/notices.ts";
@@ -37,7 +37,7 @@ export function interruptItems(ws: Workspace, states: readonly ChangeState[], ro
   const held = heldFact(ws, states, ctx.holders);
   for (const s of states) {
     if (!s.change || isClosed(s) || !interrupting(ws, tierOf(s))) continue;
-    const ready = (s.state === "ready-delegatable" || s.state === "ready-self") && !ctx.holders.has(s.id);
+    const ready = startable(s) && !ctx.holders.has(s.id);
     const stalled = interruptsStalled(ws, s);
     if (!ready && !stalled) continue;
     const delegatable = s.state !== "ready-self";

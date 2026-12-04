@@ -8,7 +8,7 @@ export const sessionGuide: readonly GuideLine[] = [
 export const sessionTopics: readonly GuideTopic[] = [
   { name: "work", when: `choosing between a Change and a chore, picking a change with no task given, delegating to a worker or accepting a redelegated design`, text: `A chore (canon chore start "<title>", resumed with its chore identity) is a light change whose file and C number are written when it lands. The session chooses the channel; canon does not classify changed paths.
 
-With no task given, take the first change in canon change list (branch-only changes included) not marked claimed, ambiguous or waiting: the owner's order in canon/backlog.md (only the owner edits it) first, then started work; a new change goes after the backlog.
+With no task given, take the first change in canon change list (branch-only changes included) not marked claimed, ambiguous, waiting or release not started: the owner's order in canon/backlog.md (only the owner edits it) first, then started work; a new change goes after the backlog.
 
 For a worker, the design owner creates the Change, publishes its design on main, then runs canon work delegate <C-n> --to <name>. Workers start only their assigned C-n and cannot create changes, fixes or chores. After redelegation the acceptor runs canon work accept-design <C-n>.
 

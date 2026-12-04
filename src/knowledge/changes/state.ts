@@ -12,6 +12,7 @@ import { activeQueue } from "../../work/land/queue/queue.ts";
 import { firstLine, handoffs, reasonText, type Handoff } from "../../work/session/handoffs.ts";
 import { changeOnBranch, listedChanges, type BranchRef, type ListedChange } from "../../work/session/inflight.ts";
 import { mainCorpus } from "../../work/session/session.ts";
+import { notStartedRelease } from "../releases/current.ts";
 import { assignedTiers, tierIndex, type Assigned } from "../../work/priority/store.ts";
 import { DEFAULT_TIER } from "../../work/priority/tiers.ts";
 import type { Workspace } from "../../work/workspace.ts";
@@ -80,7 +81,12 @@ export interface ChangeState {
   readonly hasBranch: boolean;
   /** Its tier when one is set and it is not closed (BR-2602, BR-2603); undefined is the default P2. */
   readonly priority: Assigned | undefined;
+  /** When it is not closed and belongs only to a planned release not in progress (BR-2505), that release: it does not start yet (C-802). */
+  readonly notStarted?: string;
 }
+
+/** Whether the change can start now: ready, and not held for a release that has not started (BR-2571, BR-2607, C-802). */
+export const startable = (s: ChangeState): boolean => (s.state === "ready-delegatable" || s.state === "ready-self") && s.notStarted === undefined;
 
 /** A change state with its file: every listed change has one, only the coordination-only ones lack it. */
 export type Filed = ChangeState & { readonly change: Change };
@@ -126,12 +132,16 @@ export function changeStates(ws: Workspace, opts: StatesOptions = {}): Result<St
   const onMain = new Map(main.value.docs.filter((d): d is Change => d.kind === "change" && listing.value.onMain.has(d.id)).map((c) => [c.id, c]));
   const mainDocs = new Map(main.value.docs.map((d) => [d.id, d]));
   const design = opts.delegatable === false ? undefined : lazyDesign(ws, main.value, mainDocs);
+  // reason: which release is in progress is main's to say, like every release document (BR-2505)
+  const later = notStartedRelease(main.value);
   const listedStates: ChangeState[] = [];
   for (const l of listing.value.listed) {
     const s = stateOf(ws, l, onMain.get(l.change.id), listing.value.branches.get(l.change.id) ?? [], mainDocs, f, design);
     if (!s.ok) return s;
     // reason: a landed or dropped change's tier has no effect and is not shown (BR-2603, D-155)
-    listedStates.push(isClosed(s.value) ? s.value : { ...s.value, priority: f.tiers.get(s.value.id) });
+    if (isClosed(s.value)) { listedStates.push(s.value); continue; }
+    const notStarted = later(l.change);
+    listedStates.push({ ...s.value, priority: f.tiers.get(s.value.id), ...(notStarted ? { notStarted } : {}) });
   }
   // reason: the tier only reorders; Array.prototype.sort is stable, so each tier keeps the owner's order (BR-2604, BR-2148)
   const rank = (s: ChangeState) => tierIndex(s.priority?.tier ?? DEFAULT_TIER);
@@ -349,6 +359,7 @@ export function stateMark(s: ChangeState): string {
  */
 export function marksOf(s: ChangeState, full: boolean): string[] {
   const out: string[] = full ? [stateMark(s)] : [];
+  if (s.notStarted) out.push(`release ${s.notStarted} not started`);
   if (s.onBranch.length === 1) out.push(`on branch ${s.onBranch[0]}`);
   if (s.onBranch.length > 1) out.push(`ambiguous: ${s.onBranch.join(", ")}`);
   if (s.flags.closed_on_branch) out.push("closed on branch, not landed");
@@ -368,6 +379,7 @@ export function stateJson(s: ChangeState): Record<string, unknown> {
     delegation: s.delegation ? { ...s.delegation, stalled_since: s.stalled?.since ?? null } : null,
     land_refused_at: s.landRefusedAt ?? null,
     not_delegatable: s.notDelegatable,
+    release_not_started: s.notStarted ?? null,
   };
 }
 

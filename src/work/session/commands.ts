@@ -408,9 +408,13 @@ function briefState(ws: Workspace, env: Readonly<Record<string, string | undefin
     // reason: a change waiting for its dependencies or the owner, or whose work is already on main, is not offered to
     // take; each is listed apart with what it waits for (BR-2564, BR-2571)
     const apart = new Set(["waiting-deps", "waiting-owner", "awaiting-close"]);
-    const ready = open.filter((s) => !apart.has(s.state));
+    // reason: a change of a planned release not yet in progress is not offered to take either; it is listed apart (C-802, BR-2505)
+    const held = (s: ChangeState) => s.notStarted !== undefined && (s.state === "ready-delegatable" || s.state === "ready-self" || s.state === "handed-off");
+    const ready = open.filter((s) => !apart.has(s.state) && !held(s));
+    const later = open.filter(held);
     const of = (state: string) => open.filter((s) => s.state === state);
     if (ready.length) say(`Open changes in the owner's order (canon change list); with no task, take the first unclaimed, not ambiguous one: ${ready.map(shown).join(", ")}`);
+    if (later.length) say(`In a release not started yet, not ready to start: ${later.map(shown).join(", ")}`);
     if (of("waiting-deps").length) say(`Waiting for dependencies, not ready to start: ${of("waiting-deps").map(shown).join(", ")}`);
     const owed = of("waiting-owner").map((s) => `${s.id} (${[...s.ownerQuestions.map((n) => `#${n}`), ...s.waiting.filter((w) => w.state === "owner").map((w) => w.id)].join(", ")})`);
     if (owed.length) say(`Waiting for the owner, not ready to start (ask them; canon human pending): ${owed.join(", ")}`);
