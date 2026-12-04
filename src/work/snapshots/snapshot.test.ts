@@ -97,7 +97,7 @@ describe("taking a snapshot", () => {
     expect(snapshots(root, snapshotKey(root))).toHaveLength(1);
   });
 
-  test("BR-2182 #281: from inside .git, take snapshots the work tree and list shows its snapshots, as from the work tree root", () => {
+  test("BR-2182 BR-2686 #281: from inside .git, take snapshots the work tree and list shows its snapshots, as from the work tree root", () => {
     const root = project();
     const logs = join(root, ".git", "canon", "logs");
     mkdirSync(logs, { recursive: true });

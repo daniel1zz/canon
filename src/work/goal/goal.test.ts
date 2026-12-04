@@ -114,7 +114,7 @@ describe("the Stop hook", () => {
     expect(stop(root).decision).toBe("block");
   });
 
-  test("BR-2519 #281: run from inside .git, the Stop hook holds the session as from the work tree root, and a change to the work tree still counts as progress", () => {
+  test("BR-2519 BR-2686 #281: run from inside .git, the Stop hook holds the session as from the work tree root, and a change to the work tree still counts as progress", () => {
     const root = project();
     write(root, { [`canon/releases/${R(5)}.md`]: release(5, "active", "- S1 甲（未满足）") });
     canon(root, SESSION, ["goal", "dispatch", "off"]);

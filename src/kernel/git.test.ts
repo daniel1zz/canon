@@ -44,7 +44,7 @@ test("BR-2022: a git command in a directory that is gone fails as a result namin
   if (!r.ok) expect(r.error).toEqual({ code: "io", message: `git status --porcelain: ${gone} does not exist` });
 });
 
-test("#281: toplevel from inside the git directory finds the work tree that directory belongs to; a bare repository keeps git's error", () => {
+test("BR-2686 #281: toplevel from inside the git directory finds the work tree that directory belongs to; a bare repository keeps git's error", () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "canon-toplevel-"))); dirs.push(base);
   const repo = join(base, "repo");
   mkdirSync(repo);

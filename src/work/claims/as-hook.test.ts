@@ -142,7 +142,7 @@ describe("a call the hook cannot check passes and is recorded (BR-2341)", () => 
     expect(events(dir).length).toBe(1);
   });
 
-  test("BR-2341 #281: run from inside .git, the hook records the unreadable call in the project as it does from the work tree, with no git error", async () => {
+  test("BR-2341 BR-2686 #281: run from inside .git, the hook records the unreadable call in the project as it does from the work tree, with no git error", async () => {
     const dir = project();
     const logs = join(dir, ".git", "canon", "logs");
     mkdirSync(logs, { recursive: true });
