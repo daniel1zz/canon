@@ -66,15 +66,35 @@ export function toplevel(cwd: string): Result<string> {
     // reason: a linked worktree's gitdir holds the path of its `.git` file, whose directory is the worktree root
     try { root = dirname(readFileSync(join(gitDir, "gitdir"), "utf8").trim()); } catch { return top; }
   } else {
-    const list = git(cwd, "worktree", "list", "--porcelain");
-    if (!list.ok) return top;
-    const first = list.value.split("\n\n")[0]?.split("\n") ?? [];
-    if (first.includes("bare")) return top;
-    root = first.find((l) => l.startsWith("worktree "))?.slice(9);
+    // reason: the primary checkout's `.git` usually sits in its root; confirming that needs no worktree list, which an
+    // unlocked reader can see fail while another process runs `git worktree add` (#358, D-33)
+    const candidate = dirname(common);
+    const back = existsSync(candidate) ? git(candidate, "rev-parse", "--path-format=absolute", "--git-common-dir") : undefined;
+    if (back?.ok && back.value === common) root = candidate;
+    else {
+      const list = primaryWorktreeLocked(cwd);
+      if (!list.ok) return top;
+      const first = list.value.split("\n\n")[0]?.split("\n") ?? [];
+      if (first.includes("bare")) return top;
+      root = first.find((l) => l.startsWith("worktree "))?.slice(9);
+    }
   }
   if (root === undefined || !existsSync(root)) return top;
   const resolved = git(root, "rev-parse", "--show-toplevel");
   return resolved.ok ? resolved : top;
+}
+
+/**
+ * `git worktree list --porcelain` read under the shared worktree lock (D-33), raw so a bare entry stays visible; when
+ * the lock's directory does not exist it reads unlocked, as listWorktreesKeepingState does (BR-2280).
+ */
+function primaryWorktreeLocked(cwd: string): Result<string> {
+  const list = () => git(cwd, "worktree", "list", "--porcelain");
+  const path = worktreeLockPath(cwd);
+  if (!path.ok) return path;
+  if (!existsSync(dirname(path.value))) return list();
+  const r = withWorktreeLock(cwd, "read", list);
+  return r.ok ? r.value : r;
 }
 
 export interface WorktreeInfo {

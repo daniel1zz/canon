@@ -225,6 +225,20 @@ describe("canon accept (BR-2462)", () => {
     expect(docAccepts(root, "BR-1")).toBe(1);
   });
 
+  test("BR-2537 #359: a document whose landing is on main but whose review row is not inserted yet is not accepted", async () => {
+    const root = fixture();
+    await landRule(root, "narrow", rule(1, " Only overseas."));
+    await reviewLandings(root);
+    await landRule(root, "narrower", rule(1, " Only overseas, in euros."));
+    // the moment between the landing moving main and queueing its review (BR-2441)
+    const db = ws(root).db;
+    const last = db.db.query<{ id: number }, []>("SELECT MAX(id) AS id FROM landed_reviews").get()!.id;
+    db.db.query("DELETE FROM landed_reviews WHERE id = ?").run(last);
+    const tip = sh(root, "rev-parse", "main");
+    expect(await acceptAfterFloor(ws(root), root, tip, readCorpus(root))).toStartWith("not accepted:");
+    expect(docAccepts(root, "BR-1")).toBe(0);
+  });
+
   test("BR-2537 BR-2462: a document whose landing's review failed is not accepted; with no review command it is accepted at once", async () => {
     const root = fixture();
     await landRule(root, "narrow", rule(1, " Only overseas."));

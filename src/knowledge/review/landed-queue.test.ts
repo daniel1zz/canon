@@ -5,7 +5,7 @@ import { land } from "../../work/land/land.ts";
 import { enqueue, finishEntry } from "../../work/land/queue/queue.ts";
 import { selfProcess } from "../../work/claims/liveness.ts";
 import { FAST, project, quiet, sh, startNew, ws } from "../../work/testkit.ts";
-import { NO_START_ENV, ensureLandedReviewer, landedReview, requeueLandedReview, runLandedReviews } from "./landed-queue.ts";
+import { NO_START_ENV, ensureLandedReviewer, landedReview, queueLandedReview, requeueLandedReview, runLandedReviews } from "./landed-queue.ts";
 
 const CLI = join(import.meta.dir, "../../invocation/main.ts");
 
@@ -362,6 +362,21 @@ describe("canon work review-landed --again (BR-2449)", () => {
     const [job] = jobs(root);
     expect(job).toMatchObject({ entry: first!.entry, base: first!.base, head: first!.head, state: "queued" });
     expect(job!.log).toEndWith(`logs/landed-review-${first!.entry}-${first!.landed}.log`);
+  });
+
+  test("BR-2449 BR-2441 #357: --again run between land.ok and the landing's own queueing leaves one review for the landing", async () => {
+    const { root } = queueProject();
+    const s = ruleChange(root, 1);
+    expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    const [first] = jobs(root);
+    // the moment after land.ok, before the landing queued its review: --again finds none and queues one
+    ws(root).db.db.query("DELETE FROM landed_reviews").run();
+    expect(requeueLandedReview(ws(root), quiet, s.change).ok).toBe(true);
+    const said: string[] = [];
+    const job = queueLandedReview(ws(root), (l) => said.push(l), { entry: first!.entry, subject: s.change, base: first!.base, head: first!.head, landed: first!.landed }, { docs: ["BR-1"], standing: [], wording: [], reviewer: "true" });
+    expect(job).toBeUndefined();
+    expect(jobs(root).length).toBe(1);
+    expect(said.join("\n")).toContain("already queued");
   });
 
   test("BR-2449: no landing is exit 3, a land.ok with no base is exit 1, and a value that is not a change id is exit 2", () => {

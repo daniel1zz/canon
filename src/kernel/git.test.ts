@@ -59,3 +59,21 @@ test("BR-2686 #281: toplevel from inside the git directory finds the work tree t
   expect(git(base, "init", "-q", "--bare", bare).ok).toBe(true);
   expect(at(bare)).toContain("fatal: this operation must be run in a work tree");
 });
+
+test("BR-2686 #358: toplevel from the primary checkout's git directory finds the root while another process is half way through git worktree add", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "canon-toplevel-"))); dirs.push(base);
+  const repo = join(base, "repo");
+  mkdirSync(repo);
+  // reason: no commit, so no detached auto-maintenance that may prune the half-made registration below
+  expect(git(repo, "init", "-q", "-b", "main").ok).toBe(true);
+  const logs = join(repo, ".git", "canon", "logs");
+  mkdirSync(logs, { recursive: true });
+  // the moment D-33 measured: git has written the registration's gitdir but not yet its commondir
+  const half = join(repo, ".git", "worktrees", "half");
+  mkdirSync(half, { recursive: true });
+  writeFileSync(join(half, "gitdir"), `${join(base, "half", ".git")}\n`);
+  writeFileSync(join(half, "commondir"), "");
+  expect(git(repo, "worktree", "list", "--porcelain").ok).toBe(false);
+  const r = toplevel(logs);
+  expect(r.ok ? r.value : r.error.message).toBe(repo);
+});

@@ -61,51 +61,71 @@ function corpusInput(ws: Workspace, read: ReadResult): Result<Parameters<typeof 
   return ok({ root: ws.root, ...read, testFiles: testFiles.value, reports: reports.value, branchChanges: branchChanges.value, backlogBase: backlogBase.value, architecture: architecture.value, checkPolicy: ws.config.checkPolicy });
 }
 
+/** Whether `sha` is on `commit`'s history after `base` (base..commit). */
+function inRangeOf(ws: Workspace, base: string, commit: string): (sha: string) => boolean {
+  return (sha) => {
+    if (sha === base) return false;
+    if (!git(ws.root, "merge-base", "--is-ancestor", sha, commit).ok) return false;
+    return !git(ws.root, "merge-base", "--is-ancestor", sha, base).ok;
+  };
+}
+
+interface ReviewRow { id: number; change: string | null; base: string; head: string; state: string }
+
+const reviewRows = (ws: Workspace): ReviewRow[] =>
+  ws.db.db.query<ReviewRow, []>("SELECT id, change, base, head, state FROM landed_reviews ORDER BY id").all();
+
 /**
- * Every review row in (base..commit] not done, and every commit in the range with something to review that no row covers
- * (BR-2462). A row covers its whole landing, `base..head`: a landing can put several commits on main and the row names only
- * the last. A commit no row covers needs none when it changes nothing the review reads (only moves or `links` records, BR-2009).
+ * The commits in base..commit with something to review that no landed review row covers (BR-2462). A row covers its whole
+ * landing, `base..head`: a landing can put several commits on main and the row names only the last. A commit that changes
+ * nothing the review reads (only moves or `links` records, BR-2009) needs no row.
  */
+function uncoveredCommits(ws: Workspace, base: string, commit: string, rows: readonly ReviewRow[]): Result<string[]> {
+  const inRange = inRangeOf(ws, base, commit);
+  const covered = new Set<string>();
+  for (const r of rows) {
+    if (!inRange(r.head)) continue;
+    const l = git(ws.root, "rev-list", `${r.base}..${r.head}`);
+    if (!l.ok) return l;
+    for (const s of l.value.split("\n")) if (s !== "") covered.add(s);
+  }
+  const listed = git(ws.root, "rev-list", `${base}..${commit}`, "--", ...REVIEWED_DIRS);
+  if (!listed.ok) return listed;
+  const out: string[] = [];
+  for (const sha of listed.value.split("\n").filter((s) => s !== "")) {
+    if (covered.has(sha)) continue;
+    const parent = git(ws.root, "rev-parse", "--verify", "--quiet", `${sha}^`);
+    if (!parent.ok) return err("io", `cannot resolve the parent of ${sha.slice(0, 9)}: ${parent.error.message}`);
+    if (reviewEntries(ws.root, parent.value, sha).entries.length === 0) continue;
+    out.push(sha);
+  }
+  return ok(out);
+}
+
+/** Every review row in (base..commit] not done, and every commit in the range with something to review that no row covers (BR-2462). */
 function reviewReasons(ws: Workspace, base: string | undefined, commit: string): Result<{ reasons: string[]; waiting: string[] }> {
   const reasons: string[] = [];
   const waiting: string[] = [];
   if (base === undefined) return ok({ reasons, waiting });
-  const inRange = (sha: string): boolean => {
-    if (sha === base) return false;
-    const toCommit = git(ws.root, "merge-base", "--is-ancestor", sha, commit);
-    if (!toCommit.ok) return false;
-    return !git(ws.root, "merge-base", "--is-ancestor", sha, base).ok;
-  };
-  const rows = ws.db.db.query<{ id: number; change: string | null; base: string; head: string; state: string }, []>("SELECT id, change, base, head, state FROM landed_reviews ORDER BY id").all();
-  const landing = (r: { base: string; head: string }): Result<string[]> => {
-    const l = git(ws.root, "rev-list", `${r.base}..${r.head}`);
-    return l.ok ? ok(l.value.split("\n").filter((s) => s !== "")) : l;
-  };
+  const inRange = inRangeOf(ws, base, commit);
+  const rows = reviewRows(ws);
   const done = new Set<string>();
   for (const r of rows) {
     if (!inRange(r.head)) continue;
     // reason: a later done review of the same head covers an earlier failed one (canon work review-landed --again writes a new row)
     if (r.state === "done") done.add(r.head);
   }
-  const covered = new Set<string>();
   const said = new Set<string>();
   for (const r of rows) {
     if (!inRange(r.head)) continue;
-    const shas = landing(r);
-    if (!shas.ok) return shas;
-    for (const s of shas.value) covered.add(s);
     if (done.has(r.head) || said.has(r.head)) continue;
     said.add(r.head);
     if (r.state === "failed") reasons.push(`the review after the landing of ${r.change ?? r.head.slice(0, 9)} failed: canon work review-landed --again ${r.change ?? "<C-n>"}`);
     else if (r.state === "queued" || r.state === "running") waiting.push(`the review after the landing of ${r.change ?? r.head.slice(0, 9)} is still ${r.state}`);
   }
-  const listed = git(ws.root, "rev-list", `${base}..${commit}`, "--", ...REVIEWED_DIRS);
-  if (!listed.ok) return listed;
-  for (const sha of listed.value.split("\n").filter((s) => s !== "")) {
-    if (covered.has(sha)) continue;
-    const parent = git(ws.root, "rev-parse", "--verify", "--quiet", `${sha}^`);
-    if (!parent.ok) return err("io", `cannot resolve the parent of ${sha.slice(0, 9)}: ${parent.error.message}`);
-    if (reviewEntries(ws.root, parent.value, sha).entries.length === 0) continue;
+  const uncovered = uncoveredCommits(ws, base, commit, rows);
+  if (!uncovered.ok) return uncovered;
+  for (const sha of uncovered.value) {
     reasons.push(`${sha.slice(0, 9)} changed canon/rules, canon/decisions, canon/releases, canon/features or canon/quality but no review after its landing is recorded (landed without a \`review\` command? see review.skip): canon work review-landed --again <C-n>`);
   }
   return ok({ reasons, waiting });
@@ -130,10 +150,25 @@ interface DocDebt {
   readonly review?: string;
 }
 
+/** The commits of the landings that recorded `review.skip` (landed with no review command, BR-2074): no row will cover them. */
+function skippedCommits(ws: Workspace): Result<Set<string>> {
+  const out = new Set<string>();
+  const landings = ws.db.db.query<{ sha: string | null; base: string | null }, []>(
+    "SELECT json_extract(l.detail, '$.sha') AS sha, json_extract(l.detail, '$.base') AS base FROM events s JOIN events l ON l.id = json_extract(s.detail, '$.landed') AND l.kind = 'land.ok' WHERE s.kind = 'review.skip'",
+  ).all();
+  for (const l of landings) {
+    if (l.sha === null || l.base === null) continue;
+    const shas = git(ws.root, "rev-list", `${l.base}..${l.sha}`);
+    if (!shas.ok) return shas;
+    for (const sha of shas.value.split("\n")) if (sha !== "") out.add(sha);
+  }
+  return ok(out);
+}
+
 /**
  * The documents among `candidates` (id to current fingerprint) whose current text came from a landing on `commit`'s
- * history whose latest review is queued, running or failed, each with what that review is (BR-2537, #273). Without a
- * review command no review is queued (BR-2074, BR-2441), so nothing is held.
+ * history whose latest review is queued, running or failed, or whose review row is not there yet, each with what that
+ * review is (BR-2537, #273, #359). Without a review command no review is queued (BR-2074, BR-2441), so nothing is held.
  */
 function heldByReview(ws: Workspace, root: string, types: Corpus["types"], commit: string, candidates: ReadonlyMap<string, string>): Result<Map<string, string>> {
   const held = new Map<string, string>();
@@ -151,6 +186,26 @@ function heldByReview(ws: Workspace, root: string, types: Corpus["types"], commi
       if (held.has(id)) continue;
       const then = after.value.get(id)?.fingerprint;
       if (then === fp && before.value.get(id)?.fingerprint !== fp) held.set(id, `the review after the landing of ${r.change ?? r.head.slice(0, 9)} is ${r.state}`);
+    }
+  }
+  // reason: a landing moves main before it inserts its review row, so a commit no row covers yet holds its documents too (#359, BR-2537)
+  const base = reviewBase(ws);
+  if (base === undefined) return ok(held);
+  const uncovered = uncoveredCommits(ws, base, commit, reviewRows(ws));
+  if (!uncovered.ok) return uncovered;
+  const unqueued = uncovered.value.length === 0 ? ok(new Set<string>()) : skippedCommits(ws);
+  if (!unqueued.ok) return unqueued;
+  for (const sha of uncovered.value) {
+    if ([...candidates.keys()].every((id) => held.has(id))) break;
+    // reason: a landing with no review command records review.skip instead of a row; nothing will be queued, so nothing is held (BR-2537, BR-2074)
+    if (unqueued.value.has(sha)) continue;
+    const before = docsAt(root, types, `${sha}^`);
+    if (!before.ok) return before;
+    const after = docsAt(root, types, sha);
+    if (!after.ok) return after;
+    for (const [id, fp] of candidates) {
+      if (held.has(id)) continue;
+      if (after.value.get(id)?.fingerprint === fp && before.value.get(id)?.fingerprint !== fp) held.set(id, `the review after the landing of ${sha.slice(0, 9)} is not queued yet`);
     }
   }
   return ok(held);

@@ -76,9 +76,15 @@ export function queueLandedReview(ws: Workspace, say: Say, l: { entry: number; s
     return undefined;
   }
   const log = logFile(ws.db, `landed-review-${l.entry}-${l.landed}.log`);
-  const id = Number(
-    ws.db.db.query("INSERT INTO landed_reviews(entry, change, base, head, landed, log, state, queued_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)").run(l.entry, l.subject, l.base, l.head, l.landed, log, new Date().toISOString()).lastInsertRowid,
-  );
+  // reason: `--again` between land.ok and this insert may have queued this landing's review already; one row per landing here (#357, BR-2449)
+  const inserted = ws.db.db
+    .query("INSERT INTO landed_reviews(entry, change, base, head, landed, log, state, queued_at) SELECT ?, ?, ?, ?, ?, ?, 'queued', ? WHERE NOT EXISTS (SELECT 1 FROM landed_reviews WHERE landed = ?)")
+    .run(l.entry, l.subject, l.base, l.head, l.landed, log, new Date().toISOString(), l.landed);
+  if (inserted.changes === 0) {
+    say(`review: the review after this landing is already queued (canon work review-landed --again ran first)${l.subject ? `; canon work after-land --wait ${l.subject} reports it` : ""}`);
+    return undefined;
+  }
+  const id = Number(inserted.lastInsertRowid);
   say(`review: ${docs.join(", ")} are reviewed after the landing, in the background (log: ${log})${l.subject ? `; canon work after-land --wait ${l.subject} reports it` : ""}`);
   ensureLandedReviewer(ws, say);
   return { id, entry: l.entry, change: l.subject, base: l.base, head: l.head, landed: l.landed, log, state: "queued", reviewer: null };
