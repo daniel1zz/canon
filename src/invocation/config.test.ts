@@ -304,12 +304,12 @@ describe("this clone's local.yaml", () => {
   };
   const base = "full_test_slots: 2\nheavy_max_load_per_cpu: 3\npolicies:\n  capacity:\n    critical_lane: false\n  agenda:\n    slow_hours: 12\n";
 
-  test("BR-2045: without local.yaml the values are canon/config.yaml's", () => {
+  test("BR-2688 BR-2045: without local.yaml the values are canon/config.yaml's", () => {
     const r = readConfig(repo({ "canon/config.yaml": base }));
     expect(r.ok && [r.value.fullTestSlots, r.value.heavyMaxLoadPerCpu]).toEqual([2, 3]);
   });
 
-  test("BR-2045: a key local.yaml may set takes its value there over canon/config.yaml, so a full run takes local full_test_slots, in every worktree of the clone", () => {
+  test("BR-2688 BR-2045: a key local.yaml may set takes its value there over canon/config.yaml, so a full run takes local full_test_slots, in every worktree of the clone", () => {
     const root = repo({ "canon/config.yaml": base });
     local(root, "full_test_slots: 1\ndelegate_max_load_per_cpu: 5\npolicies:\n  capacity:\n    memory_psi_percent: 20\n");
     const r = readConfig(root);
@@ -328,7 +328,7 @@ describe("this clone's local.yaml", () => {
     expect(w.ok && w.value.fullTestSlots).toBe(1);
   });
 
-  test("BR-2045: local.yaml writing a key it may not set, an unknown key or an invalid value fails every command with exit 2 naming the file and the key", () => {
+  test("BR-2688 BR-2045: local.yaml writing a key it may not set, an unknown key or an invalid value fails every command with exit 2 naming the file and the key", () => {
     for (const [yaml, message] of [
       ["review: none\n", "`review` cannot be set in local.yaml"],
       ["bogus: 1\n", "unknown key `bogus`"],
