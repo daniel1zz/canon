@@ -217,3 +217,48 @@ test("BR-2616: a matching question without --change explains the non-approving r
   const r = await finish(f.worktree);
   expect(r.kind === "refused" && r.message).toContain('the relayed words "批准（推荐）" must also be an approval');
 });
+
+/** A gated change `actor` holds in `root`, committed on its branch with `file`. */
+function gatedIn(root: string, title: string, actor: string, file: string) {
+  const s = startNew(root, title, actor);
+  const dir = join(s.worktree, "canon/changes");
+  const path = join(dir, readdirSync(dir).find((p) => p.startsWith(`${s.change}-`) || p === `${s.change}.md`)!);
+  writeFileSync(path, readFileSync(path, "utf8").replace(/owner_gate: .*\n/, "").replace("status: open\n", 'status: open\nowner_gate: "设计稿"\n'));
+  writeFileSync(join(s.worktree, file), `${file}\n`);
+  sh(s.worktree, "add", "-A"); sh(s.worktree, "commit", "-qm", file);
+  return s;
+}
+
+test("BR-2616 BR-2172 BR-2173: in a batch each gated change's approval is checked again on its own: the one revoked while waiting is refused, the other lands", async () => {
+  for (const revoked of ["leader", "member"] as const) {
+    const root = project(); roots.push(root);
+    writeFileSync(join(root, "canon/product.md"), "# Product\n\nShared work.\n");
+    writeFileSync(join(root, "canon/config.yaml"), "floor: test ! -e FAIL\ntests: []\nreview: none\nland_batch_max: 3\n");
+    sh(root, "add", "-A"); sh(root, "commit", "-qm", "product and batches");
+    const a = gatedIn(root, "Leader draft", "agent:s1", "a.md");
+    const b = gatedIn(root, "Member draft", "agent:s2", "b.md");
+    for (const c of [a, b]) answered(root, `approve ${c.change}: 设计稿?`, "批准");
+    const other = ws(root, "agent:b");
+    const ahead = enqueue(other.db, "/elsewhere", "C-99", "agent:b");
+    expect(tryTurn(other.db, ahead).mine).toBe(true);
+    const waiting = (wt: string) => !!other.db.db.query("SELECT 1 FROM queue WHERE worktree=? AND state='waiting'").get(wt);
+    const first = land(ws(a.worktree, "agent:s1"), { ...FAST, finish: true, timeoutMs: 60_000 }, quiet);
+    await waitFor("leader waiting", () => waiting(a.worktree));
+    const second = land(ws(b.worktree, "agent:s2"), { ...FAST, finish: true, timeoutMs: 60_000 }, quiet);
+    await waitFor("member waiting", () => waiting(b.worktree));
+    const gone = revoked === "leader" ? a : b;
+    answered(root, `approve ${gone.change}: 设计稿?`, "不批准");
+    finishEntry(other.db, ahead, "landed", "ok");
+    const [ra, rb] = await Promise.all([first, second]);
+    const [refused, landed] = revoked === "leader" ? [ra, rb] : [rb, ra];
+    expect(refused).toMatchObject({ kind: "refused", reason: "owner-gate" });
+    expect(refused.kind === "refused" && refused.message).toContain('answered "不批准"');
+    expect(landed).toMatchObject({ kind: "landed", finished: true });
+    const log = sh(root, "log", "--format=%s", "main");
+    expect(log).toContain(`canon: close ${revoked === "leader" ? b.change : a.change}`);
+    expect(log).not.toContain(`canon: close ${gone.change}`);
+    // reason: a member refused in the leader's batch goes back to the queue and is refused on its own turn (BR-2173); the batch ran
+    const drops = other.db.db.query<{ subject: string | null; detail: string }, []>("SELECT subject, detail FROM events WHERE kind = 'batch.drop'").all().map((e) => ({ subject: e.subject, ...(JSON.parse(e.detail) as { reason: string; step?: string }) }));
+    expect(drops).toEqual([expect.objectContaining(revoked === "member" ? { subject: b.change, reason: "steps", step: "owner-gate" } : { subject: b.change, reason: "leader-refused" })]);
+  }
+});

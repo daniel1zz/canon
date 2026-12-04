@@ -83,3 +83,30 @@ test("BR-2161: a waiting close with no lessons is refused if main tightens its p
   expect(await pending).toMatchObject({ kind: "refused", reason: "lessons" });
   expect(sh(c.root, "rev-parse", "main")).toBe(before);
 });
+
+test("BR-2634 BR-2596: a waiting close whose rebase onto main gives the change file a second ## 教训 is refused at its turn, main unchanged; without main's edit it lands", async () => {
+  for (const twice of [true, false]) {
+    const c = change('owner_gate: "none: test"\n', LESSONS);
+    const rel = sh(c.worktree, "diff", "--name-only", "main", "HEAD", "--", "canon/changes");
+    // reason: main gets the branch's change file first (as a brief commit does), so main's later edit and the close commit merge cleanly
+    sh(c.root, "merge", "-q", "--ff-only", sh(c.worktree, "rev-parse", "--abbrev-ref", "HEAD"));
+    const other = ws(c.root, "agent:b");
+    const ahead = enqueue(other.db, "/elsewhere", "C-99", "agent:b");
+    expect(tryTurn(other.db, ahead).mine).toBe(true);
+    const pending = land(ws(c.worktree, "agent:s1"), { ...FAST, finish: true, timeoutMs: 60_000 }, quiet);
+    await waitFor("waiting change", () => !!other.db.db.query("SELECT 1 FROM queue WHERE worktree=? AND state='waiting'").get(c.worktree));
+    if (twice) {
+      const path = join(c.root, rel);
+      writeFileSync(path, readFileSync(path, "utf8").replace("## 要改什么\n", "## 教训\n\n无。\n\n## 要改什么\n"));
+      sh(c.root, "commit", "-qam", "main edits the change file");
+    }
+    const before = sh(c.root, "rev-parse", "main");
+    finishEntry(other.db, ahead, "landed", "ok");
+    const r = await pending;
+    if (twice) {
+      expect(r).toMatchObject({ kind: "refused", reason: "lessons" });
+      expect(r.kind === "refused" && r.message).toContain("after the rebase onto main");
+      expect(sh(c.root, "rev-parse", "main")).toBe(before);
+    } else expect(r).toMatchObject({ kind: "landed", finished: true });
+  }
+});

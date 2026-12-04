@@ -1,5 +1,7 @@
 import { checkDocuments } from "../repeat.ts";
-import { hasLessons, LESSONS_SECTION } from "../../../knowledge/documents/templates.ts";
+import { duplicateHeadings, hasLessons, LESSONS_SECTION, linesSaid } from "../../../knowledge/documents/templates.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { metaAt } from "../../execution/landing.ts";
 import { approvalOf, gateRefusal } from "../owner-gate.ts";
 import { isWorker } from "../../delegation/worker.ts";
@@ -249,8 +251,13 @@ function checkTree(ws: Workspace, say: Say, v: Pick<ChangeInput, "wt" | "main" |
   const changed = git(v.wt, "-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=AM", v.base, v.head, "--", "canon/changes");
   if (!changed.ok) return { ok: false, reason: "environment", message: changed.error.message };
   const paths = new Set(changed.value.split("\n"));
-  // reason: the changes this landing closes, judged again at its turn: main's policy or the owner's answer may have changed while it waited (BR-2641, BR-2616, #325, #301)
+  // reason: the changes this landing closes, judged again at its turn: main's policy, the owner's answer or main's edit of the change file may have changed while it waited (BR-2641, BR-2616, BR-2634, #325, #301)
   const closing = tree.read.corpus.docs.filter((doc): doc is Change => doc.kind === "change" && doc.status === "done" && !doc.chore && paths.has(doc.path) && metaAt(v.wt, v.base, doc.path)?.status !== "done");
+  // reason: the rebase may merge main's edit of the change file into a second ## 教训, which canon check no longer reports once the change is done (BR-2596, BR-2634, C-796)
+  for (const doc of closing) {
+    const twice = duplicateHeadings(readFileSync(join(v.wt, doc.path), "utf8")).find((h) => h.heading === LESSONS_SECTION);
+    if (twice) return { ok: false, reason: "lessons", message: `${doc.id}: ${LESSONS_SECTION} appears on lines ${linesSaid(twice.lines)} of ${doc.path} after the rebase onto main; canon reads only the first, so merge them into one section; commit, then land --finish again` };
+  }
   if (policy.value.lessons === "refuse") {
     const empty = closing.find((doc) => !hasLessons(doc.body));
     if (empty) return { ok: false, reason: "lessons", message: `${empty.id} has no filled ${LESSONS_SECTION} section and main now requires one; record its lessons or 无, commit, then land --finish again` };
