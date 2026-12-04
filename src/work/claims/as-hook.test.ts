@@ -16,12 +16,19 @@ import { project } from "../testkit.ts";
 const CLI = join(import.meta.dir, "../../invocation/main.ts");
 const SESSION = "s1abcdef-0000";
 
+const EXIT = "canon-test-hook-exit=";
+
 async function hook(stdin: string, cwd: string, env: Record<string, string> = {}) {
   const base: Record<string, string | undefined> = { ...process.env, CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_PID: undefined, CLAUDE_DELEGATE_CHILD: undefined, CANON_SUBAGENT: undefined, ...env };
   delete base["CANON_ACTOR"];
-  const p = Bun.spawn(["bun", CLI, "work", "check-as", "--hook"], { cwd, stdin: new Response(stdin), stdout: "pipe", stderr: "pipe", env: base as Record<string, string> });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  return { out, err, code };
+  // reason: the hook judges a worker from the claude processes above it (BR-2468); started through a shell that exits at once, it is
+  // adopted by init and its ancestry no longer holds the claude processes above this test runner, so a worker session running the test
+  // sees the same results as the main session (#279). The shell after it waits until its parent is gone, then reports the exit code on stderr.
+  const p = Bun.spawn(["/bin/sh", "-c", `exec 3<&0; ( while kill -0 $$ 2>/dev/null; do sleep 0.01; done; "$@" <&3 3<&-; echo "${EXIT}$?" >&2 ) & exit 0`, "sh", "bun", CLI, "work", "check-as", "--hook"], { cwd, stdin: new Response(stdin), stdout: "pipe", stderr: "pipe", env: base as Record<string, string> });
+  const [out, all] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  const at = all.lastIndexOf(EXIT);
+  if (at < 0) throw new Error(`the hook reported no exit code: ${all}`);
+  return { out, err: all.slice(0, at), code: Number(all.slice(at + EXIT.length).trim()) };
 }
 
 const input = (command: string, cwd: string, agentId?: string) => JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", cwd, tool_input: { command }, ...(agentId ? { agent_id: agentId } : {}) });
