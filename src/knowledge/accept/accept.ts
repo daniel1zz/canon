@@ -8,7 +8,7 @@ import { reportsFor } from "../../work/verify/changes.ts";
 import { testFilesFor } from "../check/tests.ts";
 import { check } from "../check/check.ts";
 import type { ReadResult } from "../documents/read.ts";
-import { linksOf } from "../links/start.ts";
+import { docsAt, linksOf } from "../links/start.ts";
 import { reviewEntries } from "../../work/land/checks/review-scope.ts";
 import { redMain, fixLandedIn } from "../../work/watch/redmain.ts";
 import { liveWatcher, tested, timingOnMain, watch } from "../../work/watch/watch.ts";
@@ -120,10 +120,40 @@ function acceptedAt(ws: Workspace, id: string, fp: string): boolean {
   return ws.db.db.query("SELECT 1 FROM events WHERE kind = 'doc.accept' AND subject = ? AND json_extract(detail, '$.fingerprint') = ? LIMIT 1").get(id, fp) !== null;
 }
 
-/** Why one document is not accepted on this commit: its open findings and its suspect references (BR-2537). */
+/**
+ * Why one document is not accepted on this commit: its open findings, its suspect references, and the unfinished review
+ * of the landing that gave it its current text (BR-2537).
+ */
 interface DocDebt {
   readonly findings: readonly FindingRow[];
   readonly suspects: readonly string[];
+  readonly review?: string;
+}
+
+/**
+ * The documents among `candidates` (id to current fingerprint) whose current text came from a landing on `commit`'s
+ * history whose latest review is queued, running or failed, each with what that review is (BR-2537, #273). Without a
+ * review command no review is queued (BR-2074, BR-2441), so nothing is held.
+ */
+function heldByReview(ws: Workspace, root: string, types: Corpus["types"], commit: string, candidates: ReadonlyMap<string, string>): Result<Map<string, string>> {
+  const held = new Map<string, string>();
+  if (candidates.size === 0) return ok(held);
+  const rows = ws.db.db.query<{ change: string | null; base: string; head: string; state: string }, []>(
+    "SELECT change, base, head, state FROM landed_reviews WHERE id IN (SELECT MAX(id) FROM landed_reviews GROUP BY landed) AND state != 'done' ORDER BY id",
+  ).all();
+  for (const r of rows) {
+    if (!git(root, "merge-base", "--is-ancestor", r.head, commit).ok) continue;
+    const before = docsAt(root, types, r.base);
+    if (!before.ok) return before;
+    const after = docsAt(root, types, r.head);
+    if (!after.ok) return after;
+    for (const [id, fp] of candidates) {
+      if (held.has(id)) continue;
+      const then = after.value.get(id)?.fingerprint;
+      if (then === fp && before.value.get(id)?.fingerprint !== fp) held.set(id, `the review after the landing of ${r.change ?? r.head.slice(0, 9)} is ${r.state}`);
+    }
+  }
+  return ok(held);
 }
 
 function openFindings(ws: Workspace): (FindingRow & { docs: string[] })[] {
@@ -132,20 +162,24 @@ function openFindings(ws: Workspace): (FindingRow & { docs: string[] })[] {
 
 /**
  * BR-2537 on `commit`, which passed the floor: every rule and decision not accepted at its current fingerprint is
- * accepted when it has no open finding and no suspect reference; `record` false only works out the debts (the floor has
- * not run yet). Returns the debts of those that are not accepted.
+ * accepted when it has no open finding, no suspect reference, and the review of the landing that gave it its current
+ * text is done; `record` false only works out the debts (the floor has not run yet). Returns the debts of those that are
+ * not accepted.
  */
 export function acceptDocs(ws: Workspace, root: string, corpus: Corpus, commit: string, record: boolean, known?: { links: readonly { from: string; to: string; suspect: boolean }[]; findings: readonly (FindingRow & { docs: string[] })[] }): Result<Map<string, DocDebt>> {
   const links = known ? ok(known.links) : linksOf(root, corpus, ws.config.linksSince);
   if (!links.ok) return links;
   const findings = known?.findings ?? openFindings(ws);
+  const pending = acceptable(corpus).map((d) => ({ id: d.id, fp: fingerprintOf(d) })).filter((d) => !acceptedAt(ws, d.id, d.fp));
+  // reason: a finding the landed review records later would never block a document accepted before it finished (BR-2537, #273)
+  const held = heldByReview(ws, root, corpus.types, commit, new Map(pending.map((d) => [d.id, d.fp])));
+  if (!held.ok) return held;
   const debts = new Map<string, DocDebt>();
-  for (const d of acceptable(corpus)) {
-    const fp = fingerprintOf(d);
-    if (acceptedAt(ws, d.id, fp)) continue;
-    const debt = { findings: findings.filter((f) => f.docs.includes(d.id)), suspects: links.value.filter((l) => l.suspect && l.from === d.id).map((l) => l.to) };
-    if (debt.findings.length === 0 && debt.suspects.length === 0) {
-      if (record) ws.db.event(ws.actor, "doc.accept", d.id, { fingerprint: fp, commit });
+  for (const d of pending) {
+    const review = held.value.get(d.id);
+    const debt = { findings: findings.filter((f) => f.docs.includes(d.id)), suspects: links.value.filter((l) => l.suspect && l.from === d.id).map((l) => l.to), ...(review ? { review } : {}) };
+    if (debt.findings.length === 0 && debt.suspects.length === 0 && !review) {
+      if (record) ws.db.event(ws.actor, "doc.accept", d.id, { fingerprint: d.fp, commit });
     } else debts.set(d.id, debt);
   }
   return ok(debts);
@@ -191,13 +225,15 @@ async function conditions(ws: Workspace, read: ReadResult, commit: string, teste
   const unanswered = (f: FindingRow) => f.question !== null && awaiting(ws.db, f.question);
   for (const id of [...changed.value].sort()) {
     const debt = debts.value.get(id);
-    if (!debt) continue;
+    // reason: a document held only by its landing's unfinished review waits for that review, which the review condition lists (BR-2462)
+    if (!debt || (debt.findings.length === 0 && debt.suspects.length === 0)) continue;
     const plain = debt.findings.filter((f) => !unanswered(f));
     for (const f of debt.findings.filter(unanswered)) if (!verdicts.some((v) => v.finding === f.id)) verdicts.push({ finding: f.id, question: f.question!, text: f.text });
     const parts = [
       ...(plain.length > 0 ? [`open finding(s) ${plain.map((f) => `#${f.id}`).join(", ")} (canon finding close)`] : []),
       ...(debt.findings.length > plain.length ? [`finding(s) awaiting the owner's verdict (below)`] : []),
       ...(debt.suspects.length > 0 ? [`suspect reference(s) to ${debt.suspects.join(", ")} (canon links list)`] : []),
+      ...(debt.review ? [debt.review] : []),
     ];
     reasons.push(`${id} changed since the last acceptance and is not accepted: ${parts.join("; ")}`);
   }

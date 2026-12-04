@@ -5,16 +5,16 @@ import { land } from "../../work/land/land.ts";
 import { FAST, project, reviewLandings, sh, startNew, ws } from "../../work/testkit.ts";
 import { readCorpus } from "../documents/read.ts";
 import { recordFindings, type Finding } from "../review/findings/findings.ts";
-import { accept, ACCEPTED_REF } from "./accept.ts";
+import { accept, acceptAfterFloor, ACCEPTED_REF } from "./accept.ts";
 import { watch } from "../../work/watch/watch.ts";
 
 const quiet = () => {};
 const f = (criterion: string, text: string): Finding => ({ criterion, text });
 
 /** A billing project whose reviewer answers with no findings, so landings review clean (BR-2441). */
-function fixture() {
+function fixture(review = `"echo '{\\"findings\\":[]}'"`) {
   const root = project();
-  writeFileSync(join(root, "canon/config.yaml"), `floor: "true"\ntests: []\nreview: "echo '{\\"findings\\":[]}'"\n`);
+  writeFileSync(join(root, "canon/config.yaml"), `floor: "true"\ntests: []\nreview: ${review}\n`);
   mkdirSync(join(root, "canon/rules/billing"), { recursive: true });
   writeFileSync(join(root, "canon/rules/billing/README.md"), "---\ncode: [src/billing]\n---\n# billing\n\n## 术语\n\n- **退款**：钱退回\n\n## 业务\n\n- **x**：y\n");
   mkdirSync(join(root, "src/billing"), { recursive: true });
@@ -23,7 +23,7 @@ function fixture() {
   sh(root, "add", "-A");
   sh(root, "commit", "-qm", "billing");
   const first = sh(root, "rev-parse", "HEAD");
-  writeFileSync(join(root, "canon/config.yaml"), `floor: "true"\ntests: []\nreview: "echo '{\\"findings\\":[]}'"\nlinks_since: "${first}"\n`);
+  writeFileSync(join(root, "canon/config.yaml"), `floor: "true"\ntests: []\nreview: ${review}\nlinks_since: "${first}"\n`);
   sh(root, "add", "-A");
   sh(root, "commit", "-qm", "links_since");
   return root;
@@ -204,5 +204,59 @@ describe("canon accept (BR-2462)", () => {
     expect(sh(root, "rev-parse", ACCEPTED_REF)).toBe(tip);
     const ok = ws(root).db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'accept.ok' ORDER BY id DESC LIMIT 1").get();
     expect(JSON.parse(ok!.detail)).toEqual({ commit: tip, by: "floor watch" });
+  });
+
+  const docAccepts = (root: string, id: string) => ws(root).db.db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM events WHERE kind = 'doc.accept' AND subject = ?").get(id)!.n;
+
+  test("BR-2537: a document is not accepted while the review of the landing that changed its text is queued; once it is done with no finding, the next run accepts it", async () => {
+    const root = fixture();
+    await landRule(root, "narrow", rule(1, " Only overseas."));
+    const tip = sh(root, "rev-parse", "main");
+    const line = await acceptAfterFloor(ws(root), root, tip, readCorpus(root));
+    expect(line).toStartWith("not accepted:");
+    expect(docAccepts(root, "BR-1")).toBe(0);
+    const queued = await run(root);
+    if (!queued.ok) throw new Error(queued.error.message);
+    expect(queued.value.reasons).toEqual([]);
+    expect(queued.value.waiting.some((x) => x.includes("queued"))).toBe(true);
+    expect(docAccepts(root, "BR-1")).toBe(0);
+    await reviewLandings(root);
+    expect(await acceptAfterFloor(ws(root), root, tip, readCorpus(root))).toBe(`accepted ${tip}`);
+    expect(docAccepts(root, "BR-1")).toBe(1);
+  });
+
+  test("BR-2537 BR-2462: a document whose landing's review failed is not accepted; with no review command it is accepted at once", async () => {
+    const root = fixture();
+    await landRule(root, "narrow", rule(1, " Only overseas."));
+    ws(root).db.db.query("UPDATE landed_reviews SET state = 'failed', finished_at = ? WHERE state = 'queued'").run(new Date().toISOString());
+    const failed = await run(root);
+    if (!failed.ok) throw new Error(failed.error.message);
+    expect(failed.value.reasons.some((x) => x.includes("--again"))).toBe(true);
+    expect(docAccepts(root, "BR-1")).toBe(0);
+
+    const bare = fixture();
+    const first = sh(bare, "rev-parse", "HEAD~1");
+    writeFileSync(join(bare, "canon/config.yaml"), `floor: "true"\ntests: []\nlinks_since: "${first}"\n`);
+    sh(bare, "add", "-A");
+    sh(bare, "commit", "-qm", "no review");
+    await landRule(bare, "narrow", rule(1, " Only overseas."));
+    expect(ws(bare).db.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM landed_reviews").get()!.n).toBe(0);
+    await run(bare);
+    expect(docAccepts(bare, "BR-1")).toBe(1);
+  });
+
+  test("BR-2537 BR-2462: a finding the landed review records keeps the document unaccepted, and canon accept lists it", async () => {
+    const root = fixture(`"echo '{\\"findings\\":[{\\"criterion\\":\\"contradiction\\",\\"text\\":\\"BR-1 「Only overseas.」 contradicts itself\\"}]}'"`);
+    await landRule(root, "narrow", rule(1, " Only overseas."));
+    const tip = sh(root, "rev-parse", "main");
+    expect(await acceptAfterFloor(ws(root), root, tip, readCorpus(root))).toStartWith("not accepted:");
+    await reviewLandings(root);
+    const open = ws(root).db.db.query<{ id: number }, []>("SELECT id FROM review_findings WHERE closed_at IS NULL").all();
+    expect(open.length).toBe(1);
+    expect(await acceptAfterFloor(ws(root), root, tip, readCorpus(root))).toStartWith("not accepted:");
+    const r = await run(root);
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.reasons).toEqual([`BR-1 changed since the last acceptance and is not accepted: open finding(s) #${open[0]!.id} (canon finding close)`]);
+    expect(docAccepts(root, "BR-1")).toBe(0);
   });
 });
