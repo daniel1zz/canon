@@ -52,6 +52,8 @@ const review = defineCommand({
           else if (w.answer === "behaviour" && w.why) say(`wording judgement: ${w.id}: behaviour: “${w.why.quote}” requires ${w.why.requires || "(not said)"}; the review after landing would record it as an open finding on ${w.id}: change a line in a running test whose title names ${w.id} that tests this, or for a rule with untested:, a line under ## 验收`);
           else say(`wording judgement: ${w.id}: ${w.answer === undefined ? "no answer" : w.answer}; the review after landing would record it as an open finding on ${w.id}: change a line in a running test whose title names ${w.id}, or for a rule with untested:, a line under ## 验收`);
         }
+        // reason: tests written with the rule have no report before canon work test; the review was told so, a run gives it their titles (#270, BR-2358)
+        if (out.notRun.length > 0) say(`note: ${out.notRun.length} test file(s) this change added or changed name a reviewed rule and have not been run (${out.notRun.join(", ")}): run canon work test first for a closer review`);
         say("this was a preview: the review after landing runs again and its result is the one that counts");
         for (const line of out.related) say(line);
         behind(out.behind, out.main);

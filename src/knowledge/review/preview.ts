@@ -1,5 +1,5 @@
 import { logFile } from "../../work/hooks/hooks.ts";
-import { namedTests } from "./named-tests.ts";
+import { namedTests, notRunTests } from "./named-tests.ts";
 import { relatedSections } from "../query/pick.ts";
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +22,7 @@ import { judgeWording, onlyChangedBlock, reviewPromptParts, type ReviewExtras, r
 
 /** What `canon work review` found, as the command turns it into text and an exit code (BR-2358). */
 export type PreviewOutcome =
-  | { readonly kind: "ok" | "block"; readonly findings: readonly { readonly review: "rule" | "duplicate"; readonly text: string }[]; readonly reviewed: readonly string[]; readonly behind: number; readonly main: string; readonly reusedFrom?: number; readonly related: readonly string[]; readonly wording: readonly { readonly id: string; readonly answer: string | undefined; readonly why?: WordingWhy; readonly unquoted?: boolean }[] }
+  | { readonly kind: "ok" | "block"; readonly findings: readonly { readonly review: "rule" | "duplicate"; readonly text: string }[]; readonly reviewed: readonly string[]; readonly behind: number; readonly main: string; readonly reusedFrom?: number; readonly related: readonly string[]; readonly wording: readonly { readonly id: string; readonly answer: string | undefined; readonly why?: WordingWhy; readonly unquoted?: boolean }[]; readonly notRun: readonly string[] }
   | { readonly kind: "off"; readonly behind: number; readonly main: string; readonly related: readonly string[]; readonly wording: readonly string[] }
   | { readonly kind: "nothing"; readonly behind: number; readonly main: string }
   | { readonly kind: "unconfigured"; readonly needs: readonly string[]; readonly main: string }
@@ -110,11 +110,17 @@ export async function previewReview(ws: Workspace, guide: string | undefined): P
   const pickRelated = () => relatedSections({ root: ws.root, db: ws.db, actor: ws.actor, main: main.value, corpus: read.corpus }, relatedTo);
   if (onMain.review === REVIEW_NONE) return { kind: "off", behind, main: main.value, related: await pickRelated(), wording: wording.questions.map((q) => q.id) };
 
+  let notRunFiles: string[] = [];
   let plannedRule: { prompts: readonly string[]; hash: string; earlier: ReturnType<typeof passedReview> } | undefined;
   if (scope.reviewed.length > 0 || wording.questions.length > 0) {
     const architecture = architectureOf(ws.root, base.value, head.value);
     if (!architecture.ok) return { kind: "failed", message: architecture.error.message };
-    const prompts = reviewPromptParts(ws.root, read.corpus, scope.changedDocs, { tests: namedTests(ws.db, ws.root, ws.config, scope.changedDocs.filter((d) => d.kind === "rule").map((d) => d.id)), deleted: scope.deleted, readmes: scope.readmes, deletedReadmes: scope.deletedReadmes, change: findDoc(read.corpus, subject), wording: wording.questions, added: scope.added, namedInAdded: scope.namedInAdded, restatements: scope.restatements, activated: scope.activated, ...(architecture.value ? { architecture: architecture.value } : {}) }, onMain.reviewMaxPromptBytes);
+    const ruleIds = scope.changedDocs.filter((d) => d.kind === "rule").map((d) => d.id);
+    const touched = git(ws.root, "-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=d", base.value, head.value);
+    if (!touched.ok) return { kind: "failed", message: touched.error.message };
+    const notRun = notRunTests(ws.db, ws.root, ws.config, ruleIds, new Set(touched.value.split("\n").filter(Boolean)));
+    notRunFiles = [...new Set([...notRun.values()].flat())].sort();
+    const prompts = reviewPromptParts(ws.root, read.corpus, scope.changedDocs, { tests: namedTests(ws.db, ws.root, ws.config, ruleIds), notRun, deleted: scope.deleted, readmes: scope.readmes, deletedReadmes: scope.deletedReadmes, change: findDoc(read.corpus, subject), wording: wording.questions, added: scope.added, namedInAdded: scope.namedInAdded, restatements: scope.restatements, activated: scope.activated, ...(architecture.value ? { architecture: architecture.value } : {}) }, onMain.reviewMaxPromptBytes);
     if (!prompts.ok) return { kind: "failed", message: prompts.error.message };
     // reason: decide reuse before counting actual calls; preview and land caches remain distinct (BR-2490, BR-2361).
     const hash = reviewKey("preview", onMain.review, onMain.reviewMaxPromptBytes, prompts.value.prompts);
@@ -191,7 +197,7 @@ export async function previewReview(ws: Workspace, guide: string | undefined): P
   const verdict = blocked ? "block" : "ok";
   ws.db.event(ws.actor, "review.preview", subject, { verdict, findings: findings.length, docs: scope.reviewed, standing, tree: head.value, main: main.value, ...(rule ? { hash: rule.hash, rule: rule.verdict, ruleFindings: rule.findings, ...(rule.wording ? { wording: rule.wording } : {}) } : {}) });
   const answers = wording.questions.map((q) => ({ id: q.id, answer: rule?.wording?.[q.id], ...(why?.[q.id] ? { why: why[q.id] } : {}), ...(unquoted.includes(q.id) ? { unquoted: true } : {}) }));
-  return { kind: verdict, findings, reviewed: needs, behind, main: main.value, related, wording: answers, ...(reusedFrom !== undefined ? { reusedFrom } : {}) };
+  return { kind: verdict, findings, reviewed: needs, behind, main: main.value, related, wording: answers, notRun: notRunFiles, ...(reusedFrom !== undefined ? { reusedFrom } : {}) };
 }
 
 /**

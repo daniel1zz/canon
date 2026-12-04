@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { previewReview } from "./preview.ts";
 import { project, sh, startNew, ws } from "../../work/testkit.ts";
+import { recordReport } from "../../work/verify/ledger.ts";
 
 const CLI = join(import.meta.dir, "../../invocation/main.ts");
 const id = ["BR", 1].join("-");
@@ -213,5 +214,32 @@ describe("canon work review", () => {
     reword("Refunds are fine, third.");
     expect(run(s.worktree).code).toBe(4);
     expect(run(t.root).code).toBe(2);
+  }, 60_000);
+
+  test("BR-2358 BR-2009: a test file this change wrote for a new rule and never ran is marked not run yet, not read as no test, and the command says to run canon work test first (#270)", () => {
+    const t = billing("on");
+    writeFileSync(join(t.root, "canon/config.yaml"), readFileSync(join(t.root, "canon/config.yaml"), "utf8").replace("tests: []", 'tests: ["src/**/*.test.ts"]'));
+    sh(t.root, "add", "-A");
+    sh(t.root, "commit", "-qm", "tests glob");
+    const ran = ["BR", 2].join("-");
+    const bare = ["BR", 3].join("-");
+    const doc = (rid: string, title: string) => `---\nid: ${rid}\ntitle: ${title}\nuntested: demo\n---\n## 规则\n\n${title} happen.\n\n## 例子\n\n- a → b\n`;
+    const s = startNew(t.root, "New rules");
+    writeFileSync(join(s.worktree, `canon/rules/billing/${id}.md`), doc(id, "Refunds"));
+    writeFileSync(join(s.worktree, `canon/rules/billing/${ran}.md`), doc(ran, "Fees"));
+    writeFileSync(join(s.worktree, `canon/rules/billing/${bare}.md`), doc(bare, "Credits"));
+    writeFileSync(join(s.worktree, "src/billing/refund.test.ts"), `test("${id}: refunds happen", () => {});\n`);
+    writeFileSync(join(s.worktree, "src/billing/fee.test.ts"), `test("${ran}: fees happen", () => {});\n`);
+    recordReport(ws(s.worktree).db, "src/billing/fee.test.ts", sh(s.worktree, "hash-object", "src/billing/fee.test.ts"), [{ suites: [], classname: "", name: `${ran}: fees happen`, runs: true }], "test_command");
+    const r = Bun.spawnSync(["bun", CLI, "work", "review"], { cwd: s.worktree, stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:a" } });
+    expect(r.exitCode).toBe(0);
+    const prompt = t.lastPrompt();
+    expect(prompt).toContain(`## ${id}: no recorded test report names it yet\n- src/billing/refund.test.ts: not run yet`);
+    expect(prompt).not.toContain(`## ${id}: no running test names it`);
+    expect(prompt).toContain(`## ${ran}: 1 test(s)\n- src/billing/fee.test.ts: ${ran}: fees happen\n\n`);
+    expect(prompt).not.toContain("src/billing/fee.test.ts: not run yet");
+    expect(prompt).toContain(`## ${bare}: no running test names it`);
+    expect(prompt).toContain("listed there as not run yet");
+    expect(r.stdout.toString()).toContain("note: 1 test file(s) this change added or changed name a reviewed rule and have not been run (src/billing/refund.test.ts): run canon work test first for a closer review");
   }, 60_000);
 });
