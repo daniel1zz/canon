@@ -188,21 +188,7 @@ export function recordVerdict(ws: Workspace, corpus: Corpus, i: VerdictInput): R
   const rev = git(ws.primary, "rev-parse", "--verify", "--quiet", `${i.commit ?? `refs/heads/${ws.config.main}`}^{commit}`);
   if (!rev.ok || rev.value.trim() === "") return err("not_found", `${i.commit ?? ws.config.main} is not a commit in this repository (BR-2586)`);
   const commit = rev.value.trim();
-  let question: { readonly id: number; readonly words: string } | undefined;
-  if (by === "owner") {
-    if (i.question === undefined) return err("invalid", `--by owner needs --question <n>: the canon human question the owner answered for ${q.id} (BR-2587)`);
-    const how = `ask the owner in the conversation: canon human ask "${q.id}: <the threshold>, does it pass on ${commit.slice(0, 9)}?" --option pass,fail ; then record it: canon human answer <n> <pass|fail> --relayed "<their words>"`;
-    const row = ws.db.db.query<{ question: string; answer: string | null; answered_by: string | null; relayed: string | null; witness: string | null }, [number]>("SELECT question, answer, answered_by, relayed, witness FROM questions WHERE id = ?").get(i.question);
-    if (!row) return err("refused", `no question #${i.question}; ${how}`);
-    if (row.answer === null) return err("refused", `question #${i.question} is not answered yet; ${how}`);
-    if (!new RegExp(`\\b${q.id}(?![0-9])`).test(row.question)) return err("refused", `question #${i.question} does not name ${q.id}; ${how}`);
-    const used = ws.db.db.query<{ subject: string; detail: string }, []>("SELECT subject, detail FROM events WHERE kind = 'quality.verdict'").all().find((e) => (JSON.parse(e.detail) as { question?: unknown }).question === i.question);
-    if (used) return err("refused", `question #${i.question} already backs the verdict on ${used.subject}; ${how}`);
-    if (!isOwnersAnswer(row)) return err("refused", `question #${i.question} was not answered by the owner (a human at a terminal, or a relay that matches Claude Code's question-tool record, BR-2276); ${how}`);
-    question = { id: i.question, words: row.relayed ?? row.answer };
-  } else if (i.question !== undefined) {
-    return err("invalid", "--question is only for --by owner (BR-2587)");
-  }
+  if (by !== "owner" && i.question !== undefined) return err("invalid", "--question is only for --by owner (BR-2587)");
   let self = false;
   if (by === "agent") {
     const prior = latestVerdicts(ws).get(q.id);
@@ -213,6 +199,24 @@ export function recordVerdict(ws: Workspace, corpus: Corpus, i: VerdictInput): R
     if (!landed.ok) return landed;
     self = landed.value.actors.has(ws.actor);
   }
-  ws.db.event(ws.actor, "quality.verdict", q.id, { commit, result: i.result, by, evidence: i.evidence.trim(), self, ...(question ? { question: question.id, owner_words: question.words } : {}) });
+  // reason: the question checks and the event are one immediate write transaction, so two sessions using the same question record one verdict (BR-2587 point 3, #284)
+  const recorded = ws.db.db.transaction((): Result<true> => {
+    let question: { readonly id: number; readonly words: string } | undefined;
+    if (by === "owner") {
+      if (i.question === undefined) return err("invalid", `--by owner needs --question <n>: the canon human question the owner answered for ${q.id} (BR-2587)`);
+      const how = `ask the owner in the conversation: canon human ask "${q.id}: <the threshold>, does it pass on ${commit.slice(0, 9)}?" --option pass,fail ; then record it: canon human answer <n> <pass|fail> --relayed "<their words>"`;
+      const row = ws.db.db.query<{ question: string; answer: string | null; answered_by: string | null; relayed: string | null; witness: string | null }, [number]>("SELECT question, answer, answered_by, relayed, witness FROM questions WHERE id = ?").get(i.question);
+      if (!row) return err("refused", `no question #${i.question}; ${how}`);
+      if (row.answer === null) return err("refused", `question #${i.question} is not answered yet; ${how}`);
+      if (!new RegExp(`\\b${q.id}(?![0-9])`).test(row.question)) return err("refused", `question #${i.question} does not name ${q.id}; ${how}`);
+      const used = ws.db.db.query<{ subject: string; detail: string }, []>("SELECT subject, detail FROM events WHERE kind = 'quality.verdict'").all().find((e) => (JSON.parse(e.detail) as { question?: unknown }).question === i.question);
+      if (used) return err("refused", `question #${i.question} already backs the verdict on ${used.subject}; ${how}`);
+      if (!isOwnersAnswer(row)) return err("refused", `question #${i.question} was not answered by the owner (a human at a terminal, or a relay that matches Claude Code's question-tool record, BR-2276); ${how}`);
+      question = { id: i.question, words: row.relayed ?? row.answer };
+    }
+    ws.db.event(ws.actor, "quality.verdict", q.id, { commit, result: i.result, by, evidence: i.evidence.trim(), self, ...(question ? { question: question.id, owner_words: question.words } : {}) });
+    return ok(true);
+  }).immediate();
+  if (!recorded.ok) return recorded;
   return ok({ line: `recorded verdict ${q.id} ${i.result} at ${commit.slice(0, 9)} by ${by}${self ? " (self-judged)" : ""}` });
 }

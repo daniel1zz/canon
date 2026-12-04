@@ -112,6 +112,23 @@ describe("quality verdicts", () => {
     expect(verdict(root, "agent:j", "Q-1", "--result", "pass", "--evidence", "e", "--question", "1").code).toBe(2);
   });
 
+  test("BR-2587: sessions recording owner verdicts with the same question at once record one; the others are refused as already used", async () => {
+    const root = fixture();
+    const asked = answered(root, "Q-2: 首领场地约 640×400，通过吗？");
+    const run = (actor: string) => Bun.spawn(["bun", MAIN, "quality", "verdict", "Q-2", "--result", "pass", "--evidence", "e", "--question", String(asked)], {
+      cwd: root, env: { ...process.env, CANON_ACTOR: actor }, stdout: "ignore", stderr: "ignore", stdin: "ignore",
+    }).exited;
+    // reason: the test holds the write lock while the sessions start, so each has checked the question before any can write (#284)
+    const lock = ws(root).db.db;
+    lock.exec("BEGIN IMMEDIATE");
+    const runs = ["agent:a", "agent:b", "agent:c", "agent:d"].map(run);
+    await Bun.sleep(2500);
+    lock.exec("COMMIT");
+    const codes = await Promise.all(runs);
+    expect(codes.sort()).toEqual([0, 1, 1, 1]);
+    expect(events(root).length).toBe(1);
+  });
+
   test("BR-2588: an agent verdict is self-judged when its actor landed a change on the covered paths between the previous verdict's commit and the judged commit", () => {
     const root = fixture();
     land(root, "agent:a", "src/a.txt");
