@@ -285,6 +285,20 @@ describe("canon work review-landed --again (BR-2449)", () => {
     expect(jobs(root)).toHaveLength(2);
   });
 
+  test("BR-2449: two sessions retrying the same failed review at once queue one new job; the other exits 5", async () => {
+    const { root, fail } = queueProject();
+    writeFileSync(fail, "");
+    const s = ruleChange(root, 1);
+    expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    expect((await runLandedReviews(ws(root), quiet, undefined)).ok).toBe(true);
+    expect(jobs(root)[0]!.state).toBe("failed");
+    const retry = () => Bun.spawn(["bun", CLI, "work", "review-landed", "--again", s.change], {
+      cwd: root, env: { ...process.env, CANON_ACTOR: "agent:a", [NO_START_ENV]: "0" }, stdout: "ignore", stderr: "ignore",
+    }).exited;
+    expect((await Promise.all([retry(), retry()])).sort()).toEqual([0, 5]);
+    expect(jobs(root).filter((j) => j.state === "queued")).toHaveLength(1);
+  });
+
   test("BR-2449, BR-2074, BR-2216: a review run again uses main's current review command, so a reviewer fixed after the landing reviews it; the documents stay the landing's", async () => {
     const { root } = queueProject();
     const broken = join(root, "..", `${root.split("/").pop()}-broken.sh`);

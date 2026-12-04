@@ -96,22 +96,31 @@ export function requeueLandedReview(ws: Workspace, say: Say, change: string, eve
   const d = JSON.parse(landing.detail) as { sha?: unknown; base?: unknown };
   // reason: a land.ok recorded after an interruption knows no base, so what the landing changed cannot be told (BR-2309)
   if (typeof d.sha !== "string" || typeof d.base !== "string") return err("refused", `${change}'s ${event === undefined ? "latest landing" : "landing"} (event ${landing.id}) records no base commit (recovered after an interruption, BR-2309), so what it changed cannot be reviewed`);
-  const last = ws.db.db.query<Job, [number]>(`SELECT ${COLS} FROM landed_reviews WHERE landed = ? ORDER BY id DESC LIMIT 1`).get(landing.id);
-  if (last && last.state !== "failed") return err("conflict", `the review after ${change}'s ${event === undefined ? "latest landing" : "landing"} (event ${landing.id}) is ${last.state === "done" ? "done" : `${last.state} already`} (log: ${last.log}); only a failed or missing review is run again`);
-  const entry = last?.entry ?? ws.db.db.query<{ id: number }, [string]>("SELECT id FROM queue WHERE subject = ? AND state = 'landed' ORDER BY id DESC LIMIT 1").get(change)?.id;
-  if (entry === undefined) return err("not_found", `${change}'s ${event === undefined ? "latest landing" : "landing"} (event ${landing.id}) has no landed queue entry to file its review under`);
-  const n = ws.db.db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM landed_reviews WHERE landed = ?").get(landing.id)!.n;
-  const log = logFile(ws.db, `landed-review-${entry}-${landing.id}${n > 0 ? `-again-${n}` : ""}.log`);
-  // reason: the reviewer is infrastructure, not part of the change judged: a rerun after a failure uses main's current review
-  // command, so one fixed since the landing can review it; the documents still come from the landing (BR-2449, #215)
+  // reason: a rerun after a failure uses main's current review command, so one fixed since the landing can review it;
+  // the documents still come from the landing (BR-2449, #215). Read before the transaction: a git subprocess must not hold the write lock.
   const now = git(ws.primary, "rev-parse", "--verify", `${ws.config.main}^{commit}`);
   if (!now.ok) return err("io", `main (${ws.config.main}) cannot be read for its review command: ${now.error.message}`);
-  const id = Number(
-    ws.db.db.query("INSERT INTO landed_reviews(entry, change, base, head, landed, log, state, queued_at, reviewer) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)").run(entry, change, d.base, d.sha, landing.id, log, new Date().toISOString(), now.value).lastInsertRowid,
-  );
-  say(`review: the review after ${change}'s landing of ${d.sha.slice(0, 9)} on ${d.base.slice(0, 9)} is queued ${last ? "again after it failed" : "(none was queued for it)"}, with main's review command at ${now.value.slice(0, 9)} (log: ${log}); canon work after-land --wait ${change} reports it`);
+  const which = event === undefined ? "latest landing" : "landing";
+  const base = d.base;
+  const head = d.sha;
+  // reason: two sessions retrying the same failed review must queue one job: check, count and insert in one write transaction (BR-2449, #349)
+  const queued = ws.db.db.transaction((): Result<{ job: Job; again: boolean }> => {
+    const last = ws.db.db.query<Job, [number]>(`SELECT ${COLS} FROM landed_reviews WHERE landed = ? ORDER BY id DESC LIMIT 1`).get(landing.id);
+    if (last && last.state !== "failed") return err("conflict", `the review after ${change}'s ${which} (event ${landing.id}) is ${last.state === "done" ? "done" : `${last.state} already`} (log: ${last.log}); only a failed or missing review is run again`);
+    const entry = last?.entry ?? ws.db.db.query<{ id: number }, [string]>("SELECT id FROM queue WHERE subject = ? AND state = 'landed' ORDER BY id DESC LIMIT 1").get(change)?.id;
+    if (entry === undefined) return err("not_found", `${change}'s ${which} (event ${landing.id}) has no landed queue entry to file its review under`);
+    const n = ws.db.db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM landed_reviews WHERE landed = ?").get(landing.id)!.n;
+    const log = logFile(ws.db, `landed-review-${entry}-${landing.id}${n > 0 ? `-again-${n}` : ""}.log`);
+    const id = Number(
+      ws.db.db.query("INSERT INTO landed_reviews(entry, change, base, head, landed, log, state, queued_at, reviewer) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)").run(entry, change, base, head, landing.id, log, new Date().toISOString(), now.value).lastInsertRowid,
+    );
+    return ok({ job: { id, entry, change, base, head, landed: landing.id, log, state: "queued", reviewer: now.value }, again: last != null });
+  }).immediate();
+  if (!queued.ok) return queued;
+  const { job, again } = queued.value;
+  say(`review: the review after ${change}'s landing of ${job.head.slice(0, 9)} on ${job.base.slice(0, 9)} is queued ${again ? "again after it failed" : "(none was queued for it)"}, with main's review command at ${now.value.slice(0, 9)} (log: ${job.log}); canon work after-land --wait ${change} reports it`);
   ensureLandedReviewer(ws, say);
-  return ok({ id, entry, change, base: d.base, head: d.sha, landed: landing.id, log, state: "queued", reviewer: now.value });
+  return ok(job);
 }
 
 interface ReviewerRow {
