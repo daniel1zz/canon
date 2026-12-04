@@ -204,6 +204,8 @@ export function duplicateReviewPrompt(wt: string, base: string, head: string, st
 /** The review settings canon/config.yaml has at `rev` (main), each read as canon reads it; defaults when it has no config (#115). */
 export interface ReviewSettings {
   readonly review: string | undefined;
+  /** Whether `canon work review` runs the review before landing (BR-2358); the review after landing ignores it. */
+  readonly reviewPreview: boolean;
   /** The verifier of blocking findings after a landing (BR-2442); undefined when unset. */
   readonly reviewTimeoutMs: number;
   readonly reviewMaxPromptBytes: number;
@@ -230,6 +232,8 @@ export function reviewSettingsOn(wt: string, rev: string): Result<ReviewSettings
   const field = <T>(k: { key: string; default: T; read: (value: unknown, c: typeof ctx) => Result<T> }): Result<T> => (raw[k.key] === undefined ? ok(k.default) : k.read(raw[k.key], ctx));
   const review = field(reviewKeys.review);
   if (!review.ok) return review;
+  const reviewPreview = field(reviewKeys.reviewPreview);
+  if (!reviewPreview.ok) return reviewPreview;
   const reviewTimeoutMs = field(reviewKeys.reviewTimeoutMs);
   if (!reviewTimeoutMs.ok) return reviewTimeoutMs;
   const reviewMaxPromptBytes = field(reviewKeys.reviewMaxPromptBytes);
@@ -244,7 +248,7 @@ export function reviewSettingsOn(wt: string, rev: string): Result<ReviewSettings
   if (!reviewMaxCalls.ok) return reviewMaxCalls;
   const reviewMaxTotalPromptBytes = field(reviewKeys.reviewMaxTotalPromptBytes);
   if (!reviewMaxTotalPromptBytes.ok) return reviewMaxTotalPromptBytes;
-  return ok({ review: review.value, reviewTimeoutMs: reviewTimeoutMs.value, reviewMaxPromptBytes: reviewMaxPromptBytes.value, reviewParallel: reviewParallel.value, landedReviewParallel: landedReviewParallel.value, reviewMaxCalls: reviewMaxCalls.value, reviewMaxTotalPromptBytes: reviewMaxTotalPromptBytes.value, instructions: instructions.value });
+  return ok({ review: review.value, reviewPreview: reviewPreview.value, reviewTimeoutMs: reviewTimeoutMs.value, reviewMaxPromptBytes: reviewMaxPromptBytes.value, reviewParallel: reviewParallel.value, landedReviewParallel: landedReviewParallel.value, reviewMaxCalls: reviewMaxCalls.value, reviewMaxTotalPromptBytes: reviewMaxTotalPromptBytes.value, instructions: instructions.value });
 }
 
 /** Whether two `<rev>:<path>` objects are the same blob, i.e. the same bytes. */

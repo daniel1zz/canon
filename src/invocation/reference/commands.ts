@@ -2,7 +2,9 @@ import { defineCommand } from "citty";
 import { join } from "node:path";
 import { entry, fail, json, say, workspace, type DomainCommands } from "../command.ts";
 import { flowPage } from "./flow-page.ts";
-import { GUIDE_TOPICS } from "../guide.ts";
+import { DEFAULT_PROJECT, GUIDE_TOPICS, guideText, projectOf } from "../guide.ts";
+import { readConfig } from "../config.ts";
+import { toplevel } from "../../kernel/git.ts";
 import { FLOW_PAGE, renderFlow, viewFlow } from "./flow-view.ts";
 import { localPath, modelineHint, renderConfig, schemaText, viewConfig, writeGenerated, writeSchemaFile } from "./reference.ts";
 
@@ -60,7 +62,13 @@ const guideCmd = defineCommand({
     }
     const topic = GUIDE_TOPICS.find((t) => t.name === name);
     if (!topic) fail({ code: "not_found", message: `no guide topic ${name}; the topics are ${GUIDE_TOPICS.map((t) => t.name).join(", ")} (canon guide lists them with when to read each)` });
-    say(topic.text);
+    if (typeof topic.text === "string") return say(topic.text);
+    // reason: this topic's text depends on the project's config, such as review_preview (BR-2358, #307); outside a repository the defaults apply
+    const top = toplevel(process.cwd());
+    if (!top.ok) return say(guideText(topic.text, DEFAULT_PROJECT));
+    const config = readConfig(top.value);
+    if (!config.ok) fail(config.error);
+    say(guideText(topic.text, projectOf(config.value)));
   },
 });
 

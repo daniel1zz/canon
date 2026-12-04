@@ -25,6 +25,7 @@ export type PreviewOutcome =
   | { readonly kind: "ok" | "block"; readonly findings: readonly { readonly review: "rule" | "duplicate"; readonly text: string }[]; readonly reviewed: readonly string[]; readonly behind: number; readonly main: string; readonly reusedFrom?: number; readonly related: readonly string[]; readonly wording: readonly { readonly id: string; readonly answer: string | undefined; readonly why?: WordingWhy; readonly unquoted?: boolean }[]; readonly notRun: readonly string[] }
   | { readonly kind: "off"; readonly behind: number; readonly main: string; readonly related: readonly string[]; readonly wording: readonly string[] }
   | { readonly kind: "nothing"; readonly behind: number; readonly main: string }
+  | { readonly kind: "disabled"; readonly main: string }
   | { readonly kind: "unconfigured"; readonly needs: readonly string[]; readonly main: string }
   | { readonly kind: "usage" | "failed" | "budget"; readonly message: string };
 
@@ -97,6 +98,8 @@ export async function previewReview(ws: Workspace, guide: string | undefined): P
   const settings = reviewSettingsOn(ws.root, main.value);
   if (!settings.ok) return { kind: "failed", message: `canon/config.yaml on ${ws.config.main} cannot be read for the review settings: ${settings.error.message}` };
   const onMain = settings.value;
+  // reason: a project whose reviewer refuses previews turns them off; the review after landing still runs (BR-2358, #307)
+  if (!onMain.reviewPreview) return { kind: "disabled", main: main.value };
   const read = readCorpus(ws.root, ws.config.types, ws.config);
   const scope = reviewScope(ws.root, base.value, head.value, read.corpus);
   const standing = standingTouched(ws.root, base.value, head.value, onMain.instructions);

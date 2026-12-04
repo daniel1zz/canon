@@ -28,6 +28,9 @@ const review = defineCommand({
       case "unconfigured":
         console.error(`canon: review: not configured: ${out.needs.join(", ")} need a review and canon/config.yaml on main sets no \`review\`; set \`review\` (or \`review: none\` to turn it off) in a change of its own first`);
         process.exit(EXIT.usage);
+      case "disabled":
+        say("review: review_preview: false: canon/config.yaml on main turns preview reviews off; nothing was run; the review after landing runs as usual");
+        return;
       case "nothing":
         say("review: no changes to rules, decisions or standing instructions; nothing to review");
         behind(out.behind, out.main);

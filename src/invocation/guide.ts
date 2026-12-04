@@ -10,11 +10,27 @@ import { landGuide, landTopics } from "../work/land/guide.ts";
 import { sessionGuide, sessionTopics } from "../work/session/guide.ts";
 import { snapshotGuide } from "../work/snapshots/guide.ts";
 import { verifyGuide, verifyTopics } from "../work/verify/guide.ts";
+import { readConfig, type Config } from "./config.ts";
+
+/** What of the project's configuration the guide's text depends on (BR-2358). */
+export interface GuideProject {
+  /** `review_preview`: false drops the request to run `canon work review` before landing. */
+  readonly reviewPreview: boolean;
+}
+
+/** The project as canon's defaults have it; the guide canon ships (WORKFLOW_GUIDE) is written for it. */
+export const DEFAULT_PROJECT: GuideProject = { reviewPreview: true };
+
+/** A guide text: fixed, or written for the project's configuration. */
+export type GuideText = string | ((project: GuideProject) => string);
+
+/** The text of a guide line or topic for `project`. */
+export const guideText = (text: GuideText, project: GuideProject): string => (typeof text === "string" ? text : text(project));
 
 /** One line of the workflow guide, from the domain it is about; `rank` is its place in the guide (lower first). */
 export interface GuideLine {
   readonly rank: number;
-  readonly text: string;
+  readonly text: GuideText;
 }
 
 /**
@@ -24,7 +40,7 @@ export interface GuideLine {
 export interface GuideTopic {
   readonly name: string;
   readonly when: string;
-  readonly text: string;
+  readonly text: GuideText;
 }
 
 const HEADER = `canon keeps this project's shared memory in canon/: rules (rules/<domain>/BR-n.md, how the product must behave), decisions (D-n, why), changes (C-n, the work). How to work here:`;
@@ -34,14 +50,14 @@ const HEADER = `canon keeps this project's shared memory in canon/: rules (rules
  * in its own directory, so editing or adding one never touches this file; it changes only when a domain is added (C-133).
  * Two lines with the same rank are a bug in canon and throw.
  */
-export function assembleGuide(header: string, domains: readonly (readonly GuideLine[])[]): string {
+export function assembleGuide(header: string, domains: readonly (readonly GuideLine[])[], project: GuideProject = DEFAULT_PROJECT): string {
   const lines = domains.flat();
   const ranks = new Set<number>();
   for (const l of lines) {
     if (ranks.has(l.rank)) throw new Error(`two workflow guide lines have rank ${l.rank}`);
     ranks.add(l.rank);
   }
-  return [header, ...[...lines].sort((a, b) => a.rank - b.rank).map((l) => `- ${l.text}`)].join("\n");
+  return [header, ...[...lines].sort((a, b) => a.rank - b.rank).map((l) => `- ${guideText(l.text, project)}`)].join("\n");
 }
 
 /**
@@ -55,9 +71,24 @@ const OVERVIEW_LINE: GuideLine = { rank: 0, text: "Read canon/architecture.md fi
 
 export const WORKFLOW_GUIDE = assembleGuide(HEADER, DOMAIN_LINES);
 
-/** The guide as `canon brief` prints it in the project at `root`: with the overview line when `canon/architecture.md` is there. */
+/**
+ * The configuration the guide's text depends on in the project at `root`. canon brief prints the guide before anything
+ * that can fail (BR-2090), so an unreadable canon/config.yaml gives the defaults here; brief, like every command that
+ * reads the config, then fails on it loudly.
+ */
+export function guideProject(root: string): GuideProject {
+  const c = readConfig(root);
+  // reason: the guide must print before any failure; the invalid config is reported by the command that reads it next (BR-2090)
+  return c.ok ? projectOf(c.value) : DEFAULT_PROJECT;
+}
+
+/** What of `config` the guide's text depends on. */
+export const projectOf = (config: Config): GuideProject => ({ reviewPreview: config.reviewPreview });
+
+/** The guide as `canon brief` prints it in the project at `root`: with the overview line when `canon/architecture.md` is there, and its text for the project's configuration. */
 export function guideFor(root: string): string {
-  return existsSync(join(root, "canon/architecture.md")) ? assembleGuide(HEADER, [[OVERVIEW_LINE], ...DOMAIN_LINES]) : WORKFLOW_GUIDE;
+  const domains = existsSync(join(root, "canon/architecture.md")) ? [[OVERVIEW_LINE], ...DOMAIN_LINES] : DOMAIN_LINES;
+  return assembleGuide(HEADER, domains, guideProject(root));
 }
 
 /** Topics that belong to no domain: how a session states what it found (BR-2654). */

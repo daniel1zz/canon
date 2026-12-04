@@ -187,6 +187,39 @@ describe("canon work review", () => {
     expect(await previewReview(ws(s.worktree), guide)).toMatchObject({ kind: "ok", behind: 2 });
   });
 
+  test("BR-2358: review_preview: false on main: canon work review says previews are off, exits 0 and never runs the reviewer; brief and guide test no longer ask for it (#307)", () => {
+    const t = billing("on");
+    // the project's reviewer refuses previews, as #307's does
+    t.reviewer(`if [ "$CANON_REVIEW_KIND" = preview ]; then exit 3; fi\necho '${t.answer("ok")}'`);
+    const cli = (cwd: string, ...args: string[]) => {
+      const r = Bun.spawnSync(["bun", CLI, ...args], { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:a" } });
+      return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+    };
+    const asked = "canon work review once if rules or decisions changed";
+    const topic = "canon work review is the post-land rule review on your current text";
+    const before = startNew(t.root, "Default");
+    expect(cli(before.worktree, "brief").out).toContain(asked);
+    expect(cli(before.worktree, "guide", "test").out).toContain(topic);
+
+    writeFileSync(join(t.root, "canon/config.yaml"), `${readFileSync(join(t.root, "canon/config.yaml"), "utf8")}review_preview: false\n`);
+    sh(t.root, "add", "-A");
+    sh(t.root, "commit", "-qm", "previews off");
+    const s = startNew(t.root, "New rule");
+    writeFileSync(join(s.worktree, `canon/rules/billing/${id}.md`), ruleText("Refunds are fine."));
+    const r = cli(s.worktree, "work", "review");
+    expect(r.code).toBe(0);
+    expect(r.out.trim()).toBe("review: review_preview: false: canon/config.yaml on main turns preview reviews off; nothing was run; the review after landing runs as usual");
+    expect(t.runs()).toBe(0);
+    expect(t.events()).toEqual([]);
+    const brief = cli(s.worktree, "brief").out;
+    expect(brief).not.toContain(asked);
+    expect(brief).toContain("This project turned preview reviews off (review_preview: false); the rule review after landing runs as usual.");
+    const guided = cli(s.worktree, "guide", "test");
+    expect(guided.code).toBe(0);
+    expect(guided.out).not.toContain(topic);
+    expect(guided.out).toContain("do not run canon work review; the rule review after landing runs as usual");
+  }, 60_000);
+
   test("BR-2358: the command exits 1 on block and 0 on ok, 4 on a failing reviewer, 2 outside a change, and prints the behind line", () => {
     const t = billing("on");
     const s = startNew(t.root, "New rule");

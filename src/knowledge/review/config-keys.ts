@@ -45,6 +45,20 @@ export const reviewKeys = {
     listed: 60,
     checked: 40,
   }),
+  reviewPreview: configKey<boolean>({
+    key: "review_preview",
+    doc: "Whether sessions run the rule review before landing with `canon work review` (BR-2358). `false` is for a project whose `review` command refuses `CANON_REVIEW_KIND=preview`: the work guide (`canon brief`, `canon guide test`) no longer asks for it and `canon work review` says previews are off and runs nothing; the review after landing runs as usual.",
+    default: true,
+    schema: { type: "boolean", default: true },
+    read: (v) => (typeof v === "boolean" ? ok(v) : err("invalid", "`review_preview` must be true or false")),
+    flow: {
+      steps: ["preview.review"],
+      role: optional("写 `false`；评审命令拒绝预览的项目这样关掉，合入后的评审照常"),
+      idle: (v) => (v ? undefined : "review_preview 写的是 false"),
+    },
+    listed: 64,
+    checked: 44,
+  }),
   reviewTimeoutMs: configKey<number>({
     key: "review_timeout_minutes",
     doc: "How long one run of the `review` command may take before canon stops it and its children; the review after the landing then fails (BR-2296).",
