@@ -149,9 +149,11 @@ test("BR-2610 BR-2526: the implicit delegation is not refused for machine capaci
 test("BR-2614: delegating a change whose text names a planned rule missing from rules: says to add it; a listed or active one is not said", () => {
   const root = repo();
   put(root, "canon/rules/task/BR-53.md", rule("BR-53", "Already built.").replace("status: planned", "status: active")); commit(root);
-  const a = change(root, "Names a planned rule", "agent:s1", []);
+  const a = change(root, "Names a planned rule", "agent:s1", [], true);
   const path = join(a.worktree, "canon/changes", readdirSync(join(a.worktree, "canon/changes")).find((p) => p.startsWith(`${a.change}-`) || p === `${a.change}.md`)!);
   writeFileSync(path, readFileSync(path, "utf8").replace("## 要改什么\n", "## 要改什么\n\n- BR-51 的加载检查，按 `BR-53` 的写法。\n")); commit(a.worktree);
+  // reason: edited before the release, which removes the worktree (BR-2025)
+  expect(cli(a.worktree, "agent:s1", ["work", "stop", "--reason", "partial", "--next", "later", "--release"]).code).toBe(0);
   const r = cli(root, "agent:s1", ["work", "delegate", a.change, "--to", "w1"]);
   expect(r.code).toBe(0);
   expect(r.text).toContain(`not in rules: BR-51 is planned and named in ${a.change}'s text`);

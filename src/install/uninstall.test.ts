@@ -193,7 +193,10 @@ describe("canon uninstall", () => {
     writeFileSync(join(wt, "wip.txt"), "wip\n");
     git(wt, "add", "wip.txt");
     git(wt, "commit", "-qm", "wip");
+    const branch = git(wt, "symbolic-ref", "--short", "HEAD");
     expect(canon(wt, env, "work", "stop", "--reason", "partial", "--next", "later", "--release").code).toBe(0);
+    // reason: stop --release removed the worktree and kept the branch (BR-2025); checked out again, unclaimed
+    git(other, "worktree", "add", "-q", wt, branch);
     expect(canon(root, env, "uninstall").code).toBe(0);
     expect(canon(other, env, "sync").code).toBe(0);
     const r = canon(other, env, "uninstall");

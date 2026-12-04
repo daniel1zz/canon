@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeHandoff } from "./handoffs.ts";
 import { changeOnBranch } from "./inflight.ts";
@@ -81,8 +81,8 @@ describe("changes that so far exist only on their branch", () => {
     expect(data[0]!.handoff!.actor).toBe("agent:a");
     expect(canon(root, "brief").out).toContain(`${PICK}${id(2)} (on branch ${branch}, handoff), ${id(1)}\n`);
 
-    // The worktree is gone, the branch stays: still listed, read from the branch.
-    sh(root, "worktree", "remove", "--force", wt);
+    // The worktree is gone (stop --release removed it, BR-2025), the branch stays: still listed, read from the branch.
+    expect(existsSync(wt)).toBe(false);
     expect(rows(canon(root, "change", "list").out)[0]).toBe(`${id(2)}      open       Only on branch  (on branch ${branch}; handoff: land it)`);
   });
 

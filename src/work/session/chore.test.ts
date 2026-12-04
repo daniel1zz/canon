@@ -73,14 +73,19 @@ test("BR-2457: released chores resume from their branch without documents or eve
   const stopped = cli(a.worktree, "work", "stop", "--reason", "partial", "--next", "continue tooling", "--release");
   expect(stopped.exitCode).toBe(0);
   expect(stopped.stdout.toString()).not.toContain("## 教训");
+  // the released chore's worktree is removed and its branch kept; canon chore start checks it out again (BR-2025)
+  expect(stopped.stdout.toString()).toContain(`${a.subject}: removed its worktree ${a.worktree}; its branch is kept, and canon chore start ${a.subject} checks it out again`);
+  expect(existsSync(a.worktree)).toBe(false);
+  expect(cli(root, "chore", "start", a.subject).exitCode).toBe(0);
   const brief = cli(a.worktree, "brief");
   expect(brief.stdout.toString()).toContain(a.subject);
   expect(brief.stdout.toString()).toContain("continue tooling");
   expect(brief.stdout.toString()).not.toContain(`canon show ${a.subject}`);
+  expect(cli(a.worktree, "work", "stop", "--reason", "partial", "--next", "later", "--release").exitCode).toBe(0);
+  expect(existsSync(a.worktree)).toBe(false);
   const db = ws(root).db;
   db.db.query("DELETE FROM handoffs WHERE subject = ?").run(a.subject);
   db.db.query("DELETE FROM events WHERE subject = ?").run(a.subject);
-  sh(root, "worktree", "remove", a.worktree);
   const again = cli(root, "chore", "start", a.subject.toUpperCase());
   expect(again.exitCode).toBe(0);
   expect(again.stdout.toString()).toContain(a.branch);
@@ -168,8 +173,11 @@ test("BR-2458: clean keeps an unfinished empty chore and drop archives unpublish
   const root = project();
   const a = started(root);
   expect(cli(a.worktree, "work", "stop", "--reason", "partial", "--next", "later", "--release").exitCode).toBe(0);
+  // reason: stop --release removed the worktree (BR-2025); an unclaimed checkout of the branch is what clean is asked about
+  sh(root, "worktree", "add", "-q", a.worktree, a.branch);
   const clean = cli(root, "work", "clean", a.subject);
   expect(clean.exitCode).toBe(0);
+  expect(clean.stdout.toString()).toContain("chore has not completed a landing");
   expect(existsSync(a.worktree)).toBe(true);
   writeFileSync(join(a.worktree, "app.txt"), "unpublished\n");
   const drop = cli(root, "work", "drop", a.subject);
@@ -225,6 +233,8 @@ test("BR-2458 BR-2199: released work cannot land anonymously and hook identity s
   sh(root, "commit", "-qam", "hooks");
   const a = started(root);
   expect(cli(a.worktree, "work", "stop", "--reason", "partial", "--next", "later", "--release").exitCode).toBe(0);
+  // reason: stop --release removed the worktree (BR-2025); an unclaimed checkout of the branch is what cannot land
+  sh(root, "worktree", "add", "-q", a.worktree, a.branch);
   expect(cli(a.worktree, "chore", "land").exitCode).toBe(2);
   expect(ws(root).db.db.query("SELECT * FROM queue").all()).toEqual([]);
   expect(cli(root, "chore", "start", a.subject).exitCode).toBe(0);
