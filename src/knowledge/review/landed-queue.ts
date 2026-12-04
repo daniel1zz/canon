@@ -96,8 +96,9 @@ export function requeueLandedReview(ws: Workspace, say: Say, change: string, eve
   const d = JSON.parse(landing.detail) as { sha?: unknown; base?: unknown };
   // reason: a land.ok recorded after an interruption knows no base, so what the landing changed cannot be told (BR-2309)
   if (typeof d.sha !== "string" || typeof d.base !== "string") return err("refused", `${change}'s ${event === undefined ? "latest landing" : "landing"} (event ${landing.id}) records no base commit (recovered after an interruption, BR-2309), so what it changed cannot be reviewed`);
-  // reason: a rerun after a failure uses main's current review command, so one fixed since the landing can review it;
-  // the documents still come from the landing (BR-2449, #215). Read before the transaction: a git subprocess must not hold the write lock.
+  // reason: the reviewer is infrastructure, not part of the change judged: a rerun after a failure uses main's current review
+  // command, so one fixed since the landing can review it; the documents still come from the landing (BR-2449, #215).
+  // Read before the transaction: a git subprocess must not run while the write lock is held.
   const now = git(ws.primary, "rev-parse", "--verify", `${ws.config.main}^{commit}`);
   if (!now.ok) return err("io", `main (${ws.config.main}) cannot be read for its review command: ${now.error.message}`);
   const which = event === undefined ? "latest landing" : "landing";
