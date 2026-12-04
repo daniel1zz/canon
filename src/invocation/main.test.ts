@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, realpathSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { guideFor, WORKFLOW_GUIDE } from "./guide.ts";
@@ -684,5 +685,41 @@ describe("subdomains from the CLI", () => {
     add(1);
     out = canon(root, "rule", "domains").out;
     expect(out).toContain("consider subdomains, canon rule domain billing/<name>");
+  });
+});
+
+describe("a state directory canon cannot write (D-181)", () => {
+  /** Every directory and file under `dir`, deepest first, so a read-only parent does not hide its children. */
+  const tree = (dir: string): string[] => [...readdirSync(dir, { recursive: true }).map((n) => join(dir, String(n))).reverse(), dir];
+
+  test("BR-2479 BR-2022: canon finding advise from a Codex session whose sandbox forbids writing <git common dir>/canon exits 4, records nothing and says which directory to add with --add-dir", () => {
+    const root = repo();
+    expect(canon(root, "init", "--floor", "true").code).toBe(0);
+    Bun.spawnSync(["git", "add", "-A"], { cwd: root });
+    Bun.spawnSync(["git", "commit", "-qm", "init"], { cwd: root });
+    expect(canon(root, "check").code).toBeLessThan(2); // opens the coordination database once, as any earlier command would
+    const dir = join(realpathSync(root), ".git", "canon");
+    const db = new Database(join(dir, "state.db"));
+    db.run("INSERT INTO review_findings(identity, criterion, ids, docs, text, event, opened_at, tier) VALUES ('x', 'contradiction', '[]', '[\"canon/architecture.md\"]', 't', 1, '2026-12-05T00:00:00Z', 'B')");
+    db.close();
+    const quote = readFileSync(join(root, "canon/architecture.md"), "utf8").split("\n").find((l) => l.startsWith("# "))!;
+    // reason: read-only files stand in for the Codex sandbox, which refuses the same writes (reproduced with codex sandbox, D-181)
+    for (const p of tree(dir)) chmodSync(p, 0o555);
+    let r: ReturnType<typeof canon>;
+    try {
+      r = (() => {
+        const x = Bun.spawnSync(["bun", MAIN, "finding", "advise", "1", "--support", "--spurious", quote, "--reason", "x"], { cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, CANON_ACTOR: "agent:test", CODEX_THREAD_ID: "t-advisor" } });
+        return { code: x.exitCode, out: x.stdout.toString(), err: x.stderr.toString() };
+      })();
+    } finally {
+      for (const p of tree(dir).reverse()) chmodSync(p, 0o755);
+    }
+    expect(r.err).not.toContain("internal error");
+    expect(r.code).toBe(4);
+    expect(r.err).toContain(`canon cannot write its state directory ${dir}`);
+    expect(r.err).toContain(`codex exec -s workspace-write --add-dir ${dir}`);
+    const after = new Database(join(dir, "state.db"));
+    expect(after.query<{ n: number }, []>("SELECT count(*) AS n FROM finding_advice").get()!.n).toBe(0);
+    after.close();
   });
 });

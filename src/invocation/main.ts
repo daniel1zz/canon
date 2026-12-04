@@ -2,6 +2,8 @@
 import { renderUsage, runCommand } from "citty";
 import { EXIT } from "./command.ts";
 import { argumentProblem, bindValues, resolve } from "./strict.ts";
+import { dirname } from "node:path";
+import { CoordDb, isUnwritable, unwritableHint } from "../work/db.ts";
 import { main } from "./tree.ts";
 
 /**
@@ -36,6 +38,12 @@ async function run(): Promise<void> {
     if (e instanceof Error && e.name === "CLIError") {
       console.error(`canon: ${e.message} (see \`${["canon", ...at.path].join(" ")} --help\`)`);
       process.exit(EXIT.usage);
+    }
+    // reason: a write the sandbox refuses is an environment error with a way out, not a bug (D-181, BR-2022 exit 4)
+    if (isUnwritable(e)) {
+      const path = CoordDb.pathFor(process.cwd());
+      console.error(`canon: ${(e as Error).message}; ${unwritableHint(path.ok ? dirname(path.value) : "<git common dir>/canon")}`);
+      process.exit(EXIT.env);
     }
     console.error(`canon: internal error (a bug in canon): ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
     process.exit(EXIT.internal);

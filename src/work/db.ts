@@ -394,6 +394,24 @@ function enableWal(db: Database): void {
   }
 }
 
+/**
+ * Whether `e` says the state directory cannot be written: a sandbox (Codex's read-only or workspace-write) or file
+ * permissions refuse SQLite's writes (D-181). Such a failure is the environment, not a bug in canon (BR-2022).
+ */
+export function isUnwritable(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  if (code === "SQLITE_READONLY" || code === "SQLITE_CANTOPEN" || code === "SQLITE_PERM") return true;
+  return e instanceof Error && e.name === "SQLiteError" && /readonly database|unable to open database file/i.test(e.message);
+}
+
+/** A file-system refusal, as creating the state directory meets in a sandbox. */
+const fsRefused = (e: unknown): boolean => ["EPERM", "EACCES", "EROFS"].includes(String((e as { code?: unknown } | null)?.code));
+
+/** What to say when the state directory `dir` cannot be written: which directory to make writable, and how in Codex (D-181, BR-2479). */
+export function unwritableHint(dir: string): string {
+  return `canon cannot write its state directory ${dir}, so nothing was recorded; a sandbox or file permissions forbid it: make that directory writable (in Codex: codex exec -s workspace-write --add-dir ${dir}, or -c 'sandbox_workspace_write.writable_roots=["${dir}"]')`;
+}
+
 export class CoordDb {
   /** `worktree`: the toplevel of the worktree the command runs in, recorded on every event (BR-2131). */
   private constructor(
@@ -414,6 +432,8 @@ export class CoordDb {
       restoreDuplicateReviewDocs(db);
       return ok(new CoordDb(db, worktree ?? null));
     } catch (e) {
+      // reason: a sandboxed session (Codex) cannot open the database for writing; say which directory to make writable (D-181)
+      if (isUnwritable(e) || fsRefused(e)) return err("io", `cannot open coordination DB at ${path}: ${(e as Error).message}; ${unwritableHint(dirname(path))}`);
       return err("io", `cannot open coordination DB at ${path}: ${(e as Error).message}`);
     }
   }
