@@ -10,6 +10,8 @@ import { ok, type Result } from "../../../kernel/result.ts";
 import { isChore } from "../../session/subject.ts";
 import type { Workspace } from "../../workspace.ts";
 import { moveMain } from "../finish/finish.ts";
+import { judgeRedMain, type TreeFacts } from "../red-main-pause.ts";
+import { redMain } from "../../watch/redmain.ts";
 
 /**
  * The checks a worker's landing passes after the rebase and before main moves (BR-2501, D-128): it changed no design,
@@ -156,14 +158,29 @@ function snapshot(db: CoordDb, l: WorkerLanding): DelegationSnapshot | undefined
 export type GuardedMove =
   | { readonly kind: "moved"; readonly snapshots: ReadonlyMap<string, DelegationSnapshot> }
   | { readonly kind: "stale"; readonly subject: string | null; readonly message: string }
+  /** Main has had a failure record since the landing's last check, and `subject`'s landing waits for it (BR-2644). */
+  | { readonly kind: "red-main"; readonly subject: string | null; readonly message: string }
   | { readonly kind: "failed"; readonly reason: "main-moved" | "main-dirty" | "environment"; readonly message: string };
 
 /**
- * Moves main from `expected` to `next` as moveMain does. With worker landings among `landings`, their epochs are checked
- * again in the same coordination-db write transaction that main moves in, so a redelegation or a take (which write in
- * their own immediate transactions) lands either before the check or after main moved, never in between (BR-2501).
+ * One landing that moves main, as the red-main check just before the move sees it (BR-2644): its change, its worktree
+ * and its tree facts, worked out only when main has a failure record, before the write transaction (it may check out
+ * the landing's commit and run test_select_command).
  */
-export function moveMainGuarded(ws: Workspace, expected: string, next: string, landings: readonly WorkerLanding[]): GuardedMove {
+export interface RedMainCheck {
+  readonly subject: string | null;
+  readonly wt: string;
+  readonly facts: () => TreeFacts;
+}
+
+/**
+ * Moves main from `expected` to `next` as moveMain does, in one coordination-db write transaction that first checks
+ * again what may have changed while the landing tested: the epochs of the worker landings among `landings` (BR-2501),
+ * and whether main got a failure record that each of `checks` waits for (BR-2644, BR-2677). A redelegation, a take or
+ * the background floor's failure record (which write in their own transactions) lands either before the check or after
+ * main moved, never in between.
+ */
+export function moveMainGuarded(ws: Workspace, expected: string, next: string, landings: readonly WorkerLanding[], checks: readonly RedMainCheck[]): GuardedMove {
   const workers = landings.filter((l) => isWorker(l.actor));
   const move = (): GuardedMove => {
     const moved = moveMain(ws, expected, next);
@@ -175,17 +192,30 @@ export function moveMainGuarded(ws: Workspace, expected: string, next: string, l
     }
     return { kind: "moved", snapshots };
   };
-  if (workers.length === 0) return move();
-  // reason: main moves while this transaction holds the write lock, so no redelegation or take slips between check and move (BR-2501)
-  return ws.db.db
-    .transaction((): GuardedMove => {
-      for (const l of workers) {
-        const stale = staleEpoch(ws.db, l);
-        if (stale) return { kind: "stale", subject: l.subject, message: `${l.subject}: worker ${l.actor} cannot land it (BR-2501):\n  ${stale}\n${HAND_BACK}` };
-      }
-      return move();
-    })
-    .immediate();
+  const facts = new Map<number, TreeFacts>();
+  for (;;) {
+    // reason: main moves while this transaction holds the write lock, so no redelegation, take or failure record slips between check and move (BR-2501, BR-2644)
+    const r = ws.db.db
+      .transaction((): GuardedMove | { readonly kind: "need-facts"; readonly at: number } => {
+        for (const l of workers) {
+          const stale = staleEpoch(ws.db, l);
+          if (stale) return { kind: "stale", subject: l.subject, message: `${l.subject}: worker ${l.actor} cannot land it (BR-2501):\n  ${stale}\n${HAND_BACK}` };
+        }
+        const red = redMain(ws.db);
+        if (red) {
+          for (const [i, c] of checks.entries()) {
+            const v = judgeRedMain(ws, red, { wt: c.wt, main: ws.config.main, at: expected, tip: expected, subject: c.subject }, facts.get(i));
+            if (v === "need-facts") return { kind: "need-facts", at: i };
+            if (v?.kind === "wait") return { kind: "red-main", subject: c.subject, message: `just before ${ws.config.main} moved: ${v.message}` };
+          }
+        }
+        return move();
+      })
+      .immediate();
+    if (r.kind !== "need-facts") return r;
+    // reason: the tree facts may run test_select_command, so they are worked out outside the write lock and the check runs again (BR-2644)
+    facts.set(r.at, checks[r.at]!.facts());
+  }
 }
 
 /** `land.ok`'s record of the delegation a worker landed under (BR-2501). */

@@ -1,5 +1,5 @@
 import { landingPolicyOf } from "./config-keys.ts";
-import { redMainPause } from "./red-main-pause.ts";
+import { redMainPause, treeFacts } from "./red-main-pause.ts";
 import { checkPolicyOf } from "../../knowledge/check/config-keys.ts";
 import { configAt } from "../delegation/delegate.ts";
 import { failedOnBranch } from "./checks/tested.ts";
@@ -719,8 +719,10 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
     landedSha = gate.head;
     snapshots = gate.snapshots;
   } else {
-    const moved = moveMainGuarded(ws, base.value, head.value, [me]);
+    // reason: main can get a failure record while this landing tests; checked again as main moves (BR-2644, #348)
+    const moved = moveMainGuarded(ws, base.value, head.value, [me], [{ subject, wt, facts: () => treeFacts(ws, wt, base.value, base.value, head.value) }]);
     if (moved.kind === "stale") return refuse("delegation", moved.message);
+    if (moved.kind === "red-main") return refuse("red-main", moved.message);
     if (moved.kind === "failed") return refuse(moved.reason, moved.message);
     snapshots = moved.snapshots;
   }

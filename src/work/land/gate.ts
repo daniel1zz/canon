@@ -3,7 +3,8 @@ import type { Finding } from "../../knowledge/check/check.ts";
 import { configAt } from "../delegation/delegate.ts";
 import type { Say, Workspace } from "../workspace.ts";
 import { gateRecheck } from "./checks/steps.ts";
-import { moveMainGuarded, type GuardedMove, type WorkerLanding } from "./checks/delegation.ts";
+import { moveMainGuarded, type GuardedMove, type RedMainCheck, type WorkerLanding } from "./checks/delegation.ts";
+import { treeFacts } from "./red-main-pause.ts";
 import { laneConfigOf, staleFor, staleLine } from "./lanes.ts";
 import type { LandOutcome, Running } from "./outcome.ts";
 import { enterGate, holdsTurn, tryGate } from "./queue/queue.ts";
@@ -18,7 +19,7 @@ export type GateResult =
   | { readonly kind: "moved"; readonly base: string; readonly head: string; readonly top: string; readonly snapshots: Extract<GuardedMove, { kind: "moved" }>["snapshots"] }
   /** Main gained a change that touches one of its lanes since the lane test base, or a batch's chain no longer stands as tested: the segment is redone. */
   | { readonly kind: "stale" }
-  /** `staleSubject` is the landing whose delegation epoch changed just before main moved (BR-2501); `moving` is a failed compare-and-swap itself. */
+  /** `staleSubject` is the landing whose delegation epoch changed (BR-2501), or that waits for main's failure record (BR-2644), just before main moved; `moving` is a failed compare-and-swap itself. */
   | { readonly kind: "refused"; readonly reason: Reason; readonly message: string; readonly findings?: readonly Finding[]; readonly staleSubject?: string | null; readonly moving?: true }
   /** Another lander marked this entry abandoned while it was silent (BR-2144). */
   | { readonly kind: "lost"; readonly state: string };
@@ -52,6 +53,8 @@ export interface GateBatch {
   readonly unlock: () => void;
   /** Every landing of the chain, the leader first, for the delegation check as main moves (BR-2501). */
   readonly landers: readonly WorkerLanding[];
+  /** The members (not the leader), for the red-main check as main moves (BR-2644). */
+  readonly redMain: readonly RedMainCheck[];
 }
 
 /**
@@ -140,9 +143,14 @@ export async function throughGate(ws: Workspace, say: Say, g: GateInput): Promis
     // reason: a member that changed or left while the batch waited at the gate is no longer what was tested (BR-2106, BR-2678)
     const locked = g.batch?.lock();
     if (locked && !locked.ok) return redo(locked.why, now);
-    const moved = moveMainGuarded(ws, now, top, g.batch?.landers ?? [g.me]);
+    // reason: main can get a failure record while the lanes test; checked again as main moves, the leader on its rebased tree
+    // and each member on its own changes (BR-2644, BR-2677, #348)
+    const leader: RedMainCheck = { subject: g.subject, wt: g.wt, facts: () => treeFacts(ws, g.wt, now, now, head, g.held) };
+    const moved = moveMainGuarded(ws, now, top, g.batch?.landers ?? [g.me], [leader, ...(g.batch?.redMain ?? [])]);
     if (moved.kind !== "moved") g.batch?.unlock();
     if (moved.kind === "stale") return { kind: "refused", reason: "delegation", message: moved.message, staleSubject: moved.subject };
+    // reason: a member that waits for the failing main is refused on its own turn, so the batch redoes its segment without it, as a stale delegation does (BR-2644, BR-2678)
+    if (moved.kind === "red-main") return { kind: "refused", reason: "red-main", message: moved.message, staleSubject: moved.subject };
     // reason: main moved without the gate (an automatic revert, BR-2536) between the read and the swap: start over from the rebase (BR-2676)
     const after = moved.kind === "failed" && moved.reason === "main-moved" ? git(g.wt, "rev-parse", main) : undefined;
     if (after?.ok && after.value !== now) {

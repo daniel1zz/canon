@@ -468,6 +468,23 @@ describe("only the affected lanes pause while main is failing (BR-2677)", () => 
     if (r.out.kind === "refused") expect(r.out.message).toContain("this landing occupies game (BR-2677)");
   });
 
+  test("BR-2677 BR-2644: main recorded failing in the landing's lane while its lane command runs: the gate refuses it red-main and main stays where it was (#348)", async () => {
+    const { root, sync } = laned();
+    const game = change(root, "Game", { "game/g.gd": "g\n" });
+    const before = sh(root, "rev-parse", "main");
+    writeFileSync(join(sync, "hold-game"), "");
+    const landing = landHere(game.worktree);
+    await until(() => existsSync(join(sync, "started-game")));
+    red(root, ["game/tests/a_test.gd"]);
+    writeFileSync(join(sync, "go-game"), "");
+    const r = await landing;
+    expect(r.out).toMatchObject({ kind: "refused", reason: "red-main" });
+    if (r.out.kind === "refused") expect(r.out.message).toMatch(/^just before main moved: main is failing its background floor since 9564c3237/);
+    if (r.out.kind === "refused") expect(r.out.message).toContain("this landing occupies game (BR-2677)");
+    expect(sh(root, "rev-parse", "main")).toBe(before);
+    expect(events(root, "gate.ok")).toEqual([]);
+  });
+
   test("BR-2677 BR-2644: the fix change lands in its paused lane, and once it has, the lane lands again", async () => {
     const { root } = laned();
     const fix = change(root, "Fix main", { "game/fix.gd": "f\n" });

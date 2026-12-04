@@ -1,7 +1,7 @@
-import { enter, tryTurn, finishEntry } from "./queue/queue.ts";
+import { enqueue, enter, tryTurn, finishEntry } from "./queue/queue.ts";
 import { selfProcess } from "../claims/liveness.ts";
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FAST, project, quiet, sh, startNew, waitFor, ws } from "../testkit.ts";
 import { land } from "./land.ts";
@@ -157,4 +157,91 @@ test("BR-2644: a single-queue landing sees main turn red after enqueue and refus
   finishEntry(db, holder, "landed", "x");
   expect(await result).toMatchObject({ kind: "refused", reason: "red-main" });
   expect(sh(root, "rev-parse", "main")).toBe(before);
+});
+
+/**
+ * Main's floor becomes a script that says it started and then holds until the test lets it go, so a test can record main
+ * as failing while a landing (or a batch) is testing. `extra` adds config lines.
+ */
+function holdingFloor(root: string, extra = "") {
+  const sync = `${root}-sync`;
+  mkdirSync(sync, { recursive: true });
+  roots.push(sync);
+  writeFileSync(join(sync, "floor.sh"), `touch ${sync}/started\ni=0; while [ ! -e ${sync}/go ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\n`);
+  writeFileSync(join(root, "canon/config.yaml"), readFileSync(join(root, "canon/config.yaml"), "utf8").replace("floor: test ! -e FAIL", `floor: "sh ${join(sync, "floor.sh")}"`) + extra);
+  sh(root, "commit", "-qam", "holding floor");
+  return { started: () => existsSync(join(sync, "started")), go: () => writeFileSync(join(sync, "go"), "") };
+}
+const queueState = (root: string, wt: string) => ws(root).db.db.query<{ state: string }, [string]>("SELECT state FROM queue WHERE worktree = ? ORDER BY id DESC LIMIT 1").get(wt)?.state;
+
+test("BR-2644: main recorded failing while the landing tests: the landing is refused red-main as main would move, and main stays where it was (#348)", async () => {
+  const root = fixture();
+  const floor = holdingFloor(root);
+  const a = work(root, "Lands onto a main that turns red");
+  const before = sh(root, "rev-parse", "main");
+  const result = land(ws(a.worktree, "agent:s1"), FAST, quiet);
+  await waitFor("the landing's floor to start", floor.started);
+  red(root);
+  floor.go();
+  const r = await result;
+  expect(r).toMatchObject({ kind: "refused", reason: "red-main" });
+  if (r.kind === "refused") {
+    expect(r.message).toContain("just before main moved: main is failing its background floor since 9564c3237");
+    expect(r.message).toContain("canon work start --fix-main");
+  }
+  expect(sh(root, "rev-parse", "main")).toBe(before);
+  expect(landed(root, a.change)).toBe(false);
+});
+
+/** Queues each landing behind a held entry, then frees it, so the first leads a batch with the others. */
+async function landBatched(root: string, wts: readonly string[], said: string[][]) {
+  const blocker = enqueue(ws(root, "agent:b").db, "/elsewhere", "C-99", "agent:b");
+  const runs: Promise<Awaited<ReturnType<typeof land>>>[] = [];
+  for (const [i, wt] of wts.entries()) {
+    said.push([]);
+    runs.push(land(ws(wt, "agent:s1"), FAST, (m) => said[i]!.push(m)));
+    await waitFor("the landing to wait in the queue", () => queueState(root, wt) === "waiting");
+  }
+  finishEntry(ws(root).db, blocker, "landed", "x");
+  return runs;
+}
+const batchEnds = (root: string) => ws(root).db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'batch.end' ORDER BY id").all().map((e) => JSON.parse(e.detail) as Record<string, unknown>);
+
+test("BR-2644: main recorded failing while a batch tests: the batch is refused red-main as main would move, main stays where it was, and its member is refused on its own turn (#348)", async () => {
+  const root = fixture();
+  const floor = holdingFloor(root, "land_batch_max: 2\n");
+  const a = work(root, "Leader");
+  const b = work(root, "Member");
+  const before = sh(root, "rev-parse", "main");
+  const said: string[][] = [];
+  const [ra, rb] = await landBatched(root, [a.worktree, b.worktree], said);
+  await waitFor("the batch floor to start", floor.started);
+  red(root);
+  floor.go();
+  const leader = await ra!;
+  expect(leader).toMatchObject({ kind: "refused", reason: "red-main" });
+  if (leader.kind === "refused") expect(leader.message).toContain("just before main moved: main is failing its background floor since 9564c3237");
+  expect(await rb!).toMatchObject({ kind: "refused", reason: "red-main" });
+  expect(batchEnds(root)).toMatchObject([{ leader: "refused", reason: "red-main", landed: [] }]);
+  expect(sh(root, "rev-parse", "main")).toBe(before);
+  expect(landed(root, a.change) || landed(root, b.change)).toBe(false);
+});
+
+test("BR-2644: main recorded failing while a batch led by the fix change tests: the member goes back and the fix lands alone (#348)", async () => {
+  const root = fixture();
+  const floor = holdingFloor(root, "land_batch_max: 2\n");
+  const fix = work(root, "Fix main");
+  const b = work(root, "Member");
+  const said: string[][] = [];
+  const [rf, rb] = await landBatched(root, [fix.worktree, b.worktree], said);
+  await waitFor("the batch floor to start", floor.started);
+  red(root, fix.change);
+  floor.go();
+  expect(await rf!).toMatchObject({ kind: "landed" });
+  expect(said[0]!.some((m) => m.includes(`${b.change} waits for the failing main`))).toBe(true);
+  expect(batchEnds(root)).toMatchObject([{ leader: "alone", reason: "red-main", landed: [] }]);
+  // once the fix is on main the member is no longer paused, and lands on its own turn, not in the batch
+  expect(await rb!).toMatchObject({ kind: "landed" });
+  const ok = ws(root).db.db.query<{ detail: string }, [string]>("SELECT detail FROM events WHERE kind = 'land.ok' AND subject = ?").get(b.change);
+  expect(JSON.parse(ok!.detail)).not.toHaveProperty("batched_by");
 });

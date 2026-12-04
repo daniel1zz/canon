@@ -1,7 +1,7 @@
 import { crossTests } from "../checks/cross-tests.ts";
 import { runLandingTests, tail } from "../checks/merged-tests.ts";
 import { testFilesFor } from "../../../knowledge/check/tests.ts";
-import { redMainPause } from "../red-main-pause.ts";
+import { redMainPause, treeFacts } from "../red-main-pause.ts";
 import { criticalityDetail, type Criticality } from "../../../knowledge/accept/criticality.ts";
 import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -11,7 +11,7 @@ import { isGone } from "../../claims/liveness.ts";
 import { runFloor, floorSkip } from "../checks/floor.ts";
 import { verifyChange, type StepFailure, type Steps } from "../checks/steps.ts";
 import { afterLand, closeSubject, finishLanding, idOfChangeFile, reopen } from "../finish/finish.ts";
-import { moveMainGuarded, snapshotDetail, staleEpoch, withDesigner, workerLandingRefusal, type WorkerLanding } from "../checks/delegation.ts";
+import { moveMainGuarded, snapshotDetail, staleEpoch, withDesigner, workerLandingRefusal, type RedMainCheck, type WorkerLanding } from "../checks/delegation.ts";
 import { landingGroups, type LandOptions, type LandOutcome, type Running } from "../outcome.ts";
 import { forgetEnded } from "../../verify/stop-groups.ts";
 import { batchCandidates, finishEntry, holdsTurn, inBatch, joinBatch, landBatched, landerOf, leaveBatch, lockBatch, refuseInBatch, unlockBatch } from "../queue/queue.ts";
@@ -362,6 +362,23 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       return { kind: "lost", outcome: lostTurn(ws, t.subject, ws.root, turn.state, "before-main") };
     }
     const fingerprints = new Map(landing.map((l) => [l.entry, ownDiffId(l.worktree, main)]));
+    // reason: main can get a failure record while the batch tests; each landing is checked again as main moves, on its own
+    // changes, its tree facts worked out in the batch worktree at its commit only when main is failing (BR-2644, #348)
+    const redCheck = (l: Link): RedMainCheck => ({
+      subject: l.subject,
+      wt: l.entry === t.entry ? ws.root : dir,
+      facts: () => {
+        if (l.entry === t.entry) return treeFacts(ws, ws.root, t.base, t.base, t.head, laned?.held);
+        const was = git(dir, "rev-parse", "HEAD");
+        const co = git(dir, "checkout", "-q", "--detach", l.head);
+        if (!co.ok) return { kind: "unknown", message: `checkout of ${l.head.slice(0, 9)} to see whether the floor skips it failed: ${co.error.message}` };
+        try {
+          return treeFacts(ws, dir, t.base, l.base, l.head, laned?.held);
+        } finally {
+          if (was.ok) git(dir, "checkout", "-q", "--detach", was.value);
+        }
+      },
+    });
     let final: readonly Link[] = landing;
     let snapshots: Extract<ReturnType<typeof moveMainGuarded>, { kind: "moved" }>["snapshots"];
     if (laned) {
@@ -392,6 +409,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         },
         unlock: () => unlockBatch(ws.db, t.entry, memberIds),
         landers: landing.map(lander),
+        redMain: landing.slice(1).map(redCheck),
       };
       const gate = await throughGate(ws, say, { wt: ws.root, entry: t.entry, subject: t.subject, branch: t.branch, laneBase: t.base, head: t.head, held: laned.held, running: t.running, me: batch.landers[0]!, batch });
       if (gate.kind === "lost") {
@@ -421,20 +439,26 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     if (!lockBatch(ws.db, t.entry, memberIds)) {
       return giveUp("a member left the batch (its lander stopped)", "lock");
     }
-    const moved = moveMainGuarded(ws, t.base, tip, landing.map(lander));
+    const moved = moveMainGuarded(ws, t.base, tip, landing.map(lander), landing.map(redCheck));
     if (moved.kind === "stale" && moved.subject !== t.subject) {
       // reason: a member's delegation was redelegated or taken back after the last check: the batch cannot land as tested,
       // so its members go back and this landing goes on alone, as when the lock fails (BR-2501)
       unlockBatch(ws.db, t.entry, memberIds);
       return giveUp(`${moved.subject}'s delegation epoch changed just before ${main} moved`, "delegation");
     }
+    if (moved.kind === "red-main" && moved.subject !== t.subject) {
+      // reason: a member waits for main's failure record that came while the batch tested: its members go back, each judged
+      // on its own turn, and this landing goes on alone, where it is judged again as main moves (BR-2644)
+      unlockBatch(ws.db, t.entry, memberIds);
+      return giveUp(`${moved.subject} waits for the failing ${main}: ${moved.message}`, "red-main");
+    }
     if (moved.kind !== "moved") {
       unlockBatch(ws.db, t.entry, memberIds);
       for (const l of landing.slice(1)) {
         reopenForGoneLander(ws, l, say);
-        noteDrop({ entry: l.entry }, moved.kind === "stale" ? "leader-refused" : "main-not-moved");
+        noteDrop({ entry: l.entry }, moved.kind === "stale" || moved.kind === "red-main" ? "leader-refused" : "main-not-moved");
       }
-      const reason = moved.kind === "stale" ? "delegation" : moved.reason;
+      const reason = moved.kind === "stale" ? "delegation" : moved.kind === "red-main" ? "red-main" : moved.reason;
       end("refused", reason);
       return { kind: "refused", reason, message: moved.message };
     }
