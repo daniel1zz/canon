@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { parse } from "yaml";
+import { git } from "../kernel/git.ts";
 import { err, ok, type Result } from "../kernel/result.ts";
 import { checkKeys } from "../knowledge/check/config-keys.ts";
 import { documentKeys, readTemplates } from "../knowledge/documents/config-keys.ts";
@@ -74,6 +75,69 @@ const RETIRED: Readonly<Record<string, string>> = {
   remind_every_minutes: "canon work watch no longer repeats open items on a timer; it says only what changes (BR-2528, D-151)",
 };
 
+/** The keys this clone's local.yaml may set (D-182). */
+const LOCAL_KEYS = CONFIG_KEYS.map(([, k]) => k).filter((k) => k.local);
+
+/** `<git common dir>/canon/local.yaml` of the repository at `root`; undefined outside a git repository, which has no such file (D-182). */
+export function localConfigPath(root: string): string | undefined {
+  const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  return common.ok ? join(common.value, "canon", "local.yaml") : undefined;
+}
+
+/** This clone's local.yaml: where it is and what it writes, every key one it may set. */
+export interface LocalConfig {
+  readonly path: string;
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Reads `<git common dir>/canon/local.yaml`, the machine's own values for the capacity keys declared `local` (D-182);
+ * undefined when there is none. A key it may not set, an unknown one, or a file that is not a YAML mapping is a
+ * configuration error naming the file and the key (BR-2045). The values are checked by readConfig with the rest.
+ */
+export function readLocal(root: string): Result<LocalConfig | undefined> {
+  const path = localConfigPath(root);
+  if (path === undefined || !existsSync(path)) return ok(undefined);
+  const bad = (message: string) => err("invalid", `${path}: ${message}`);
+  let raw: unknown;
+  try {
+    raw = parse(readFileSync(path, "utf8")) ?? {};
+  } catch (e) {
+    return bad(`not valid YAML: ${(e as Error).message}`);
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return bad("must be a mapping");
+  const allowed = LOCAL_KEYS.map((k) => k.key).join(", ");
+  // reason: only capacity numbers may differ by machine; anything that changes what a check concludes lands through canon/config.yaml (D-182, D-28)
+  const refuse = (key: string) => bad(`\`${key}\` cannot be set in local.yaml, only in canon/config.yaml (local.yaml may set ${allowed})`);
+  const name = (key: string) => (CONFIG_KEYS.some(([, k]) => k.key === key) ? refuse(key) : bad(`unknown key \`${key}\` (local.yaml may set ${allowed})`));
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === POLICIES && value !== null) {
+      if (typeof value !== "object" || Array.isArray(value)) return bad(`\`${POLICIES}\` must be a mapping of groups (local.yaml may set ${allowed})`);
+      for (const g of Object.keys(value)) if (!LOCAL_KEYS.some((k) => k.key === `${POLICIES}.${g}`)) return name(`${POLICIES}.${g}`);
+      continue;
+    }
+    if (!LOCAL_KEYS.some((k) => k.key === key)) return name(key);
+  }
+  return ok({ path, raw: raw as Record<string, unknown> });
+}
+
+/** canon/config.yaml as parsed with every key local.yaml writes put in its place; a policy group replaces that group whole (D-182). */
+function overlay(raw: Readonly<Record<string, unknown>>, local: LocalConfig | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...raw };
+  if (local === undefined) return out;
+  for (const k of LOCAL_KEYS) {
+    const at = rawAt(local.raw, k.key);
+    if (!at.set) continue;
+    const [head, ...rest] = k.key.split(".");
+    if (rest.length === 0) out[k.key] = at.value;
+    else {
+      const parent = out[head!];
+      out[head!] = { ...(typeof parent === "object" && parent !== null && !Array.isArray(parent) ? parent : {}), [rest.join(".")]: at.value };
+    }
+  }
+  return out;
+}
+
 export function readConfig(root: string): Result<Config> {
   const path = join(root, "canon", "config.yaml");
   const bad = (message: string) => err("invalid", `canon/config.yaml: ${message}`);
@@ -100,12 +164,20 @@ export function readConfig(root: string): Result<Config> {
     for (const g of Object.keys(policies)) if (!GROUPS.includes(g)) return bad(`unknown policy group \`${POLICIES}.${g}\` (known: ${GROUPS.join(", ")})`);
   }
 
+  const local = readLocal(root);
+  if (!local.ok) return local;
+  const merged = overlay(c, local.value);
+
   const values: Record<string, unknown> = {};
   const commands: string[] = [];
   for (const [field, k] of CHECKED) {
-    const v = rawAt(c, k.key).value;
-    const r = v === undefined ? ok(k.default) : k.read(v, { root, raw: c });
-    if (!r.ok) return bad(r.error.message);
+    const v = rawAt(merged, k.key).value;
+    const r = v === undefined ? ok(k.default) : k.read(v, { root, raw: merged });
+    if (!r.ok) {
+      // reason: a bad value names the file it is written in, which for a local key may be local.yaml (BR-2045, D-182)
+      const from = local.value && rawAt(local.value.raw, k.key).set ? local.value.path : undefined;
+      return from === undefined ? bad(r.error.message) : err("invalid", `${from}: ${r.error.message}`);
+    }
     values[field] = r.value;
     commands.push(...(k.commands?.(r.value) ?? []));
   }

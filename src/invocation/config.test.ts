@@ -296,3 +296,55 @@ describe("script paths in commands", () => {
     }
   });
 });
+
+describe("this clone's local.yaml", () => {
+  const local = (root: string, yaml: string) => {
+    mkdirSync(join(root, ".git", "canon"), { recursive: true });
+    writeFileSync(join(root, ".git", "canon", "local.yaml"), yaml);
+  };
+  const base = "full_test_slots: 2\nheavy_max_load_per_cpu: 3\npolicies:\n  capacity:\n    critical_lane: false\n  agenda:\n    slow_hours: 12\n";
+
+  test("BR-2045: without local.yaml the values are canon/config.yaml's", () => {
+    const r = readConfig(repo({ "canon/config.yaml": base }));
+    expect(r.ok && [r.value.fullTestSlots, r.value.heavyMaxLoadPerCpu]).toEqual([2, 3]);
+  });
+
+  test("BR-2045: a key local.yaml may set takes its value there over canon/config.yaml, so a full run takes local full_test_slots, in every worktree of the clone", () => {
+    const root = repo({ "canon/config.yaml": base });
+    local(root, "full_test_slots: 1\ndelegate_max_load_per_cpu: 5\npolicies:\n  capacity:\n    memory_psi_percent: 20\n");
+    const r = readConfig(root);
+    if (!r.ok) throw new Error(r.error.message);
+    // full_test_slots is the `max` verify.ts and floor.ts hand the full-run slot queue (BR-2579)
+    expect([r.value.fullTestSlots, r.value.heavyMaxLoadPerCpu, r.value.delegateMaxLoadPerCpu]).toEqual([1, 3, 5]);
+    // a policy group local.yaml writes replaces the whole group: critical_lane goes back to its default
+    expect(r.value.capacityPolicy).toMatchObject({ memory_psi_percent: 20, critical_lane: true });
+    expect(r.value.agendaPolicy).toMatchObject({ slow_hours: 12 });
+    Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: root });
+    const wt = `${root}-wt`;
+    Bun.spawnSync(["git", "worktree", "add", "-q", wt], { cwd: root });
+    mkdirSync(join(wt, "canon"), { recursive: true });
+    writeFileSync(join(wt, "canon", "config.yaml"), base);
+    const w = readConfig(wt);
+    expect(w.ok && w.value.fullTestSlots).toBe(1);
+  });
+
+  test("BR-2045: local.yaml writing a key it may not set, an unknown key or an invalid value fails every command with exit 2 naming the file and the key", () => {
+    for (const [yaml, message] of [
+      ["review: none\n", "`review` cannot be set in local.yaml"],
+      ["bogus: 1\n", "unknown key `bogus`"],
+      ["policies:\n  agenda:\n    slow_hours: 1\n", "`policies.agenda` cannot be set in local.yaml"],
+      ["policies:\n  nope: {}\n", "unknown key `policies.nope`"],
+      ["full_test_slots: 0\n", "full_test_slots"],
+      ["policies:\n  capacity:\n    critical_lane: 3\n", "policies.capacity.critical_lane"],
+      ["[1, 2]\n", "must be a mapping"],
+      ["full_test_slots: [\n", "not valid YAML"],
+    ] as const) {
+      const root = repo({ "canon/config.yaml": base });
+      local(root, yaml);
+      const r = canon(root, "show", ["C", 1].join("-"));
+      expect([yaml, r.code]).toEqual([yaml, 2]);
+      expect(r.err).toContain(join(".git", "canon", "local.yaml"));
+      expect(r.err).toContain(message);
+    }
+  });
+});

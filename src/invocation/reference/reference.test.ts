@@ -80,6 +80,65 @@ describe("canon config", () => {
   });
 });
 
+describe("canon config with this clone's local.yaml", () => {
+  const localFile = (root: string) => {
+    const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    if (!common.ok) throw new Error(common.error.message);
+    return join(common.value, "canon", "local.yaml");
+  };
+  const writeLocal = (root: string, yaml: string) => {
+    const file = localFile(root);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, yaml);
+    return file;
+  };
+
+  test("BR-2174: a value local.yaml sets is shown with (local: <path>), --json gives every key its source, and the full-run slot count is that value", () => {
+    const root = withConfig("floor: test ! -e FAIL\ntests: []\nfull_test_slots: 2\nheavy_max_load_per_cpu: 3\n");
+    const file = writeLocal(root, "full_test_slots: 1\n");
+    const r = canon(root, "config");
+    expect(r.code).toBe(0);
+    const lines = r.out.split("\n");
+    expect(lines).toContain(`full_test_slots = 1 (local: ${file})`);
+    expect(lines).toContain("heavy_max_load_per_cpu = 3");
+    expect(lines[1]).toBe(`${file} (this clone only, not in git) sets full_test_slots over it`);
+    const j = canon(root, "config", "--json");
+    const views = JSON.parse(j.out) as { key: string; source: string | null }[];
+    expect(views.find((v) => v.key === "full_test_slots")).toMatchObject({ set: true, value: 1, source: file });
+    expect(views.find((v) => v.key === "heavy_max_load_per_cpu")).toMatchObject({ set: true, value: 3, source: "canon/config.yaml" });
+    expect(views.find((v) => v.key === "claim_lease_hours")).toMatchObject({ set: false, source: null });
+    const c = readConfig(root);
+    expect(c.ok && c.value.fullTestSlots).toBe(1);
+  });
+
+  test("BR-2174: without local.yaml the listing is as before: no local line, no (local: ...) value", () => {
+    const root = withConfig("floor: test ! -e FAIL\ntests: []\nfull_test_slots: 2\n");
+    const r = canon(root, "config");
+    expect(r.code).toBe(0);
+    const lines = r.out.split("\n");
+    expect(lines[1]).toBe("");
+    expect(lines).toContain("full_test_slots = 2");
+    expect(r.out).not.toContain("(local:");
+  });
+
+  test("BR-2174: local.yaml setting review or an unknown key makes canon config exit 2 naming the file and the key", () => {
+    for (const [yaml, key] of [["review: none\n", "`review`"], ["bogus: 1\n", "`bogus`"]] as const) {
+      const root = withConfig("floor: test ! -e FAIL\ntests: []\n");
+      const file = writeLocal(root, yaml);
+      const r = canon(root, "config");
+      expect([yaml, r.code]).toEqual([yaml, 2]);
+      expect(r.err).toContain(file);
+      expect(r.err).toContain(key);
+    }
+  });
+
+  test("BR-2175: the schema describes canon/config.yaml only, whatever local.yaml sets", () => {
+    const root = withConfig("floor: test ! -e FAIL\ntests: []\n");
+    writeLocal(root, "full_test_slots: 1\n");
+    expect(canon(root, "config", "--schema").out).toBe(schemaText());
+  });
+});
+
 describe("the config schema", () => {
   const ajv = new Ajv({ allowUnionTypes: true });
   const validate = ajv.compile(configSchema());

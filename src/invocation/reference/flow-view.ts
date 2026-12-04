@@ -1,6 +1,6 @@
 import { CONFIG_KEYS, type Config } from "../config.ts";
 import { FLOW, type FlowStep, type StepId } from "../flow.ts";
-import type { KeyView } from "./reference.ts";
+import { CONFIG_SOURCE, type KeyView } from "./reference.ts";
 
 /**
  * canon's flow with this checkout's configuration (BR-2540, D-140): every stage and step of src/invocation/flow.ts,
@@ -82,7 +82,7 @@ export function viewFlow(configPath: string, config: Config, views: readonly Key
       // reason: a mapping key shows only the entry this step uses, so each hook step lists its own event (BR-2540)
       const written = v.set && typeof v.value === "object" && v.value !== null && Object.hasOwn(v.value, part);
       const value = written ? (v.value as Record<string, unknown>)[part] : null;
-      keys.push({ ...v, ...kind, key: `${k.key}.${part}`, set: written, value, default: null, yaml: yamlOfPart(k.key, part, value) });
+      keys.push({ ...v, ...kind, key: `${k.key}.${part}`, set: written, value, source: written ? v.source : null, default: null, yaml: yamlOfPart(k.key, part, value) });
     }
     return {
       id,
@@ -97,7 +97,8 @@ export function viewFlow(configPath: string, config: Config, views: readonly Key
   return { config: configPath, stages: FLOW.map((s) => ({ id: s.id, title: s.title, command: s.command, steps: s.steps.map(stepView) })) };
 }
 
-const shown = (k: FlowKeyView) => (k.set ? JSON.stringify(k.value) : k.default === null ? "（没写）" : `${JSON.stringify(k.default)}（默认）`);
+// reason: a value this clone's local.yaml sets says so, as canon config does (D-182)
+const shown = (k: FlowKeyView) => (k.set ? `${JSON.stringify(k.value)}${k.source !== null && k.source !== CONFIG_SOURCE ? `（本机：${k.source}）` : ""}` : k.default === null ? "（没写）" : `${JSON.stringify(k.default)}（默认）`);
 const roleText = (k: FlowKeyView) => (k.role === "required" ? `必需：${k.why}` : k.role === "optional" ? `可选（${k.off}）` : "可调");
 
 /** The text `canon config --flow` prints (BR-2540); like the page, in Chinese (D-140). */

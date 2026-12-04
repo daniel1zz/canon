@@ -4,11 +4,11 @@ import { entry, fail, json, say, workspace, type DomainCommands } from "../comma
 import { flowPage } from "./flow-page.ts";
 import { GUIDE_TOPICS } from "../guide.ts";
 import { FLOW_PAGE, renderFlow, viewFlow } from "./flow-view.ts";
-import { modelineHint, renderConfig, schemaText, viewConfig, writeGenerated, writeSchemaFile } from "./reference.ts";
+import { localPath, modelineHint, renderConfig, schemaText, viewConfig, writeGenerated, writeSchemaFile } from "./reference.ts";
 
 /** `canon config`: every key canon/config.yaml can set, with its value here (BR-2174), or the JSON Schema (BR-2175). */
 const configCmd = defineCommand({
-  meta: { description: "Every key canon/config.yaml can set: its value in this checkout or its default, and what it does; --flow lists them by step of canon's flow and writes a read-only page, .canon/flow.html; --schema prints the JSON Schema editors use (without reading the config). Exit 2 when the config is invalid" },
+  meta: { description: "Every key canon/config.yaml can set: its value in this checkout (marked `(local: <path>)` when this clone's <git common dir>/canon/local.yaml sets it) or its default, and what it does; --flow lists them by step of canon's flow and writes a read-only page, .canon/flow.html; --schema prints the JSON Schema editors use (without reading the config). Exit 2 when the config is invalid" },
   args: {
     schema: { type: "boolean", description: "Print the JSON Schema of canon/config.yaml instead" },
     flow: { type: "boolean", description: "List the keys by stage and step of canon's flow, say which steps are idle, and write .canon/flow.html" },
@@ -41,7 +41,7 @@ const configCmd = defineCommand({
       if (!written.ok) console.error(`canon: ${written.error.message}`);
       return;
     }
-    say(renderConfig(ws.root, views));
+    say(renderConfig(ws.root, views, localPath(ws.root)));
     if (!written.ok) say(written.error.message);
     const hint = modelineHint(ws.root);
     if (hint) say(hint);

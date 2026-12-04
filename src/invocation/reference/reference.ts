@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { parse } from "yaml";
 import { ensureExcluded } from "../../kernel/exclude.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
-import { CONFIG_KEYS } from "../config.ts";
+import { CONFIG_KEYS, readLocal } from "../config.ts";
 import { POLICIES, rawAt, type JsonSchema } from "../key.ts";
 
 /**
@@ -46,33 +46,52 @@ export function configSchema(): JsonSchema {
 
 export const schemaText = () => `${JSON.stringify(configSchema(), null, 2)}\n`;
 
+/** Where a set value comes from when this clone's local.yaml does not set it (BR-2174). */
+export const CONFIG_SOURCE = "canon/config.yaml";
+
 export interface KeyView {
   readonly key: string;
-  /** Whether canon/config.yaml writes this key. */
+  /** Whether canon/config.yaml or this clone's local.yaml writes this key. */
   readonly set: boolean;
-  /** As written in canon/config.yaml; null when not set. */
+  /** As written in the file it comes from; null when not set. */
   readonly value: unknown;
+  /** The file the value comes from: CONFIG_SOURCE, or the absolute path of local.yaml (D-182); null when not set. */
+  readonly source: string | null;
   /** As canon/config.yaml would write it; null when the key has none. */
   readonly default: unknown;
   readonly doc: string;
 }
 
+/** The path of this clone's local.yaml when it exists (D-182). Called after the config was read successfully, so it is valid. */
+export function localPath(root: string): string | undefined {
+  const local = readLocal(root);
+  if (!local.ok) throw new Error(`local.yaml was read before and is invalid now: ${local.error.message}`);
+  return local.value?.path;
+}
+
 /**
- * Every key with what canon/config.yaml in `root` writes for it. Called after the config was read successfully
- * (BR-2045), so the file, when it exists, is a valid mapping.
+ * Every key with what canon/config.yaml in `root` writes for it, or this clone's local.yaml when that sets it (D-182).
+ * Called after the config was read successfully (BR-2045), so both files, when they exist, are valid mappings.
  */
 export function viewConfig(root: string): KeyView[] {
   const path = join(root, "canon", "config.yaml");
   const raw = existsSync(path) ? ((parse(readFileSync(path, "utf8")) ?? {}) as Record<string, unknown>) : {};
+  const local = readLocal(root);
+  if (!local.ok) throw new Error(`local.yaml was read before and is invalid now: ${local.error.message}`);
   return KEYS.map((k) => {
-    const at = rawAt(raw, k.key);
-    return { key: k.key, set: at.set, value: at.set ? at.value : null, default: k.schema["default"] ?? null, doc: k.doc };
+    const mine = local.value ? rawAt(local.value.raw, k.key) : { set: false, value: undefined };
+    const at = mine.set ? mine : rawAt(raw, k.key);
+    const source = mine.set ? local.value!.path : at.set ? CONFIG_SOURCE : null;
+    return { key: k.key, set: at.set, value: at.set ? at.value : null, source, default: k.schema["default"] ?? null, doc: k.doc };
   });
 }
 
-export function renderConfig(root: string, views: readonly KeyView[]): string {
-  const value = (v: KeyView) => (v.set ? JSON.stringify(v.value) : v.default === null ? "(unset)" : `${JSON.stringify(v.default)} (default)`);
-  const lines = [`canon/config.yaml in ${root} (this checkout); changing it lands like any other change`, ""];
+/** `local` is the path of this clone's local.yaml when it exists (D-182). */
+export function renderConfig(root: string, views: readonly KeyView[], local?: string): string {
+  const value = (v: KeyView) => (!v.set ? (v.default === null ? "(unset)" : `${JSON.stringify(v.default)} (default)`) : v.source === CONFIG_SOURCE ? JSON.stringify(v.value) : `${JSON.stringify(v.value)} (local: ${v.source})`);
+  const lines = [`canon/config.yaml in ${root} (this checkout); changing it lands like any other change`];
+  if (local !== undefined) lines.push(`${local} (this clone only, not in git) sets ${views.filter((v) => v.source === local).map((v) => v.key).join(", ") || "nothing"} over it`);
+  lines.push("");
   for (const v of views) lines.push(`${v.key} = ${value(v)}`, `  ${v.doc}`);
   return lines.join("\n");
 }

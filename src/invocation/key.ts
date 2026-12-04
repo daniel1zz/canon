@@ -35,6 +35,11 @@ export interface ConfigKey<T> {
   readonly replaces?: Readonly<Record<string, string>>;
   /** Where the key acts in canon's flow and whether a project can turn it off (BR-2540, D-140). */
   readonly flow: KeyFlow<T>;
+  /**
+   * True when this clone's `<git common dir>/canon/local.yaml` may set the key over canon/config.yaml: only capacity
+   * numbers that decide how much this machine runs at once, never what a check concludes (D-182).
+   */
+  readonly local?: true;
 }
 
 /**
@@ -67,7 +72,7 @@ export const required = (why: string): KeyRole => ({ kind: "required", why });
 export interface KeyContext {
   /** The repository root. */
   readonly root: string;
-  /** canon/config.yaml as parsed, every key. */
+  /** canon/config.yaml as parsed, every key, with the keys this clone's local.yaml sets in their place (D-182). */
   readonly raw: Readonly<Record<string, unknown>>;
 }
 

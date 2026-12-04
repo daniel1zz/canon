@@ -102,6 +102,7 @@ export const verifyKeys = {
   }),
   fullTestSlots: configKey<number>({
     key: "full_test_slots",
+    local: true,
     doc: "The most full test runs (`canon work test` with no test file named, and the background floor of main) that go on at once on this machine, counting every worktree and every project using canon here; the others wait in line and say how many are ahead. Default 1 (BR-2579).",
     default: 1,
     schema: { type: ["integer", "null"], minimum: 1, default: 1 },
@@ -115,6 +116,7 @@ export const verifyKeys = {
   }),
   heavyMaxLoadPerCpu: configKey<number>({
     key: "heavy_max_load_per_cpu",
+    local: true,
     doc: "The 5-minute load average per CPU at which heavy steps (canon work test, a landing's floor and test files, the background floor, canon heavy run) wait in the machine's load queue, and at which a failed background floor counts as failed under overload. Separate from delegate_max_load_per_cpu, which only limits delegating; default 2 (BR-2630, BR-2665, BR-2666, D-172).",
     default: 2,
     schema: positiveNumber(2),

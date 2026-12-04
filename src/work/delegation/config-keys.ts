@@ -18,6 +18,7 @@ const share = (v: unknown, name: string) => (typeof v === "number" && v > 0 && v
 export const delegationKeys = {
   capacityPolicy: configKey<CapacityPolicy>({
     key: "policies.capacity",
+    local: true,
     doc: "When the machine counts as busy for delegating and the agenda: memory_tight_level (macOS warn|critical), memory_psi_percent and memory_available_percent (Linux), full_run_load_share, critical_lane (BR-2643); an entry left out keeps its default (BR-2640).",
     default: CAPACITY_DEFAULTS,
     schema: {
@@ -78,6 +79,7 @@ export const delegationKeys = {
   }),
   delegateMaxLoadPerCpu: configKey<number>({
     key: "delegate_max_load_per_cpu",
+    local: true,
     doc: "The 5-minute load average per CPU at which canon work delegate refuses a new worker (BR-2526); heavy steps wait by heavy_max_load_per_cpu instead (BR-2665).",
     default: 2,
     schema: positiveNumber(2),
