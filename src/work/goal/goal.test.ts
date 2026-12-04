@@ -114,6 +114,22 @@ describe("the Stop hook", () => {
     expect(stop(root).decision).toBe("block");
   });
 
+  test("BR-2519 #281: run from inside .git, the Stop hook holds the session as from the work tree root, and a change to the work tree still counts as progress", () => {
+    const root = project();
+    write(root, { [`canon/releases/${R(5)}.md`]: release(5, "active", "- S1 甲（未满足）") });
+    canon(root, SESSION, ["goal", "dispatch", "off"]);
+    canon(root, SESSION, ["goal", "start"]);
+    const logs = join(root, ".git", "canon", "logs");
+    mkdirSync(logs, { recursive: true });
+    const fromRoot = stop(root);
+    expect(fromRoot.decision).toBe("block");
+    const inside = canon(logs, null, ["goal", "check", "--hook"], JSON.stringify({ session_id: SESSION, hook_event_name: "Stop", stop_hook_active: false, cwd: logs }));
+    expect([inside.err, JSON.parse(inside.out)]).toEqual(["", fromRoot]);
+    stop(logs);
+    writeFileSync(join(root, "app.txt"), "changed\n");
+    for (let i = 0; i < 3; i++) expect(stop(logs).decision).toBe("block");
+  });
+
   test("BR-2519: only the owner's criteria left lets it stop with the goal kept; everything met ends the goal; an unreadable project lets it stop", () => {
     const root = project();
     write(root, { [`canon/releases/${R(5)}.md`]: release(5, "active", "- S1 负责人玩通。（待负责人）\n- S2 甲（已满足：" + R(5) + "）") });

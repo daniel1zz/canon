@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { defineCommand } from "citty";
 import { readRuntime } from "../../kernel/agent.ts";
+import { toplevel } from "../../kernel/git.ts";
 import { entry, fail, json, must, RUNTIME_ARG, say, workspace, type DomainCommands } from "../../invocation/command.ts";
 import { openWorkspace } from "../workspace.ts";
 import { setDispatch } from "./dispatch.ts";
@@ -52,9 +53,12 @@ const goal = defineCommand({
           if (!rt.ok) throw new Error(rt.error.message);
           const runtime = rt.value;
           const input = readFileSync(0, "utf8");
-          const cwd = (() => {
+          const given = (() => {
             try { const c = (JSON.parse(input) as { cwd?: unknown }).cwd; return typeof c === "string" && c !== "" ? c : process.cwd(); } catch { return process.cwd(); }
           })();
+          // reason: a session working inside .git reads its work tree's state, not the git directory's (#281)
+          const root = toplevel(given);
+          const cwd = root.ok ? root.value : given;
           const ws = openWorkspace(process.cwd());
           process.stdout.write(`${JSON.stringify(ws.ok ? checkGoal(ws.value, input, runtime, cwd) : { systemMessage: `canon goal check failed: ${ws.error.message}` })}\n`);
         } catch (e) {

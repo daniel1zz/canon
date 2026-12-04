@@ -142,6 +142,15 @@ describe("a call the hook cannot check passes and is recorded (BR-2341)", () => 
     expect(events(dir).length).toBe(1);
   });
 
+  test("BR-2341 #281: run from inside .git, the hook records the unreadable call in the project as it does from the work tree, with no git error", async () => {
+    const dir = project();
+    const logs = join(dir, ".git", "canon", "logs");
+    mkdirSync(logs, { recursive: true });
+    const r = await hook(input('sh -c "canon work land"', logs, A1), logs);
+    expect([r.code, r.out, r.err]).toEqual([0, "", ""]);
+    expect(events(dir)).toEqual([{ actor: `agent:s1abcdef:${A1}`, reason: "unparsable", sub: "land" }]);
+  });
+
   test("BR-2341: a plain mention is not recorded, and neither is a script the hook cannot see into", async () => {
     const dir = project();
     for (const c of ['echo "canon work land"', 'git commit -m "canon work land"', "bash run.sh"]) expect((await hook(input(c, dir, A1), dir)).out).toBe("");

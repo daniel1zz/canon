@@ -4,7 +4,7 @@ import { readRuntime } from "../../kernel/agent.ts";
 import { readFileSync, realpathSync } from "node:fs";
 import { defineCommand } from "citty";
 import { entry, EXIT, fail, json, must, RUNTIME_ARG, say, type DomainCommands } from "../../invocation/command.ts";
-import { git } from "../../kernel/git.ts";
+import { toplevel } from "../../kernel/git.ts";
 import { changedFiles, claimedWorktrees, leftOut, snapshotKey, snapshots, takeSnapshot } from "./snapshot.ts";
 
 /** `canon snapshot take` (the PreToolUse hook, BR-2182) and `canon snapshot list` (BR-2184). */
@@ -76,7 +76,7 @@ const list = defineCommand({
   meta: { description: "This worktree's snapshots of uncommitted work, newest first, with the files each holds and how to get a file back" },
   args: { json: { type: "boolean" } },
   run({ args }) {
-    const top = git(process.cwd(), "rev-parse", "--show-toplevel");
+    const top = toplevel(process.cwd());
     if (!top.ok) fail(top.error);
     const root = top.value;
     const all = snapshots(root, snapshotKey(root)).map((s) => ({ ...s, files: changedFiles(root, s), leftOut: leftOut(root, s) ?? null }));

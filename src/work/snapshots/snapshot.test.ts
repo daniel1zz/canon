@@ -97,6 +97,17 @@ describe("taking a snapshot", () => {
     expect(snapshots(root, snapshotKey(root))).toHaveLength(1);
   });
 
+  test("BR-2182 #281: from inside .git, take snapshots the work tree and list shows its snapshots, as from the work tree root", () => {
+    const root = project();
+    const logs = join(root, ".git", "canon", "logs");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(root, "app.txt"), "x\n");
+    const ref = taken(logs).ref;
+    expect(show(root, `${ref}:app.txt`)).toEqual({ ok: true, value: "x" });
+    const listed = canon(logs, undefined, "snapshot", "list", "--json");
+    expect([listed.code, listed.err, (JSON.parse(listed.out) as { ref: string }[]).map((s) => s.ref)]).toEqual([0, "", [ref]]);
+  });
+
   test("BR-2182: a deleted tracked file is absent from the snapshot", () => {
     const root = project();
     writeFileSync(join(root, "b.txt"), "b\n");

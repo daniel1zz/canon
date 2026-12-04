@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { git, gitEnv, LFS_HINT } from "./git.ts";
+import { git, gitEnv, LFS_HINT, toplevel } from "./git.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -42,4 +42,20 @@ test("BR-2022: a git command in a directory that is gone fails as a result namin
   const r = git(gone, "status", "--porcelain");
   expect(r.ok).toBe(false);
   if (!r.ok) expect(r.error).toEqual({ code: "io", message: `git status --porcelain: ${gone} does not exist` });
+});
+
+test("#281: toplevel from inside the git directory finds the work tree that directory belongs to; a bare repository keeps git's error", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "canon-toplevel-"))); dirs.push(base);
+  const repo = join(base, "repo");
+  mkdirSync(repo);
+  for (const args of [["init", "-q", "-b", "main"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], ["worktree", "add", "-q", "-b", "w", join(base, "wt")]]) expect(git(repo, ...args).ok).toBe(true);
+  const logs = join(repo, ".git", "canon", "logs");
+  mkdirSync(logs, { recursive: true });
+  const linkedLogs = join(repo, ".git", "worktrees", "wt", "logs");
+  mkdirSync(linkedLogs, { recursive: true });
+  const at = (cwd: string) => { const r = toplevel(cwd); return r.ok ? r.value : r.error.message; };
+  expect([at(repo), at(join(repo, ".git")), at(logs), at(join(base, "wt")), at(join(repo, ".git", "worktrees", "wt")), at(linkedLogs)]).toEqual([repo, repo, repo, join(base, "wt"), join(base, "wt"), join(base, "wt")]);
+  const bare = join(base, "bare.git");
+  expect(git(base, "init", "-q", "--bare", bare).ok).toBe(true);
+  expect(at(bare)).toContain("fatal: this operation must be run in a work tree");
 });

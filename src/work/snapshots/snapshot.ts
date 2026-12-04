@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
-import { git, gitEnv } from "../../kernel/git.ts";
+import { git, gitEnv, toplevel } from "../../kernel/git.ts";
 import { CoordDb } from "../db.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
 
@@ -41,7 +41,7 @@ const who = { GIT_AUTHOR_NAME: "canon", GIT_AUTHOR_EMAIL: "canon@localhost", GIT
  * again and the worktree's index and files are never touched.
  */
 export function takeSnapshot(cwd: string, now: Date = new Date()): Result<TakeOutcome> {
-  const top = git(cwd, "rev-parse", "--show-toplevel");
+  const top = toplevel(cwd);
   if (!top.ok) return ok({ kind: "none", why: "not a git worktree" });
   const root = top.value;
   if (!existsSync(join(root, "canon", "config.yaml"))) return ok({ kind: "none", why: "not a canon project" });

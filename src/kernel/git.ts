@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, renameSync, rmSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { err, ok, type Result } from "./result.ts";
 
@@ -46,8 +46,35 @@ export function gitEnv(cwd: string, env: Readonly<Record<string, string>>, ...ar
   return ok(r.stdout.toString().trim());
 }
 
+/**
+ * The root of the work tree `cwd` belongs to. Inside the git directory (`.git/canon/logs`, or a linked worktree's
+ * `.git/worktrees/<name>`) git refuses `--show-toplevel`, so the root is found from the git directory instead: a linked
+ * worktree's gitdir names its `.git` file, the common dir belongs to the primary checkout. Either way the answer is the
+ * one `--show-toplevel` gives from inside that work tree (#281). A bare repository has no work tree and keeps git's error.
+ */
 export function toplevel(cwd: string): Result<string> {
-  return git(cwd, "rev-parse", "--show-toplevel");
+  const top = git(cwd, "rev-parse", "--show-toplevel");
+  if (top.ok) return top;
+  const inside = git(cwd, "rev-parse", "--is-inside-git-dir");
+  if (!inside.ok || inside.value !== "true") return top;
+  const dir = git(cwd, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir");
+  if (!dir.ok) return top;
+  const [gitDir, common] = dir.value.split("\n");
+  if (gitDir === undefined || common === undefined) return top;
+  let root: string | undefined;
+  if (gitDir !== common) {
+    // reason: a linked worktree's gitdir holds the path of its `.git` file, whose directory is the worktree root
+    try { root = dirname(readFileSync(join(gitDir, "gitdir"), "utf8").trim()); } catch { return top; }
+  } else {
+    const list = git(cwd, "worktree", "list", "--porcelain");
+    if (!list.ok) return top;
+    const first = list.value.split("\n\n")[0]?.split("\n") ?? [];
+    if (first.includes("bare")) return top;
+    root = first.find((l) => l.startsWith("worktree "))?.slice(9);
+  }
+  if (root === undefined || !existsSync(root)) return top;
+  const resolved = git(root, "rev-parse", "--show-toplevel");
+  return resolved.ok ? resolved : top;
 }
 
 export interface WorktreeInfo {
