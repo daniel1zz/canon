@@ -152,10 +152,29 @@ export function start(ws: Workspace, target: { change: string } | { title: strin
     slug = slugify(target.title);
     fresh = true;
   }
-  const branch = existing?.branch ?? (slug ? `change/${changeId}-${slug}` : `change/${changeId}`).slice(0, 80);
   const path = existing?.worktree ?? join(worktreesDir(ws), changeId);
+  // reason: a change on main resumes on the branch it already has, not on one named from main's title now: stop --release
+  // removes the worktree, and a title changed on main since would start a second branch from main (BR-2038, BR-2025)
+  let resumed: string | undefined;
+  if (!existing && !fresh) {
+    const own = branchesOf(ws, changeId);
+    if (!own.ok) return own;
+    if (own.value.length > 1) {
+      // reason: the worktree the claim and handoff name, when it is still there, says which branch is this change's (BR-2038)
+      const wts = listWorktreesLocked(ws.primary);
+      if (!wts.ok) return wts;
+      const at = wts.value.find((w) => w.path === path)?.branch;
+      if (at && own.value.includes(at)) own.value.splice(0, own.value.length, at);
+    }
+    if (own.value.length > 1) {
+      ws.db.event(ws.actor, "start.refuse", changeId, { reason: "ambiguous", branches: own.value });
+      return err("invalid", `${changeId} has more than one branch (${own.value.join(", ")}); remove the stray ones with \`canon work drop\` first`);
+    }
+    resumed = own.value[0];
+  }
+  const branch = existing?.branch ?? resumed ?? (slug ? `change/${changeId}-${slug}` : `change/${changeId}`).slice(0, 80);
 
-  const started = startWorkspace(ws, { subject: changeId, branch, path, existing: existing !== undefined, ...(fresh && "title" in target ? { document: target } : {}) }, say);
+  const started = startWorkspace(ws, { subject: changeId, branch, path, existing: existing !== undefined || resumed !== undefined, ...(fresh && "title" in target ? { document: target } : {}) }, say);
   // reason: the start goes ahead first; the owed findings are said after it, never instead of it (BR-2530)
   // reason: a change that settles findings takes them over: each counts as handed to it, so the agenda leaves them out (BR-2530, BR-2583)
   if (started.ok && opts.settles && opts.settles.length > 0) {
@@ -310,10 +329,17 @@ export function mainCorpus(ws: Workspace): Result<Corpus> {
  * branch's worktree when it has one, else from the branch itself. Undefined when no such branch exists; more
  * than one is refused, since canon cannot tell which holds the work.
  */
-export function changeOffMain(ws: Workspace, id: string): Result<{ doc: Change; branch: string; worktree: string | undefined } | undefined> {
+/** The local branches of change `id`: `change/<id>` and `change/<id>-*` (BR-2107, BR-2293). */
+function branchesOf(ws: Workspace, id: string): Result<string[]> {
   const refs = git(ws.primary, "for-each-ref", "--format=%(refname:short)", "refs/heads/change/");
   if (!refs.ok) return refs;
-  const branches = refs.value.split("\n").filter((b) => b === `change/${id}` || b.startsWith(`change/${id}-`));
+  return ok(refs.value.split("\n").filter((b) => b === `change/${id}` || b.startsWith(`change/${id}-`)));
+}
+
+export function changeOffMain(ws: Workspace, id: string): Result<{ doc: Change; branch: string; worktree: string | undefined } | undefined> {
+  const found = branchesOf(ws, id);
+  if (!found.ok) return found;
+  const branches = found.value;
   if (branches.length === 0) return ok(undefined);
   if (branches.length > 1) return err("invalid", `${id} has more than one branch (${branches.join(", ")}); remove the stray ones with \`canon work drop\` first`);
   const branch = branches[0]!;

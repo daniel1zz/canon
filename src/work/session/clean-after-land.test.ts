@@ -1,12 +1,12 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { land } from "../land/land.ts";
 import { renderAfterLandAll, waitAfterLand } from "../hooks/after-land.ts";
 import { FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
 import { git } from "../../kernel/git.ts";
 import { handoffs } from "./handoffs.ts";
-import { start } from "./session.ts";
+import { start, stop } from "./session.ts";
 import { CLEAN_AFTER_LAND_ENV, cleanAfterLanding } from "./clean-after-land.ts";
 
 // reason: the stop --release cases spawn the CLI, which under load can take seconds per run (C-111)
@@ -200,5 +200,56 @@ describe("stop --release removes the stopped change's worktree and keeps its bra
     expect(said).toEqual([`removed ${s.worktree}; its branch is kept, and canon work start ${s.change} checks it out again`]);
     expect(existsSync(s.worktree)).toBe(false);
     expect(sh(root, "rev-parse", s.branch)).toBe(s.tip);
+  });
+});
+
+/** A change written on main, as a planned change is, with the given title. */
+function onMain(root: string, id: string, title: string) {
+  mkdirSync(join(root, "canon/changes"), { recursive: true });
+  writeFileSync(join(root, `canon/changes/${id}.md`), `---\nid: ${id}\ntitle: ${title}\nstatus: open\n---\n## 为什么\n\nPlanned.\n`);
+  sh(root, "add", "-A");
+  sh(root, "commit", "-qm", `plan ${id}: ${title}`);
+}
+
+describe("a change on main resumes on the branch it has (BR-2038, BR-2025)", () => {
+  test("BR-2038: released with its worktree removed, then retitled on main: canon work start checks out its original branch with its commits", () => {
+    const root = project();
+    onMain(root, "C-1", "Old title");
+    const first = start(ws(root), { change: "C-1" }, quiet);
+    if (!first.ok) throw new Error(first.error.message);
+    const s = first.value;
+    expect(s.branch).toBe("change/C-1-old-title");
+    writeFileSync(join(s.worktree, "work.txt"), "done so far\n");
+    sh(s.worktree, "add", "work.txt");
+    sh(s.worktree, "commit", "-qm", "work so far");
+    const tip = sh(s.worktree, "rev-parse", "HEAD");
+    expect(work(s.worktree, "stop", "--reason", "partial", "--release", "--next", "go on").code).toBe(0);
+    expect(existsSync(s.worktree)).toBe(false);
+    onMain(root, "C-1", "New title");
+    const again = start(ws(root), { change: "C-1" }, quiet);
+    if (!again.ok) throw new Error(again.error.message);
+    expect(again.value.branch).toBe("change/C-1-old-title");
+    expect(sh(again.value.worktree, "rev-parse", "HEAD")).toBe(tip);
+    expect(readFileSync(join(again.value.worktree, "work.txt"), "utf8")).toBe("done so far\n");
+    expect(hasBranch(root, "change/C-1-new-title")).toBe(false);
+  });
+
+  test("BR-2038, BR-2293: with two branches of the change and no worktree to tell them apart, start refuses with exit 2 naming both; with its worktree still there, start takes that one's branch", () => {
+    const root = project();
+    onMain(root, "C-1", "Old title");
+    const first = start(ws(root), { change: "C-1" }, quiet);
+    if (!first.ok) throw new Error(first.error.message);
+    sh(root, "branch", "change/C-1-stray", "main");
+    // released without removing the worktree: the worktree the claim named says which branch is the change's
+    expect(stop(ws(first.value.worktree), "go on", undefined, true, { reason: "partial" }).ok).toBe(true);
+    const kept = start(ws(root), { change: "C-1" }, quiet);
+    if (!kept.ok) throw new Error(kept.error.message);
+    expect(kept.value.branch).toBe("change/C-1-old-title");
+    expect(stop(ws(first.value.worktree), "go on", undefined, true, { reason: "partial" }).ok).toBe(true);
+    sh(root, "worktree", "remove", first.value.worktree);
+    const r = work(root, "start", "C-1");
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("C-1 has more than one branch (change/C-1-old-title, change/C-1-stray)");
+    expect(existsSync(first.value.worktree)).toBe(false);
   });
 });
