@@ -2,7 +2,8 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
+import { FAST, project, quiet, sh, startNew, waitFor, ws } from "../testkit.ts";
+import { enqueue, finishEntry, tryTurn } from "./queue/queue.ts";
 import { land } from "./land.ts";
 import { approvalOf, gateRefusal } from "./owner-gate.ts";
 import { agenda, dueList, type Readings } from "../reminders/agenda.ts";
@@ -80,6 +81,27 @@ test("BR-2616: land --finish waits for the owner's latest approve answer; the re
   expect(await land(ws(f.worktree, "agent:s1"), FAST, quiet)).toMatchObject({ kind: "landed", finished: false });
   answered(f.root, `approve ${f.change}: 设计稿?`, "可以。", { by: "agent:s1", relayed: "可以。", witness: "match" });
   expect(await finish(f.worktree)).toMatchObject({ kind: "landed", finished: true });
+});
+
+test("BR-2616: an approval the owner revokes while the landing waits in the queue refuses it at its turn, main unchanged; one not revoked lands", async () => {
+  for (const revoke of [true, false]) {
+    const f = gated();
+    answered(f.root, `approve ${f.change}: 设计稿?`, "批准");
+    const other = ws(f.root, "agent:b");
+    const ahead = enqueue(other.db, "/elsewhere", "C-99", "agent:b");
+    expect(tryTurn(other.db, ahead).mine).toBe(true);
+    const pending = land(ws(f.worktree, "agent:s1"), { ...FAST, finish: true, timeoutMs: 60_000 }, quiet);
+    await waitFor("waiting change", () => !!other.db.db.query("SELECT 1 FROM queue WHERE worktree=? AND state='waiting'").get(f.worktree));
+    if (revoke) answered(f.root, `approve ${f.change}: 设计稿?`, "不批准");
+    const before = sh(f.root, "rev-parse", "main");
+    finishEntry(other.db, ahead, "landed", "ok");
+    const r = await pending;
+    if (revoke) {
+      expect(r).toMatchObject({ kind: "refused", reason: "owner-gate" });
+      expect(r.kind === "refused" && r.message).toContain('answered "不批准"');
+      expect(sh(f.root, "rev-parse", "main")).toBe(before);
+    } else expect(r).toMatchObject({ kind: "landed", finished: true });
+  }
 });
 
 test("BR-2616: an approval is one of 批准 同意 可以 是 yes, any case, trimmed and without trailing punctuation; only a question naming the whole id counts", () => {

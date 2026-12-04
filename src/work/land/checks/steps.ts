@@ -1,6 +1,8 @@
 import { checkDocuments } from "../repeat.ts";
 import { hasLessons, LESSONS_SECTION } from "../../../knowledge/documents/templates.ts";
 import { metaAt } from "../../execution/landing.ts";
+import { approvalOf, gateRefusal } from "../owner-gate.ts";
+import { isWorker } from "../../delegation/worker.ts";
 import { runSelectCommand } from "../../verify/select-command.ts";
 import { crossTests } from "./cross-tests.ts";
 import { ok } from "../../../kernel/result.ts";
@@ -244,14 +246,19 @@ function checkTree(ws: Workspace, say: Say, v: Pick<ChangeInput, "wt" | "main" |
   // reason: which checks refuse comes from main's landed config, never the change's own tree, so a change cannot relax them for itself (BR-2641, BR-2074)
   const policy = checkPolicyOf(configAt(ws, v.main), v.wt);
   if (!policy.ok) return { ok: false, reason: "config", message: `canon/config.yaml on ${v.main}: ${policy.error.message}` };
+  const changed = git(v.wt, "-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=AM", v.base, v.head, "--", "canon/changes");
+  if (!changed.ok) return { ok: false, reason: "environment", message: changed.error.message };
+  const paths = new Set(changed.value.split("\n"));
+  // reason: the changes this landing closes, judged again at its turn: main's policy or the owner's answer may have changed while it waited (BR-2641, BR-2616, #325, #301)
+  const closing = tree.read.corpus.docs.filter((doc): doc is Change => doc.kind === "change" && doc.status === "done" && !doc.chore && paths.has(doc.path) && metaAt(v.wt, v.base, doc.path)?.status !== "done");
   if (policy.value.lessons === "refuse") {
-    const changed = git(v.wt, "-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=AM", v.base, v.head, "--", "canon/changes");
-    if (!changed.ok) return { ok: false, reason: "environment", message: changed.error.message };
-    const paths = new Set(changed.value.split("\n"));
-    for (const doc of tree.read.corpus.docs) {
-      if (doc.kind !== "change" || doc.status !== "done" || doc.chore || !paths.has(doc.path) || hasLessons(doc.body)) continue;
-      if (metaAt(v.wt, v.base, doc.path)?.status !== "done") return { ok: false, reason: "lessons", message: `${doc.id} has no filled ${LESSONS_SECTION} section and main now requires one; record its lessons or 无, commit, then land --finish again` };
-    }
+    const empty = closing.find((doc) => !hasLessons(doc.body));
+    if (empty) return { ok: false, reason: "lessons", message: `${empty.id} has no filled ${LESSONS_SECTION} section and main now requires one; record its lessons or 无, commit, then land --finish again` };
+  }
+  for (const doc of closing) {
+    if (doc.ownerGate === undefined) continue;
+    const approval = approvalOf(ws.db, doc.id, doc.ownerGate);
+    if (!approval.approved) return { ok: false, reason: "owner-gate", message: gateRefusal(doc.id, doc.ownerGate, approval, isWorker(ws.actor)) };
   }
   const input = { root: v.wt, ...tree.read, testFiles: tree.tests, reports: tree.reports, branchChanges: tree.onBranches, backlogBase: new Set(tree.listed.map((e) => e.id)), architecture: { refs: [v.base], since: v.base }, checkPolicy: policy.value };
   const findings = check(input);
