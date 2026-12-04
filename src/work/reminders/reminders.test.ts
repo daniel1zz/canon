@@ -606,7 +606,7 @@ test("BR-2684: landing-stalled reaches watch after two hours without main progre
   expect(out.filter((line) => line === "resolved: landing-stalled")).toHaveLength(1);
 });
 
-test("#346: a finding whose text the agenda clips points at canon finding show for the full text; one that fits does not", () => {
+test("BR-2687 #346: a finding whose text the agenda clips points at canon finding show for the full text; one that fits does not", () => {
   const base = { identity: "x", criterion: "contradiction", ids: ["BR-1"], docs: ["BR-1"], change: null, event: 1, sha: null, openedAt: minutesAgo(5), tier: "A" };
   const long = findingItem({ ...base, id: 41, text: `${"很长的意见文字".repeat(30)}结尾` });
   expect(long.summary).toEndWith("… (full: canon finding show 41)");

@@ -36,7 +36,7 @@ function opened() {
 }
 
 describe("canon finding show (#346)", () => {
-  test("prints the full text, the named ids, each attached document with its file on main, the change and event it came from, and open", () => {
+  test("BR-2687: prints the full text, the named ids, each attached document with its file on main, the change and event it came from, and open", () => {
     const { root, n, event, sha } = opened();
     const r = canon(root, "finding", "show", String(n));
     expect([r.code, r.err]).toEqual([0, ""]);
@@ -52,7 +52,7 @@ describe("canon finding show (#346)", () => {
     expect(canon(root, "finding", "show", `#${n}`).out).toBe(r.out);
   });
 
-  test("--json gives the same fields; a closed finding shows how, by what and why", () => {
+  test("BR-2687: --json gives the same fields; a closed finding shows how, by what and why", () => {
     const { root, n, event, sha } = opened();
     expect(canon(root, "finding", "tier", String(n), "A", "--reason", "the session settles it").code).toBe(0);
     writeFileSync(join(root, `canon/rules/billing/${BR(1)}.md`), RULE.replace("三天", "五天"));
@@ -88,7 +88,7 @@ describe("canon finding show (#346)", () => {
     expect(text.out).toContain("tier: A (the session settles it)\n");
   });
 
-  test("an unknown number exits 3; a number that is not a positive whole number exits 2", () => {
+  test("BR-2687: an unknown number exits 3; a number that is not a positive whole number exits 2", () => {
     const { root, n } = opened();
     const missing = canon(root, "finding", "show", String(n + 99));
     expect([missing.code, missing.err.includes(`#${n + 99} does not exist`), missing.out]).toEqual([3, true, ""]);
