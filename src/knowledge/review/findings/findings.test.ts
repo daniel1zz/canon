@@ -9,7 +9,7 @@ import { FAST, project, reviewLandings, sh, startNew, ws } from "../../../work/t
 import { amendFinding, closeFinding, renderClosed } from "./close.ts";
 import { APPROVE, REJECT, advise, askOwner, callerOf, isWorker, setTier, type Caller } from "./tier.ts";
 import { ask, withdraw } from "../../../work/humans/questions.ts";
-import { closeRetired, findingOf, identityOf, namedIds, openFindings, quotedSpans, recordFindings, renderFinding, type Finding } from "./findings.ts";
+import { closeRetired, findingOf, identityOf, namedIds, openFindings, quotedSpans, readmesOf, recordFindings, renderFinding, type Finding, type Readmes } from "./findings.ts";
 
 // Ids are built at run time so this file names no real document (canon check reads ids in test files).
 const id = (prefix: string, n: number) => [prefix, n].join("-");
@@ -128,6 +128,32 @@ describe("recording findings", () => {
     const reopened = ws(root).db;
     expect(openFindings(reopened, reviewed)[0]?.docs).toEqual([...reviewed, decision]);
     reopened.close();
+  });
+
+  test("BR-2434 #300: a contradiction or business overlap also attaches its named rules' domain READMEs and the READMEs its text names; other criteria do not", () => {
+    const readmes: Readmes = {
+      rules: new Map([[BR(1), "billing"], [BR(7), "app/entry"]]),
+      domains: [
+        { name: "billing", path: "canon/rules/billing/README.md" },
+        { name: "app/entry", path: "canon/rules/app/entry/README.md" },
+        { name: "entry", path: "canon/rules/entry/README.md" },
+        { name: "shop", path: "canon/rules/shop/README.md" },
+      ],
+    };
+    expect(readmesOf(`${BR(7)} 和 app/entry README 相反`, [BR(7)], readmes)).toEqual(["canon/rules/app/entry/README.md"]);
+    expect(readmesOf("shop/README.md 和 canon/rules/billing/README.md 重叠", [], readmes)).toEqual(["canon/rules/billing/README.md", "canon/rules/shop/README.md"]);
+    const db = ws(project()).db;
+    const event = db.event("agent:x", "review.test", null, {});
+    const r = recordFindings(db, {
+      findings: [f("contradiction", `${BR(1)} 和 shop README 的「三天」矛盾`), f("business-overlap", `${BR(7)} 的业务和「退款」重叠`), f("untestable", `${BR(1)} 的「尽快」无法测试`)],
+      reviewed: [BR(1)], change: null, event, sha: null, readmes,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(openFindings(db).map((x) => [x.criterion, x.ids, x.docs])).toEqual([
+      ["contradiction", [BR(1)], [BR(1), "canon/rules/billing/README.md", "canon/rules/shop/README.md"]],
+      ["business-overlap", [BR(7)], [BR(7), "canon/rules/app/entry/README.md"]],
+      ["untestable", [BR(1)], [BR(1)]],
+    ]);
   });
 
   test("BR-2434: the same identity is recorded once while open, with new documents added; after it closes it is recorded anew", () => {
@@ -327,6 +353,28 @@ describe("canon finding close (BR-2453)", () => {
     const over2 = r2.value.opened[0]!;
     const byQuote = closeFinding(db, input(root, over2, { spurious: "主 checkout 签出 main，细节见规则。", reason: "the overview already says so" }));
     expect(byQuote.ok && byQuote.value).toEqual({ id: over2, how: "spurious", by: "canon/architecture.md" });
+  });
+
+  test("BR-2453 #300: a contradiction whose wrong side is its rule's domain README is closed by the commit fixing the README; an unrelated commit is still refused", () => {
+    const root = billing();
+    const db = ws(root).db;
+    const readmes: Readmes = { rules: new Map([[BR(1), "billing"]]), domains: [{ name: "billing", path: "canon/rules/billing/README.md" }] };
+    const r = recordFindings(db, { findings: [f("contradiction", `${BR(1)} 写「三天」，billing README 写「五天」，两者相反`)], reviewed: [], change: id("C", 9), event: db.event("agent:x", "review.block", id("C", 9), {}), sha: sh(root, "rev-parse", "main"), readmes });
+    if (!r.ok) throw new Error(r.error.message);
+    const n = r.value.opened[0]!;
+    const commit = (file: string, text: string) => {
+      writeFileSync(join(root, file), text);
+      sh(root, "add", "-A");
+      sh(root, "commit", "-qm", file);
+      return sh(root, "rev-parse", "HEAD");
+    };
+    expect(canon(root, "finding", "tier", String(n), "A", "--reason", "the README must follow the rule").code).toBe(0);
+    const code = commit("src/billing/a.ts", "x\n");
+    const unrelated = canon(root, "finding", "close", String(n), "--fixed", code, "--reason", "code only");
+    expect([unrelated.code, unrelated.err.includes("changes none")]).toEqual([1, true]);
+    const fix = commit("canon/rules/billing/README.md", "---\ncode: [src/billing]\n---\n# billing\n\n退款三天。\n\n## 术语\n\n- **退款**：钱退回\n\n## 业务\n\n- **x**：y\n");
+    const closed = canon(root, "finding", "close", String(n), "--fixed", fix, "--reason", "the README now follows the rule");
+    expect([closed.code, closed.out.trim()]).toEqual([0, `closed review finding #${n}: fixed by ${fix.slice(0, 9)}`]);
   });
 
   test("BR-2453: --spurious closes with a quote of 8 or more characters found word for word in one of its documents on main, across a line break; 7 or not there is refused", () => {

@@ -94,7 +94,38 @@ export function sameDocsOpen(db: CoordDb, id: number): number[] {
     .map((r) => r.id);
 }
 
-export function recordFindings(db: CoordDb, input: { readonly findings: readonly Finding[]; readonly reviewed: readonly string[]; readonly change: string | null; readonly event: number; readonly sha: string | null }): Result<Recorded> {
+/** Where the domain READMEs of the reviewed tree are: a contradiction or business overlap may be wrong in one of them (BR-2434, #300). */
+export interface Readmes {
+  /** Each rule's id and the name of its domain. */
+  readonly rules: ReadonlyMap<string, string>;
+  /** Each domain's name and the path of its README. */
+  readonly domains: readonly { readonly name: string; readonly path: string }[];
+}
+
+/** The criteria whose wrong side may be a domain README rather than a rule (BR-2434, #300). */
+const README_CRITERIA: readonly string[] = ["contradiction", "business-overlap"];
+
+const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The domain READMEs a contradiction or business overlap is also attached to (BR-2434, #300): the README of each named
+ * rule's domain, and each README its text names by path or as `<domain> README`; sorted.
+ */
+export function readmesOf(text: string, ids: readonly string[], readmes: Readmes): string[] {
+  const out = new Set<string>();
+  for (const id of ids) {
+    const domain = readmes.rules.get(id);
+    const path = domain === undefined ? undefined : readmes.domains.find((d) => d.name === domain)?.path;
+    if (path !== undefined) out.add(path);
+  }
+  for (const d of readmes.domains) {
+    // reason: `entry README` inside `app/entry README` names app/entry, not a top-level entry domain
+    if (text.includes(d.path) || new RegExp(`(?<![\\w/-])${escape(d.name)}(?:/README\\.md|\\s*README)`).test(text)) out.add(d.path);
+  }
+  return [...out].sort();
+}
+
+export function recordFindings(db: CoordDb, input: { readonly findings: readonly Finding[]; readonly reviewed: readonly string[]; readonly change: string | null; readonly event: number; readonly sha: string | null; readonly readmes?: Readmes }): Result<Recorded> {
   const blocking = input.findings.filter((f) => f.criterion !== "note");
   // reason: a finding with nowhere to be shown would be recorded and never seen; fail loud instead (BR-2434)
   const homeless = blocking.find((f) => namedIds(f.text).length === 0 && input.reviewed.length === 0);
@@ -105,7 +136,10 @@ export function recordFindings(db: CoordDb, input: { readonly findings: readonly
     for (const f of blocking) {
       const identity = identityOf(f);
       const ids = namedIds(f.text);
-      const docs = ids.length > 0 && f.criterion !== "duplication" ? ids : [...new Set([...ids, ...input.reviewed])].sort();
+      const named = ids.length > 0 && f.criterion !== "duplication" ? ids : [...new Set([...ids, ...input.reviewed])].sort();
+      // reason: when the README is the side that is wrong, the commit fixing it must be able to close the finding (BR-2434, BR-2453, #300)
+      const readmes = input.readmes && README_CRITERIA.includes(f.criterion) ? readmesOf(f.text, ids, input.readmes) : [];
+      const docs = readmes.length > 0 ? [...new Set([...named, ...readmes])].sort() : named;
       const open = db.db.query<{ id: number; docs: string }, [string]>("SELECT id, docs FROM review_findings WHERE identity = ? AND closed_at IS NULL").get(identity);
       if (open) {
         const merged = [...new Set([...(JSON.parse(open.docs) as string[]), ...docs])].sort();

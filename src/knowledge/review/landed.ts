@@ -14,7 +14,7 @@ import { reviewTree } from "../../work/land/checks/review-tree.ts";
 import { architectureOf, couldNotRun, duplicateReviewPrompt, reviewScope, reviewSettingsOn, standingTouched, type ReviewSettings } from "../../work/land/checks/review-scope.ts";
 import { docsKey, passedDocs, passedReview, reviewKey } from "../../work/land/checks/review-reuse.ts";
 import { landedSince } from "../../work/land/checks/landed-since.ts";
-import { findingOf, recordFindings, sameDocsOpen } from "./findings/findings.ts";
+import { findingOf, recordFindings, sameDocsOpen, type Readmes } from "./findings/findings.ts";
 import { judgeLandedWording, landedWordingQuestions } from "./landed-wording.ts";
 
 /**
@@ -86,6 +86,8 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
   const docIds = [...changedDocs.map((d) => d.id), ...deleted.map((d) => d.id)];
   // reason: a finding naming no document is attached to every reviewed one; a review of README text only has its domains (BR-2434)
   const attachTo = docIds.length > 0 ? docIds : readmes;
+  // reason: a contradiction or business overlap whose wrong side is a README is closed by the commit fixing that README (BR-2434, #300)
+  const readmeMap: Readmes = { rules: new Map(read.corpus.docs.flatMap((d) => (d.kind === "rule" ? [[d.id, d.domain] as const] : []))), domains: read.corpus.domains.map((d) => ({ name: d.name, path: d.path })) };
   let rulePrompts: readonly string[] = [];
   let runRule: (() => Promise<Result<unknown>>) | undefined;
   if (reviewed.length > 0) {
@@ -155,7 +157,7 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
         if (!r.ok) return err("io", couldNotRun("rule", r.error.message, at.value, job.reviewer ?? base, job.reviewer ? "main" : "before"));
         // reason: incremental reviews keep the earlier passing notes (BR-2145).
         const verdict = onlyChangedBlock(incremental && usable ? { verdict: r.value.verdict, findings: [...usable.findings, ...r.value.findings] } : r.value, new Set(docIds));
-        return settle(ws, job, say, verdict, attachTo, "rule", { ...common, docs_hash, ...(incremental ? { incremental } : { hash }) });
+        return settle(ws, job, say, verdict, attachTo, readmeMap, "rule", { ...common, docs_hash, ...(incremental ? { incremental } : { hash }) });
       }
       return ok(undefined);
     };
@@ -184,7 +186,7 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
     // reason: through runReviews so the call takes one of the slots shared with the reviews running at once (BR-2487)
     const v = await runReviews(reviewer, at.value, [duplicate], limits, 1);
     if (!v.ok) return err("io", couldNotRun("duplicate", v.error.message, at.value, job.reviewer ?? base, job.reviewer ? "main" : "before"));
-    const done = settle(ws, job, say, v.value, standing, "duplicate", { landed: job.landed, docs: standing, reviewed: standing, commit: head, base });
+    const done = settle(ws, job, say, v.value, standing, readmeMap, "duplicate", { landed: job.landed, docs: standing, reviewed: standing, commit: head, base });
     if (!done.ok) return done;
   }
   return ok(undefined);
@@ -194,14 +196,14 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
  * The end of one review: the review event written with every finding and the notes, then every blocking finding recorded as
  * an open finding on that event (BR-2442, BR-2434), each said in the log with how the main agent settles it (BR-2453, D-99).
  */
-function settle(ws: Workspace, job: LandedJob, say: Say, verdict: ReviewVerdict, attachTo: readonly string[], review: "rule" | "duplicate", detail: Record<string, unknown>): Result<readonly number[]> {
+function settle(ws: Workspace, job: LandedJob, say: Say, verdict: ReviewVerdict, attachTo: readonly string[], readmes: Readmes, review: "rule" | "duplicate", detail: Record<string, unknown>): Result<readonly number[]> {
   const findings = verdict.findings;
   const blocking = findings.filter((f) => findingOf(f).criterion !== "note");
   const notes = findings.filter((f) => findingOf(f).criterion === "note");
   // reason: an answer in the format before BR-2367 decides its own verdict; its findings name no criterion, so none is recorded (D-74)
   const kind = verdict.verdict === "block" ? "review.block" : "review.ok";
   const event = ws.db.event(ws.actor, kind, job.change, { review, ...detail, findings, notes });
-  const recorded = blocking.length > 0 ? recordFindings(ws.db, { findings: blocking.map(findingOf), reviewed: attachTo, change: job.change, event, sha: job.head }) : ok({ opened: [], existing: [] });
+  const recorded = blocking.length > 0 ? recordFindings(ws.db, { findings: blocking.map(findingOf), reviewed: attachTo, change: job.change, event, sha: job.head, readmes }) : ok({ opened: [], existing: [] });
   if (!recorded.ok) return err("invalid", `the ${review} review's findings could not be recorded: ${recorded.error.message}`);
   const ids = [...recorded.value.opened, ...recorded.value.existing];
   for (const f of blocking) say(`review finding: ${f}`);
