@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { isGone, processOf } from "../claims/liveness.ts";
 import { readings } from "../delegation/capacity.ts";
-import type { Machine } from "../session/load.ts";
+import { idlePercent, type Machine } from "../session/load.ts";
 import { machineDir, withMutex, type SlotDeps } from "./slot.ts";
 
 /**
@@ -19,6 +19,8 @@ export type StepKind = "test" | "land" | "floor" | "heavy-run";
 export interface LoadDeps extends Pick<SlotDeps, "dir" | "pollMs" | "now" | "self" | "gone" | "sleep"> {
   /** The machine's load and CPUs; undefined when the platform reports none (BR-2630: then the load condition holds). */
   readonly read: () => Machine | undefined;
+  /** The percent of CPU time idle over `ms`; undefined when it cannot be measured (D-183: then only the load counts). */
+  readonly idle: (ms: number) => Promise<number | undefined>;
   /** The least time between two steps leaving the queue (BR-2630: 60 s). */
   readonly intervalMs: number;
   /** The longest a waiting step stays silent when nothing changed (BR-2630: 5 min). */
@@ -33,9 +35,26 @@ export const machineLoad: LoadDeps = {
   gone: (p) => isGone(p),
   sleep: (ms) => Bun.sleep(ms),
   read: () => readings().machine,
+  idle: (ms) => idleNow(ms),
   intervalMs: 60_000,
   quietMs: 5 * 60_000,
 };
+
+/** How long the CPU's idle time is measured when the load is at the limit (D-183). */
+export const IDLE_SAMPLE_MS = 5000;
+
+/**
+ * The measured idle percent. Where CANON_MACHINE fakes the readings (BR-2526), CANON_MACHINE_IDLE fakes this one too, and
+ * without it the idle counts as not measured, so a test faking a busy load does not depend on the machine running it.
+ */
+export async function idleNow(ms: number, env: Readonly<Record<string, string | undefined>> = process.env): Promise<number | undefined> {
+  if ((env["CANON_MACHINE"] ?? "") === "") return idlePercent(ms);
+  const v = env["CANON_MACHINE_IDLE"];
+  if (v === undefined || v === "" || v === "none") return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 100) throw new Error(`CANON_MACHINE_IDLE=${JSON.stringify(v)} is not a percent from 0 to 100 or none`);
+  return n;
+}
 
 /** What a queue file says about a waiting step. */
 export interface LoadEntry {
@@ -57,6 +76,8 @@ export interface LoadRequest {
   readonly worktree: string;
   /** `heavy_max_load_per_cpu` of the repository that runs the step (BR-2665). */
   readonly perCpu: number;
+  /** `heavy_min_idle_percent` of the repository that runs the step; 0 measures nothing (BR-2665, D-183). */
+  readonly minIdle: number;
   readonly say: (line: string) => void;
   /** Turns true when the step is stopped while it waits. */
   readonly aborted: () => boolean;
@@ -117,12 +138,19 @@ function live(d: LoadDeps): LoadEntry[] {
 export const loadName = (e: Pick<LoadEntry, "subject" | "worktree">): string => `${e.subject}（${e.worktree}）`;
 
 /** The line a step says when it queues and when something changes (BR-2630). */
-export function loadLine(machine: Machine | undefined, perCpu: number, ahead: number): string {
-  const now = machine ? `5-minute load ${machine.load5.toFixed(1)} on ${machine.cpus} CPUs (limit ${perCpu * machine.cpus})` : "5-minute load unknown";
+export function loadLine(machine: Machine | undefined, perCpu: number, ahead: number, idle?: { readonly percent: number; readonly min: number }): string {
+  const cpu = idle ? `, CPU ${idle.percent.toFixed(0)}% idle (goes at ${idle.min}%)` : "";
+  const now = machine ? `5-minute load ${machine.load5.toFixed(1)} on ${machine.cpus} CPUs (limit ${perCpu * machine.cpus})${cpu}` : "5-minute load unknown";
   return `canon: waiting for the machine load: ${now}; ${ahead} step(s) ahead on this machine; the wait does not count toward test_timeout_minutes`;
 }
 
 export type Passed = "go" | "aborted";
+
+/** The load, limit and, when measured, the idle percent a `load.wait` or `load.start` event carries (BR-2630). */
+const measuredDetail = (machine: Machine | undefined, perCpu: number, idle: { readonly percent: number; readonly min: number } | undefined): Record<string, unknown> => ({
+  ...(machine ? { load: Math.round(machine.load5 * 10) / 10, cpus: machine.cpus, limit: perCpu * machine.cpus } : {}),
+  ...(idle ? { idle_percent: Math.round(idle.percent), min_idle_percent: idle.min } : {}),
+});
 
 /**
  * Passes the gate (BR-2630): goes at once when nobody waits, the load is under the limit and the last step left the queue
@@ -143,12 +171,16 @@ export async function passLoadGate(d: LoadDeps, req: LoadRequest): Promise<Resul
     let saidAt = 0;
     let armed = false;
     for (;;) {
+      const machine = d.read();
+      const limit = machine ? req.perCpu * machine.cpus : null;
+      // reason: compared unrounded, as BR-2526 and BR-2400 do; an unreadable load counts as under the limit (BR-2630)
+      const below = machine === undefined || machine.load5 < limit!;
+      // reason: the load average also counts threads that use no CPU (macOS); at the limit, measured idle CPU still lets a step go (D-183)
+      const measured = below || req.minIdle <= 0 ? undefined : await d.idle(IDLE_SAMPLE_MS);
+      const idle = measured === undefined ? undefined : { percent: measured, min: req.minIdle };
+      const under = below || (idle !== undefined && idle.percent >= idle.min);
       const step = await withMutex(d, () => {
         const queue = live(d);
-        const machine = d.read();
-        const limit = machine ? req.perCpu * machine.cpus : null;
-        // reason: compared unrounded, as BR-2526 and BR-2400 do; an unreadable load counts as under the limit (BR-2630)
-        const under = machine === undefined || machine.load5 < limit!;
         const last = lastRelease(d.dir);
         const spaced = last === undefined || d.now() - last >= d.intervalMs;
         if (!entry) {
@@ -168,7 +200,7 @@ export async function passLoadGate(d: LoadDeps, req: LoadRequest): Promise<Resul
         return { go: false as const, ahead: index, machine };
       });
       if (step.go) {
-        if (step.waited !== undefined) req.record("load.start", { kind: req.kind, waited_ms: step.waited, ...(step.machine ? { load: Math.round(step.machine.load5 * 10) / 10, cpus: step.machine.cpus, limit: req.perCpu * step.machine.cpus } : {}) });
+        if (step.waited !== undefined) req.record("load.start", { kind: req.kind, waited_ms: step.waited, ...measuredDetail(step.machine, req.perCpu, idle) });
         return ok("go");
       }
       // reason: a step ended by process.exit (a signal handler) must not leave its place in the queue behind (BR-2630)
@@ -177,9 +209,9 @@ export async function passLoadGate(d: LoadDeps, req: LoadRequest): Promise<Resul
         armed = true;
       }
       const sig = String(step.ahead);
-      if (said === "") req.record("load.wait", { kind: req.kind, ahead: step.ahead, ...(step.machine ? { load: Math.round(step.machine.load5 * 10) / 10, cpus: step.machine.cpus, limit: req.perCpu * step.machine.cpus } : {}) });
+      if (said === "") req.record("load.wait", { kind: req.kind, ahead: step.ahead, ...measuredDetail(step.machine, req.perCpu, idle) });
       if (sig !== said || d.now() - saidAt >= d.quietMs) {
-        req.say(loadLine(step.machine, req.perCpu, step.ahead));
+        req.say(loadLine(step.machine, req.perCpu, step.ahead, idle));
         said = sig;
         saidAt = d.now();
       }

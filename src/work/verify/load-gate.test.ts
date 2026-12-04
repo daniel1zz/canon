@@ -3,13 +3,14 @@ import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Machine } from "../session/load.ts";
-import { loadWaitsNow, passLoadGate, type LoadDeps, type LoadRequest } from "./load-gate.ts";
+import { idlePercent } from "../session/load.ts";
+import { idleNow, loadWaitsNow, passLoadGate, type LoadDeps, type LoadRequest } from "./load-gate.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "canon-load-"));
 
 /** A machine the tests drive: a clock that only moves when somebody sleeps, a load they set, and the pids the process table says are gone. */
 function world(dir: string) {
-  const w = { now: 1_000_000, load: 17 as number | undefined, dead: new Set<number>() };
+  const w = { now: 1_000_000, load: 17 as number | undefined, idle: undefined as number | undefined, idleCalls: 0, dead: new Set<number>() };
   const deps = (pid: number): LoadDeps => ({
     dir, pollMs: 100, intervalMs: 60_000, quietMs: 300_000,
     now: () => w.now,
@@ -18,6 +19,7 @@ function world(dir: string) {
     // reason: every sleep moves the shared clock, so the 60-second spacing is crossed without waiting for it
     sleep: async (ms) => { w.now += ms; await Bun.sleep(1); },
     read: (): Machine | undefined => (w.load === undefined ? undefined : { load5: w.load, cpus: 8 }),
+    idle: async () => { w.idleCalls++; return w.idle; },
   });
   return { w, deps };
 }
@@ -25,7 +27,7 @@ function world(dir: string) {
 function request(subject: string, over: Partial<LoadRequest> = {}) {
   const lines: string[] = [];
   const events: { kind: string; detail: Record<string, unknown> }[] = [];
-  const req: LoadRequest = { kind: "test", subject, worktree: `/wt/${subject}`, perCpu: 2, say: (l) => lines.push(l), aborted: () => false, record: (kind, detail) => events.push({ kind, detail }), ...over };
+  const req: LoadRequest = { kind: "test", subject, worktree: `/wt/${subject}`, perCpu: 2, minIdle: 25, say: (l) => lines.push(l), aborted: () => false, record: (kind, detail) => events.push({ kind, detail }), ...over };
   return { req, lines, events };
 }
 
@@ -219,5 +221,75 @@ describe("heavy steps wait for the machine load", () => {
     expect(waits.ok && waits.value.map((e) => e.worktree)).toEqual(["/repo-a.worktrees/C-9", "/repo-b.worktrees/C-9"]);
     w.load = 10;
     await Promise.all([one, two]);
+  });
+});
+
+describe("the load gate also measures idle CPU (D-183)", () => {
+  test("BR-2630 BR-2665: at a load of 17 on 8 CPUs (limit 16) with the CPU 40% idle, a step goes at once: no line, no event", async () => {
+    const dir = tmp();
+    const { w, deps } = world(dir);
+    w.load = 17;
+    w.idle = 40;
+    const a = request("C-9");
+    expect(await passLoadGate(deps(101), a.req)).toEqual({ ok: true, value: "go" });
+    expect(a.lines).toEqual([]);
+    expect(a.events).toEqual([]);
+    expect(names(dir)).toEqual([]);
+  });
+
+  test("BR-2630: at the limit with the CPU 10% idle a step waits and says the idle; it goes once the CPU is 30% idle, and the events carry the idle", async () => {
+    const dir = tmp();
+    const { w, deps } = world(dir);
+    w.load = 17;
+    w.idle = 10;
+    const a = request("C-9");
+    const pending = passLoadGate(deps(101), a.req);
+    await settle();
+    expect(a.lines[0]).toBe("canon: waiting for the machine load: 5-minute load 17.0 on 8 CPUs (limit 16), CPU 10% idle (goes at 25%); 0 step(s) ahead on this machine; the wait does not count toward test_timeout_minutes");
+    expect(a.events[0]).toEqual({ kind: "load.wait", detail: { kind: "test", ahead: 0, load: 17, cpus: 8, limit: 16, idle_percent: 10, min_idle_percent: 25 } });
+    w.idle = 30;
+    expect(await pending).toEqual({ ok: true, value: "go" });
+    expect(a.events[1]).toMatchObject({ kind: "load.start", detail: { load: 17, idle_percent: 30, min_idle_percent: 25 } });
+  });
+
+  test("BR-2630: under the limit the idle is not measured; heavy_min_idle_percent 0 never measures it, so only the load counts", async () => {
+    const dir = tmp();
+    const { w, deps } = world(dir);
+    w.load = 12;
+    w.idle = 90;
+    expect(await passLoadGate(deps(101), request("C-9").req)).toEqual({ ok: true, value: "go" });
+    expect(w.idleCalls).toBe(0);
+    w.load = 17;
+    const b = request("C-10", { minIdle: 0, aborted: () => true });
+    expect(await passLoadGate(deps(102), b.req)).toEqual({ ok: true, value: "aborted" });
+    expect(w.idleCalls).toBe(0);
+    expect(b.lines[0]).toContain("(limit 16); 0 step(s) ahead");
+  });
+
+  test("BR-2630: an idle that cannot be measured counts as busy at the limit: the step waits on the load alone", async () => {
+    const dir = tmp();
+    const { w, deps } = world(dir);
+    w.load = 17;
+    w.idle = undefined;
+    const a = request("C-9", { aborted: () => true });
+    expect(await passLoadGate(deps(101), a.req)).toEqual({ ok: true, value: "aborted" });
+    expect(w.idleCalls).toBeGreaterThan(0);
+    expect(a.lines[0]).toContain("(limit 16); 0 step(s) ahead");
+    expect(a.events[0]!.detail).not.toHaveProperty("idle_percent");
+  });
+
+  test("D-183: idlePercent is the idle share of the CPU time that passed between two readings; times that did not grow or cannot be read are not measured", async () => {
+    const readings = [{ idle: 1000, total: 4000 }, { idle: 1600, total: 6000 }];
+    expect(await idlePercent(5000, async () => {}, () => readings.shift())).toBe(30);
+    const same = { idle: 10, total: 100 };
+    expect(await idlePercent(5000, async () => {}, () => same)).toBeUndefined();
+    expect(await idlePercent(5000, async () => {}, () => undefined)).toBeUndefined();
+  });
+
+  test("BR-2630: with CANON_MACHINE faking the machine, CANON_MACHINE_IDLE fakes the idle; without it the idle is not measured; a bad value fails loudly", async () => {
+    expect(await idleNow(5000, { CANON_MACHINE: "normal,17,8", CANON_MACHINE_IDLE: "40" })).toBe(40);
+    expect(await idleNow(5000, { CANON_MACHINE: "normal,17,8" })).toBeUndefined();
+    expect(await idleNow(5000, { CANON_MACHINE: "normal,17,8", CANON_MACHINE_IDLE: "none" })).toBeUndefined();
+    await expect(idleNow(5000, { CANON_MACHINE: "normal,17,8", CANON_MACHINE_IDLE: "140" })).rejects.toThrow("CANON_MACHINE_IDLE");
   });
 });

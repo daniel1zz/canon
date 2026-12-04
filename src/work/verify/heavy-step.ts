@@ -51,7 +51,7 @@ export interface HeavyStep {
 export async function passHeavyStep(ws: Pick<Workspace, "db" | "actor" | "config">, step: HeavyStep, env: Readonly<Record<string, string | undefined>> = process.env): Promise<Result<Passed>> {
   if (insideHeavyStep(env)) return ok("go");
   return passLoadGate(step.deps ?? machineLoad, {
-    kind: step.kind, subject: step.subject, worktree: step.worktree, perCpu: ws.config.heavyMaxLoadPerCpu, say: step.say, aborted: step.aborted ?? (() => false),
+    kind: step.kind, subject: step.subject, worktree: step.worktree, perCpu: ws.config.heavyMaxLoadPerCpu, minIdle: ws.config.heavyMinIdlePercent, say: step.say, aborted: step.aborted ?? (() => false),
     record: (kind, detail) => void ws.db.event(ws.actor, kind, step.subject === "main" ? null : step.subject, detail),
   });
 }

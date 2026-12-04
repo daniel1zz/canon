@@ -135,7 +135,7 @@ describe("canon heavy run waits for the load and runs the command", () => {
   const dir = () => { const d = mkdtempSync(join(tmpdir(), "canon-heavy-")); roots.push(d); return d; };
   function loadWorld(d: string) {
     const w = { now: 5_000_000, load: 17 };
-    const deps: LoadDeps = { dir: d, pollMs: 50, intervalMs: 60_000, quietMs: 300_000, now: () => w.now, self: () => processOf(process.pid)!, gone: () => false, sleep: async (ms) => { w.now += ms; await Bun.sleep(1); }, read: () => ({ load5: w.load, cpus: 8 }) };
+    const deps: LoadDeps = { dir: d, pollMs: 50, intervalMs: 60_000, quietMs: 300_000, now: () => w.now, self: () => processOf(process.pid)!, gone: () => false, sleep: async (ms) => { w.now += ms; await Bun.sleep(1); }, read: () => ({ load5: w.load, cpus: 8 }), idle: async () => undefined };
     return { w, deps };
   }
 
@@ -175,7 +175,7 @@ describe("canon heavy run waits for the load and runs the command", () => {
     expect(r).toEqual({ ok: true, value: "go" });
     expect(deps.dir).toBeDefined();
     // the same step at a load over the limit waits when it is not nested
-    const waiting = passLoadGate({ ...deps, pollMs: 10 }, { kind: "heavy-run", subject: "C-9", worktree: root, perCpu: 2, say: () => {}, aborted: () => true, record: () => {} });
+    const waiting = passLoadGate({ ...deps, pollMs: 10 }, { kind: "heavy-run", subject: "C-9", worktree: root, perCpu: 2, minIdle: 25, say: () => {}, aborted: () => true, record: () => {} });
     expect(await waiting).toEqual({ ok: true, value: "aborted" });
   });
 

@@ -128,6 +128,20 @@ export const verifyKeys = {
     listed: 234,
     checked: 234,
   }),
+  heavyMinIdlePercent: configKey<number>({
+    key: "heavy_min_idle_percent",
+    local: true,
+    doc: "When the 5-minute load is at heavy_max_load_per_cpu's limit, a heavy step still goes if the CPU measured over 5 seconds is at least this percent idle: on macOS the load average also counts threads that use no CPU. 0 turns the measurement off, so only the load counts; default 25 (BR-2630, BR-2665, D-183).",
+    default: 25,
+    schema: { type: ["number", "null"], minimum: 0, maximum: 100, default: 25 },
+    read: (v) => (v === null ? ok(25) : typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100 ? ok(v) : err("invalid", "`heavy_min_idle_percent` must be a number from 0 to 100")),
+    flow: {
+      steps: ["test.run"],
+      role: TUNABLE,
+    },
+    listed: 234.5,
+    checked: 234.5,
+  }),
   heavyCommands: configKey<readonly string[]>({
     key: "heavy_commands",
     doc: "Regular expressions (JavaScript syntax) that recognise this project's heavy commands (recording, export, build): while the 5-minute load is at the limit, the Bash hook refuses a matching command that does not run as `canon heavy run -- <command>`, which waits for the load like `canon work test` does (BR-2631, D-161). Default none.",

@@ -1,4 +1,4 @@
-import { availableParallelism, loadavg } from "node:os";
+import { availableParallelism, cpus, loadavg } from "node:os";
 import type { CoordDb } from "../db.ts";
 import { liveClaims } from "../claims/claims.ts";
 
@@ -25,6 +25,37 @@ export function machineNow(): Machine | undefined {
   // reason: a platform without load averages reports zeros; the hint is then not given, never guessed (BR-2400)
   if (avg.every((x) => x === 0)) return undefined;
   return { load5: avg[1]!, cpus: availableParallelism() };
+}
+
+/** Idle and total CPU time summed over all CPUs since boot, in milliseconds; undefined when the platform reports none. */
+export function cpuTimes(read: () => ReturnType<typeof cpus> = cpus): { readonly idle: number; readonly total: number } | undefined {
+  let list: ReturnType<typeof cpus>;
+  try {
+    list = read();
+  } catch {
+    return undefined;
+  }
+  if (list.length === 0) return undefined;
+  let idle = 0;
+  let total = 0;
+  for (const c of list) {
+    idle += c.times.idle;
+    total += c.times.user + c.times.nice + c.times.sys + c.times.idle + c.times.irq;
+  }
+  return { idle, total };
+}
+
+/**
+ * The percent of CPU time that was idle over `ms` (D-183): two readings of the CPUs' times `ms` apart. Undefined when the
+ * times cannot be read or did not grow, so the caller falls back to the load alone (BR-2630).
+ */
+export async function idlePercent(ms: number, sleep: (ms: number) => Promise<void> = (n) => Bun.sleep(n), read: () => ReturnType<typeof cpuTimes> = () => cpuTimes()): Promise<number | undefined> {
+  const a = read();
+  if (!a) return undefined;
+  await sleep(ms);
+  const b = read();
+  if (!b || b.total <= a.total) return undefined;
+  return ((b.idle - a.idle) / (b.total - a.total)) * 100;
 }
 
 /** What a landing turn records about the machine (BR-2400). */
