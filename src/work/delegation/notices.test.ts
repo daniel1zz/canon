@@ -76,6 +76,18 @@ test("BR-2609: delegating a change whose planned rule will amend a rule not yet 
   expect(again.text).not.toContain("design not settled");
 });
 
+test("BR-2400 BR-2526: canon work start's machine-busy hint reads CANON_MACHINE as capacity does: a faked load of 40 on 18 CPUs is named, a faked 1 is not, whatever the real machine", () => {
+  const root = repo();
+  const busy = change(root, "Busy start", "agent:s1", ["BR-51"]);
+  const calm = change(root, "Calm start", "agent:s1", ["BR-51"]);
+  const b = cli(root, "agent:s1", ["work", "start", busy.change], { CANON_MACHINE: "normal,40,18" });
+  expect(b.code).toBe(0);
+  expect(b.text).toContain("machine busy: 5-minute load 40.0 on 18 CPUs (at or over 36)");
+  const c = cli(root, "agent:s1", ["work", "start", calm.change], { CANON_MACHINE: "normal,1,18" });
+  expect(c.code).toBe(0);
+  expect(c.text).not.toContain("machine busy");
+});
+
 test("BR-2610 BR-2498: a main session's own subagent starts an undelegated change; the session is recorded as its design owner", () => {
   const root = repo();
   const a = change(root, "Own subagent", "agent:s1", ["BR-51"]);

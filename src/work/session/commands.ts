@@ -6,7 +6,8 @@ import { changeStates, hasFile, isClosed, marksOf, type ChangeState } from "../.
 import { fstatSync, readFileSync } from "node:fs";
 import { readRuntime } from "../../kernel/agent.ts";
 import { recordCodexStartup } from "../agent-session.ts";
-import { machineNow, startHint } from "./load.ts";
+import { startHint } from "./load.ts";
+import { readings } from "../delegation/capacity.ts";
 import { defineCommand } from "citty";
 import { writeSchemaFile } from "../../invocation/reference/reference.ts";
 import { AS_ARG, RUNTIME_ARG, corpusOf, entry, fail, json, list, must, say, workspace, type DomainCommands } from "../../invocation/command.ts";
@@ -84,7 +85,8 @@ const startCmd = defineCommand({
     const s = must(fixMain ? startFixMain(ws, say) : start(ws, target, say, { settles: settles.map(Number) }));
     // reason: a new change is compared with the unfinished ones by title; a reminder only, after it started (BR-2656, D-171)
     if ("title" in target) remindNew(ws, s.change, target.title, say);
-    for (const line of startHint(ws.db, machineNow(), { fixMain, created: s.created })) say(line);
+    // reason: the start hint reads the machine as capacity does, so CANON_MACHINE fakes it in tests too (BR-2400, BR-2526)
+    for (const line of startHint(ws.db, readings(process.env).machine, { fixMain, created: s.created })) say(line);
     noticeUpdates(ws, say);
     say(`cd ${s.worktree}`);
   },
