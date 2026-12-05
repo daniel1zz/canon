@@ -316,6 +316,33 @@ describe("canon finding close (BR-2453)", () => {
     expect(!again.ok && again.error.message).toContain("fixed");
   });
 
+  test("BR-2453: --fixed finds a feature's file by its id like a rule's: a later commit changing it closes a finding on the feature; one changing only code does not", () => {
+    const root = billing();
+    const F = id("F", 3);
+    const feature = (goal: string) => `---\nid: ${F}\ntitle: 监控\nstatus: active\n---\n\n## 目标\n\n${goal}\n\n## 成功标准\n\n- S1 议程显示整组测试。\n`;
+    mkdirSync(join(root, "canon/features"), { recursive: true });
+    writeFileSync(join(root, `canon/features/${F}.md`), feature("看到每个 worker 在做什么。"));
+    sh(root, "add", "-A");
+    sh(root, "commit", "-qm", "feature");
+    const db = ws(root).db;
+    const event = db.event("agent:x", "review.block", id("C", 9), {});
+    const r = recordFindings(db, { findings: [f("untestable", `${F} 的目标没有验收方式`)], reviewed: [F], change: id("C", 9), event, sha: sh(root, "rev-parse", "main") });
+    if (!r.ok) throw new Error(r.error.message);
+    const n = r.value.opened[0]!;
+    const commit = (file: string, text: string) => {
+      writeFileSync(join(root, file), text);
+      sh(root, "add", "-A");
+      sh(root, "commit", "-qm", file);
+      return sh(root, "rev-parse", "HEAD");
+    };
+    const code = commit("src/billing/a.ts", "x\n");
+    const other = closeFinding(db, input(root, n, { fixed: code }));
+    expect(!other.ok && other.error.message).toContain("changes none");
+    const fix = commit(`canon/features/${F}.md`, feature("看到每个 worker 在做什么。").replace("- S1 议程显示整组测试。", "- S1 议程显示整组测试。\n- S2 每个 worker 的状态和时长（测试证明）。"));
+    const c = closeFinding(db, input(root, n, { fixed: fix, reason: "S2 added" }));
+    expect(c.ok && c.value).toEqual({ id: n, how: "fixed", by: fix });
+  });
+
   test("BR-2453: --fixed refuses the commit the review saw, one that changes none of its documents, and one not on main", () => {
     const { root, db, n, commit } = opened();
     const seen = closeFinding(db, input(root, n, { fixed: "main" }));

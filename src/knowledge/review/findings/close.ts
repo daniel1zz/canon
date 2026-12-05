@@ -44,7 +44,7 @@ export interface Closed {
 /** The shortest quote accepted, as for decision sources (BR-2453). */
 export const MIN_QUOTE = 8;
 const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
-const ID = /^(BR|D|R)-\d+$/;
+const ID = /^(BR|D|R|F)-\d+$/;
 
 interface Row {
   id: number;
