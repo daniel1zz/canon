@@ -7,7 +7,7 @@ import { claims } from "../claims/claims.ts";
 import { handoffs } from "../session/handoffs.ts";
 import { start, stop } from "../session/session.ts";
 import { land } from "../land/land.ts";
-import { backgroundNotice, logFile, runHooksInBackground, settleBackgroundHooks } from "./hooks.ts";
+import { backgroundNotice, logFile, runHooksInBackground, settleBackgroundHooks, waitBackgroundHooks } from "./hooks.ts";
 import { boundedLoop, FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
 
 // reason: hooks started in the background outlive the call by design (BR-2137), so the test ends them: every root that
@@ -94,6 +94,45 @@ describe("lifecycle hooks", () => {
     const refused = await land(ws(t.worktree), FAST, quiet);
     expect(refused.kind === "refused" && refused.reason).toBe("check");
     expect(existsSync(join(t.worktree, "..", "before-land-ran"))).toBe(false);
+  });
+
+  test("BR-2198: of two landings, only the one that changes art/ runs the before_land entry with paths: [art/]; an entry without paths runs in both", async () => {
+    const root = configured(`  before_land:\n    - {run: 'echo "$CANON_CHANGE" >> "$CANON_WORKTREE/../art-runs"', paths: [art/]}\n    - 'echo "$CANON_CHANGE" >> "$CANON_WORKTREE/../all-runs"'\n`);
+    const lines: string[] = [];
+    const say = (l: string) => lines.push(l);
+    const art = startNew(root, "Art");
+    mkdirSync(join(art.worktree, "art"));
+    writeFileSync(join(art.worktree, "art/a.png"), "x\n");
+    sh(art.worktree, "add", "-A");
+    sh(art.worktree, "commit", "-qm", "art");
+    expect((await land(ws(art.worktree), FAST, say)).kind).toBe("landed");
+    const logic = startNew(root, "Logic");
+    writeFileSync(join(logic.worktree, "logic.ts"), "x\n");
+    sh(logic.worktree, "add", "-A");
+    sh(logic.worktree, "commit", "-qm", "logic");
+    expect((await land(ws(logic.worktree), FAST, say)).kind).toBe("landed");
+    // before_land runs before the queue and again in the turn (BR-2652), so each landing that runs an entry writes it twice
+    const runs = (f: string) => readFileSync(join(art.worktree, "..", f), "utf8").trim().split("\n");
+    expect(runs("art-runs")).toEqual([art.change, art.change]);
+    expect(runs("all-runs")).toEqual([art.change, art.change, logic.change, logic.change]);
+    expect(lines.filter((l) => l.includes("skipped"))).toEqual([
+      "hook before_land: skipped hooks.before_land entry 1: no changed path matches art/",
+      "hook before_land: skipped hooks.before_land entry 1: no changed path matches art/",
+    ]);
+  });
+
+  test("BR-2198: a landing that changes no path of an after_land entry with paths starts none of its commands and says so; plain entries still run", async () => {
+    const root = configured(`  after_land:\n    - {run: [touch art-a, touch art-b], paths: [art]}\n    - touch plain\n`);
+    const s = startNew(root, "Logic");
+    writeFileSync(join(s.worktree, "logic.ts"), "x\n");
+    sh(s.worktree, "add", "-A");
+    sh(s.worktree, "commit", "-qm", "logic");
+    const lines: string[] = [];
+    expect((await land(ws(s.worktree), FAST, (l) => lines.push(l))).kind).toBe("landed");
+    expect(lines).toContain("hook after_land: skipped hooks.after_land entry 1: no changed path matches art");
+    const batch = await waitBackgroundHooks(ws(root).db, "agent:a", s.change, 20_000, 50);
+    expect(batch?.commands.map((c) => [c.command, c.exit])).toEqual([["touch plain", 0]]);
+    expect(["art-a", "art-b", "plain"].map((f) => existsSync(join(root, f)))).toEqual([false, false, true]);
   });
 
   test("BR-2056: setup runs first and a failed setup skips after_start; restarting an existing worktree runs after_start again", () => {

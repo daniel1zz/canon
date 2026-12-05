@@ -2,7 +2,9 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:f
 import { dirname, join } from "node:path";
 import type { CoordDb } from "../db.ts";
 import { isChore } from "../session/subject.ts";
-import type { HookEvent } from "./config-keys.ts";
+import { git } from "../../kernel/git.ts";
+import { matchesPatterns } from "../land/lanes-config.ts";
+import { entryCommands, type HookEntry, type HookEvent } from "./config-keys.ts";
 import type { PortLookup } from "./ports.ts";
 
 /**
@@ -72,13 +74,53 @@ const tail = (text: string, lines = 40) => text.trimEnd().split("\n").slice(-lin
 const merged = (command: string): string[] => ["sh", "-c", `exec 2>&1\n${command}`];
 
 /**
+ * The commands of `entries` this run executes (BR-2198, D-179): every plain command, and the commands of a {run, paths}
+ * entry only when a path changed between CANON_BASE and CANON_HEAD (`--no-renames`, so a rename is both paths) matches
+ * its patterns; each skipped entry gets one line. An error when the changed paths cannot be read, naming the first
+ * entry that needed them.
+ */
+export function selectEntries(ctx: HookContext, entries: readonly HookEntry[], say: (line: string) => void): { ok: true; commands: string[] } | { ok: false; entry: string; message: string } {
+  if (entries.every((e) => typeof e === "string")) return { ok: true, commands: entryCommands(entries) };
+  const base = ctx.env["CANON_BASE"];
+  const head = ctx.env["CANON_HEAD"];
+  const firstWithPaths = `hooks.${ctx.event} entry ${entries.findIndex((e) => typeof e !== "string") + 1}`;
+  if (!base || !head) return { ok: false, entry: firstWithPaths, message: `${ctx.event} has no CANON_BASE and CANON_HEAD to compare the entry's paths with` };
+  const diff = git(ctx.cwd, "diff", "--name-only", "--no-renames", base, head);
+  if (!diff.ok) return { ok: false, entry: firstWithPaths, message: `the changed paths of ${base.slice(0, 9)}..${head.slice(0, 9)} cannot be read: ${diff.error.message}` };
+  const changed = diff.value.split("\n").filter((l) => l !== "");
+  const commands: string[] = [];
+  for (const [i, e] of entries.entries()) {
+    if (typeof e === "string") commands.push(e);
+    else if (changed.some((p) => matchesPatterns(p, e.paths))) commands.push(...e.run);
+    else say(`hook ${ctx.event}: skipped hooks.${ctx.event} entry ${i + 1}: no changed path matches ${e.paths.join(", ")}`);
+  }
+  return { ok: true, commands };
+}
+
+/**
+ * The commands of a background event's entries (after_land, BR-2198): it cannot refuse, so when the changed paths cannot
+ * be read the entries with paths are not run and a line says why; the plain commands run all the same.
+ */
+export function backgroundCommands(ctx: HookContext, entries: readonly HookEntry[], say: (line: string) => void): string[] {
+  const selected = selectEntries(ctx, entries, say);
+  if (selected.ok) return selected.commands;
+  say(`hook ${ctx.event}: entries with paths not run: ${selected.message}`);
+  return entryCommands(entries.filter((e) => typeof e === "string"));
+}
+
+/**
  * Runs the commands in order and waits for each. Returns the first failure, or undefined when all exit 0.
  * `stopOnFailure` is for `before_land`; the `after_*` events run every command whatever the exit codes.
  * With `groups`, each command runs in a process group of its own, which is added to `groups` and left there for the
  * caller to drop once no process of it is left, so the caller stopped by a signal can stop the command and every child
  * it started, including one a finished command left running (BR-2099, #262).
  */
-export async function runHooks(ctx: HookContext, commands: readonly string[], say: (line: string) => void, stopOnFailure: boolean, groups?: Set<number>): Promise<HookFailure | undefined> {
+export async function runHooks(ctx: HookContext, entries: readonly HookEntry[], say: (line: string) => void, stopOnFailure: boolean, groups?: Set<number>): Promise<HookFailure | undefined> {
+  if (entries.length === 0) return undefined;
+  const selected = selectEntries(ctx, entries, say);
+  // reason: a check that cannot tell whether it applies counts as failed, never as skipped (BR-2198)
+  if (!selected.ok) return { command: selected.entry, exit: -1, output: selected.message };
+  const commands = selected.commands;
   if (commands.length === 0) return undefined;
   const prep = prepare(ctx, say);
   let first: HookFailure | undefined;
@@ -100,7 +142,9 @@ export async function runHooks(ctx: HookContext, commands: readonly string[], sa
 }
 
 /** The synchronous form of `runHooks` for the `after_start` and `after_stop` events, which never refuse. */
-export function runHooksSync(ctx: HookContext, commands: readonly string[], say: (line: string) => void): HookFailure | undefined {
+export function runHooksSync(ctx: HookContext, entries: readonly HookEntry[], say: (line: string) => void): HookFailure | undefined {
+  // reason: after_start and after_stop take no {run, paths} entry (BR-2198), so every entry here is a command
+  const commands = entryCommands(entries);
   if (commands.length === 0) return undefined;
   const prep = prepare(ctx, say);
   let first: HookFailure | undefined;

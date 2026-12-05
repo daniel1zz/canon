@@ -3,7 +3,7 @@ import type { Criticality } from "../../../knowledge/accept/criticality.ts";
 import { basename } from "node:path";
 import type { Say, Workspace } from "../../workspace.ts";
 import { isChore } from "../../session/subject.ts";
-import { logFile, runHooksInBackground } from "../../hooks/hooks.ts";
+import { backgroundCommands, logFile, runHooksInBackground } from "../../hooks/hooks.ts";
 import { changePort } from "../../hooks/ports.ts";
 import { git, gitEnv, isClean, listWorktreesLocked, moveBranch } from "../../../kernel/git.ts";
 import { claimOfWorktree, releaseOwnClaim } from "../../claims/claims.ts";
@@ -174,7 +174,10 @@ export function afterLand(ws: Workspace, say: Say, l: { entry: number; subject: 
   queueAcceptance(ws, say, { ...l, criticality: l.criticality });
   if (ws.config.hooks.after_land.length === 0) return;
   const env = { CANON_BASE: l.base, CANON_HEAD: l.head, CANON_BRANCH: l.branch };
-  const log = runHooksInBackground({ db: ws.db, actor: ws.actor, event: "after_land", change: l.subject, cwd: ws.primary, env, port: changePort(ws, l.subject) }, ws.config.hooks.after_land, logFile(ws.db, `after-land-${l.entry}.log`), l.entry);
+  const ctx = { db: ws.db, actor: ws.actor, event: "after_land" as const, change: l.subject, cwd: ws.primary, env, port: changePort(ws, l.subject) };
+  const commands = backgroundCommands(ctx, ws.config.hooks.after_land, say);
+  if (commands.length === 0) return;
+  const log = runHooksInBackground(ctx, commands, logFile(ws.db, `after-land-${l.entry}.log`), l.entry);
   say(`after_land${l.subject ? ` for ${l.subject}` : ""} running in the background (log: ${log})`);
 }
 

@@ -20,7 +20,7 @@ export const LANE_PATH = /^(?!\/)(?!.*(?:^|\/)\.{1,2}(?:\/|$))[^\s]*[^\s/]\/?$/;
 const KEYS = ["name", "paths", "command"] as const;
 
 /** `p` without its trailing `/` when it is a valid lane path; undefined otherwise. */
-function lanePath(p: unknown): string | undefined {
+export function lanePath(p: unknown): string | undefined {
   if (typeof p !== "string" || !LANE_PATH.test(p)) return undefined;
   const bare = p.endsWith("/") ? p.slice(0, -1) : p;
   return REL_DIR.test(bare) ? bare : undefined;
@@ -28,6 +28,20 @@ function lanePath(p: unknown): string | undefined {
 
 /** Whether a lane path covers canon/config.yaml or canon/templates, which decide how a landing runs (BR-2672). */
 const coversConfig = (p: string) => p === "canon" || p === "canon/config.yaml" || p === "canon/templates" || p.startsWith("canon/templates/");
+
+/** Whether `p` is under one of the bare lane paths in `list`: equal to it or below it (BR-2673). */
+export const under = (p: string, list: readonly string[]) => list.some((e) => p === e || p.startsWith(`${e}/`));
+
+/**
+ * Whether path `p` matches path patterns written as lane paths (BR-2672) where a leading `!` excludes (D-179, BR-2198):
+ * under a pattern without `!` (any path when every pattern has one) and under none with `!`. Patterns are valid ones.
+ */
+export function matchesPatterns(p: string, patterns: readonly string[]): boolean {
+  const bare = (q: string) => lanePath(q.startsWith("!") ? q.slice(1) : q)!;
+  const include = patterns.filter((q) => !q.startsWith("!")).map(bare);
+  const exclude = patterns.filter((q) => q.startsWith("!")).map(bare);
+  return (include.length === 0 || under(p, include)) && !under(p, exclude);
+}
 
 /** Whether two paths overlap: one is the other or lies below it. */
 export const overlaps = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);

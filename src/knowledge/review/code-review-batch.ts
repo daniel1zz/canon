@@ -254,7 +254,8 @@ export function unreviewedNotice(ws: Workspace): string[] {
  * left to trigger (BR-2316). Returns the log, if it started.
  */
 export function startTrailingReview(ws: Workspace, say: Say): string | undefined {
-  const commands = ws.config.hooks.after_land.filter((c) => c.includes("scripts/code-review.ts"));
+  // reason: an entry with paths belongs to one landing's changes; the trailing batch spans landings, so only plain commands start here (BR-2198)
+  const commands = ws.config.hooks.after_land.filter((c): c is string => typeof c === "string" && c.includes("scripts/code-review.ts"));
   if (commands.length === 0) return undefined;
   const u = unreviewed(ws);
   if (!u || !u.due || reviewRunning(ws.db)) return undefined;

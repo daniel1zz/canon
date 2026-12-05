@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { noPort } from "./ports.ts";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { start } from "../session/session.ts";
 import { readConfig } from "../../invocation/config.ts";
 import { logFile, runHooks, runHooksInBackground, runHooksSync, waitBackgroundHooks, type HookContext } from "./hooks.ts";
@@ -72,6 +72,99 @@ describe("hooks config", () => {
       const r = Bun.spawnSync(["bun", MAIN, "show", ["C", 1].join("-")], { cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
       expect([yaml, r.exitCode, r.stderr.toString().includes(message)]).toEqual([yaml, 2, true]);
     }
+  });
+});
+
+describe("hooks entries with paths", () => {
+  const read = (yaml: string) => {
+    const root = project();
+    writeFileSync(join(root, "canon/config.yaml"), yaml);
+    return readConfig(root);
+  };
+
+  test("BR-2198: a before_land or after_land entry may be {run, paths}; run takes a command or a list, a lone entry is a one-entry list", () => {
+    const listed = read('hooks:\n  before_land: [{run: "sh tools/frames.sh", paths: [art/]}, "sh tools/test.sh"]\n');
+    expect(listed.ok && listed.value.hooks.before_land).toEqual([{ run: ["sh tools/frames.sh"], paths: ["art/"] }, "sh tools/test.sh"]);
+    const lone = read('hooks:\n  after_land: {run: ["sh a.sh", "sh b.sh"], paths: [art, "!art/docs/"]}\n');
+    expect(lone.ok && lone.value.hooks.after_land).toEqual([{ run: ["sh a.sh", "sh b.sh"], paths: ["art", "!art/docs/"] }]);
+  });
+
+  test("BR-2198: a wrong {run, paths} entry, or one on an event with no base and head, is a config error naming the event, exit 2", () => {
+    const cases: [string, string][] = [
+      ["hooks:\n  before_land: [{run: x, paths: []}]\n", "`hooks.before_land`"],
+      ["hooks:\n  before_land: [{run: x, paths: art/}]\n", "`hooks.before_land`"],
+      ["hooks:\n  before_land: [{run: x, paths: [1]}]\n", "`hooks.before_land`"],
+      ["hooks:\n  before_land: [{paths: [art/]}]\n", "`run`"],
+      ["hooks:\n  before_land: [{run: x}]\n", "`paths`"],
+      ["hooks:\n  before_land: [{run: x, paths: [art/], kinds: [ui]}]\n", "`kinds`"],
+      ["hooks:\n  before_land: [{run: x, paths: [/abs]}]\n", "`hooks.before_land`"],
+      ["hooks:\n  before_land: [{run: x, paths: [../up]}]\n", "`hooks.before_land`"],
+      ['hooks:\n  before_land: [{run: "  ", paths: [art/]}]\n', "`hooks.before_land`"],
+      ["hooks:\n  after_land: [{run: [true], paths: [art/]}]\n", "`hooks.after_land`"],
+      ["hooks:\n  after_start: [{run: x, paths: [art/]}]\n", "only for `before_land` and `after_land`"],
+      ["hooks:\n  after_stop: {run: x, paths: [art/]}\n", "`hooks.after_stop`"],
+      ["hooks:\n  after_green: [{run: x, paths: [art/]}]\n", "`hooks.after_green`"],
+    ];
+    for (const [yaml, message] of cases) {
+      const root = project();
+      writeFileSync(join(root, "canon/config.yaml"), yaml);
+      const r = Bun.spawnSync(["bun", MAIN, "show", ["C", 1].join("-")], { cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+      expect([yaml, r.exitCode, r.stderr.toString().includes(message)]).toEqual([yaml, 2, true]);
+    }
+  });
+
+  /** A repo where `base..head` changes `files`; returns the before_land context for that range. */
+  function range(files: string[]): HookContext {
+    const root = project();
+    const base = sh(root, "rev-parse", "HEAD");
+    for (const f of files) {
+      mkdirSync(dirname(join(root, f)), { recursive: true });
+      writeFileSync(join(root, f), "x\n");
+    }
+    sh(root, "add", "-A");
+    sh(root, "commit", "-qm", "range");
+    const head = sh(root, "rev-parse", "HEAD");
+    return { ...ctxFor(root, "before_land"), env: { CANON_BASE: base, CANON_HEAD: head } };
+  }
+
+  /** Which marker files the entries wrote, and the skip lines, when before_land runs on a range changing `files`. */
+  async function ran(files: string[], paths: string[]): Promise<{ marks: string[]; skipped: string[] }> {
+    const ctx = range(files);
+    const lines: string[] = [];
+    const failed = await runHooks(ctx, [{ run: ["touch with-paths"], paths }, "touch plain"], (l) => lines.push(l), true);
+    expect(failed).toBeUndefined();
+    return { marks: ["with-paths", "plain"].filter((m) => existsSync(join(ctx.cwd, m))), skipped: lines.filter((l) => l.includes("skipped")) };
+  }
+
+  test("BR-2198: an entry with paths runs only when a changed path matches; an entry without paths always runs", async () => {
+    expect(await ran(["art/a.png"], ["art/"])).toEqual({ marks: ["with-paths", "plain"], skipped: [] });
+    expect(await ran(["src/a.ts"], ["art/"])).toEqual({ marks: ["plain"], skipped: ["hook before_land: skipped hooks.before_land entry 1: no changed path matches art/"] });
+  });
+
+  test("BR-2198: a ! pattern excludes; with only ! patterns every other path matches", async () => {
+    expect((await ran(["art/docs/readme.md"], ["art/", "!art/docs/"])).marks).toEqual(["plain"]);
+    expect((await ran(["art/docs/readme.md", "art/a.png"], ["art/", "!art/docs/"])).marks).toEqual(["with-paths", "plain"]);
+    expect((await ran(["docs/a.md"], ["!docs/"])).marks).toEqual(["plain"]);
+    expect((await ran(["src/a.ts"], ["!docs/"])).marks).toEqual(["with-paths", "plain"]);
+    // a path matches a pattern only as itself or below it, never as a longer name
+    expect((await ran(["artwork/a.png"], ["art"])).marks).toEqual(["plain"]);
+  });
+
+  test("BR-2198: a renamed file counts as its old path and its new path", async () => {
+    const ctx = range(["art/a.png"]);
+    mkdirSync(join(ctx.cwd, "src"));
+    sh(ctx.cwd, "mv", "art/a.png", "src/a.png");
+    sh(ctx.cwd, "commit", "-qm", "move");
+    const moved = { ...ctx, env: { CANON_BASE: ctx.env.CANON_HEAD!, CANON_HEAD: sh(ctx.cwd, "rev-parse", "HEAD") } };
+    await runHooks(moved, [{ run: ["touch old-side"], paths: ["art"] }, { run: ["touch new-side"], paths: ["src"] }], quiet, true);
+    expect([existsSync(join(ctx.cwd, "old-side")), existsSync(join(ctx.cwd, "new-side"))]).toEqual([true, true]);
+  });
+
+  test("BR-2198: before_land refuses when the changed paths cannot be computed", async () => {
+    const ctx = { ...range(["art/a.png"]), env: { CANON_BASE: "0".repeat(40), CANON_HEAD: "HEAD" } };
+    const failed = await runHooks(ctx, [{ run: ["touch with-paths"], paths: ["art"] }], quiet, true);
+    expect(failed?.command).toContain("hooks.before_land entry 1");
+    expect(existsSync(join(ctx.cwd, "with-paths"))).toBe(false);
   });
 });
 
