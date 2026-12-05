@@ -251,6 +251,24 @@ describe("review verdict derived from the criteria findings name (BR-2367)", () 
     expect(prompt).toContain("Name both business names and the domain");
   });
 
+  test("BR-2367: the rule review prompt carries the source-mismatch criterion for a decision's 来源 excerpt that does not support its option (C-253), and a quoted finding of it blocks; one quoting nothing is a note (BR-2481)", async () => {
+    const decision = `---\nid: ${id("D", 3)}\ntitle: Check sources\nstatus: accepted\n---\n## 方案\n\n1. Check only at landing\n   - 来源：src/a.ts “files changed after landing are never checked again”\n`;
+    const { root, corpus } = corpusOf({ ...files, [`canon/decisions/${id("D", 3)}.md`]: decision });
+    const prompt = reviewPrompt(root, corpus, corpus.docs.filter((d) => d.id === id("D", 3)));
+    expect(RULE_CRITERIA).toContain("source-mismatch");
+    expect(prompt).toContain("`source-mismatch`: in a decision this landing added or changed, a 来源 excerpt under an option says something that does not support, or argues against, the option it is listed under");
+    expect(prompt).toContain("Quote the excerpt and the option. An excerpt that is merely weak or indirect is a `note`.");
+    expect(prompt).toContain('"business-overlap"|"source-mismatch"|"note"');
+
+    const answer = (out: string) => runReview(`printf '%s' '${out}'`, tmpdir(), "prompt", { timeoutMs: 60_000, kind: "land" });
+    const quoted = `${id("D", 3)} option 「Check only at landing」 cites 「files changed after landing are never checked again」, which argues against it`;
+    expect(await answer(`{"findings":[{"criterion":"source-mismatch","text":"${quoted}"}]}`)).toEqual({ ok: true, value: { verdict: "block", findings: [`[source-mismatch] ${quoted}`] } });
+    expect(findingOf(`[source-mismatch] ${quoted}`)).toEqual({ criterion: "source-mismatch", text: quoted });
+    // reason: like contradiction and restatement, it is about text that exists, so one quoting nothing is a note (BR-2481)
+    const bare = `${id("D", 3)} cites a source that does not support its option`;
+    expect(await answer(`{"findings":[{"criterion":"source-mismatch","text":"${bare}"}]}`)).toEqual({ ok: true, value: { verdict: "ok", findings: [`${bare} (canon: given as [source-mismatch] but quotes no text, so taken as a note)`] } });
+  });
+
   test("BR-2447: the prompt names the business of a changed rule and of every rule in the domain text, and nothing for a rule without one", () => {
     const mapped = {
       ...files,
@@ -270,7 +288,7 @@ describe("review verdict derived from the criteria findings name (BR-2367)", () 
   test("BR-2367: the rule review prompt lists every criterion key and the answer format; the duplicate review prompt lists duplication", () => {
     const { root, corpus } = corpusOf(files);
     const prompt = reviewPrompt(root, corpus, corpus.docs.filter((d) => d.id === id("BR", 4)));
-    expect(RULE_CRITERIA).toEqual(["contradiction", "untestable", "release", "amends", "overview", "restatement", "business-overlap"]);
+    expect(RULE_CRITERIA).toEqual(["contradiction", "untestable", "release", "amends", "overview", "restatement", "business-overlap", "source-mismatch"]);
     // retired by D-142: canon check's decision-options decides it
     expect(prompt).not.toContain("no-rejected-options");
     for (const key of RULE_CRITERIA) expect(prompt).toContain(`\`${key}\`:`);

@@ -78,7 +78,7 @@ bun test src/a.test.ts           # the same, when test_command is "bun test {fil
 
 Use the command `test_command` in `canon/config.yaml` names, not the bare test runner: a project may wrap the runner to set the test timeout or the environment, and a bare run then gives results the floor does not.
 
-Many worktrees running full suites at once once drove load to 150 and produced 70+ phantom failures. A failure seen only under load is not evidence about your change; re-run that one test alone before acting on it.
+Many worktrees running full suites at once once drove load to 150 and produced 70+ phantom failures. A failure seen only under load is not evidence about your change; re-run that one test alone before acting on it. The exception: a file that fails only when run alongside others and tests code your change touched is a race suspect, not a flaky test; run it under the same parallel load on main and on your branch, and treat it as flaky only if main fails as often.
 
 ## 7. Before committing
 

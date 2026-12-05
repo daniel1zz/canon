@@ -156,6 +156,15 @@ describe("recording findings", () => {
     ]);
   });
 
+  test("BR-2434, BR-2367: a source-mismatch finding is recorded as an open finding on the decision it names, like the other criteria", () => {
+    const db = ws(project()).db;
+    const D = id("D", 3);
+    // read back from the stored `[criterion] text` form, as the review after landing does
+    const r = record(db, [findingOf(`[source-mismatch] ${D} 的方案「只在合入时核对」下的摘录「合入后不再核对」反驳了它`)], [D]);
+    expect(r.opened.length).toBe(1);
+    expect(openFindings(db).map((x) => [x.criterion, x.ids, x.docs])).toEqual([["source-mismatch", [D], [D]]]);
+  });
+
   test("BR-2434: the same identity is recorded once while open, with new documents added; after it closes it is recorded anew", () => {
     const db = ws(project()).db;
     const first = record(db, [f("untestable", "「尽快」无法测试")], [BR(1)]);

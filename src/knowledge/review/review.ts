@@ -133,7 +133,7 @@ export interface ReviewExtras {
 /** At most this many test titles per changed rule go into the review; the count says how many there are (#265). */
 export const NAMED_TESTS_SHOWN = 10;
 
-export const RULE_CRITERIA = ["contradiction", "untestable", "release", "amends", "overview", "restatement", "business-overlap"] as const;
+export const RULE_CRITERIA = ["contradiction", "untestable", "release", "amends", "overview", "restatement", "business-overlap", "source-mismatch"] as const;
 /**
  * Criteria no longer in the prompt, which an answer may not use, but whose findings stored before are still read back
  * and counted under their name (D-142: `no-rejected-options` only repeated canon check's decision-options, BR-2109).
@@ -143,7 +143,7 @@ export const DUPLICATE_CRITERIA = ["duplication"] as const;
 const CRITERIA: readonly string[] = [...RULE_CRITERIA, ...DUPLICATE_CRITERIA];
 
 /** The criteria a blocking finding must quote the documents for: it is a note when it quotes nothing (BR-2481, D-119). */
-export const MUST_QUOTE: readonly string[] = ["contradiction", "restatement"];
+export const MUST_QUOTE: readonly string[] = ["contradiction", "restatement", "source-mismatch"];
 /** What canon adds to a finding it took as a note for quoting nothing (BR-2481). */
 export const unquotedNote = (criterion: string): string => `(canon: given as [${criterion}] but quotes no text, so taken as a note)`;
 
@@ -173,6 +173,8 @@ export const CRITERION_TEXT: Readonly<Record<string, string>> = {
   restatement: "`restatement`: a changed rule or decision that, in a line this landing adds or changes, states again a behaviour another rule already states (its conditions, outcomes, numbers or order) and states it differently from that rule: another condition, outcome, number or order than the rule it copies, so the two now disagree. Quote both. A restatement that agrees with the rule it copies is a `note`, never this key: it only goes stale if that rule changes. Not a restatement at all: a line that already names the other rule (按 BR-x, 见 BR-x) and adds a few words saying which of its behaviours is meant (按 BR-11 的侦测半径); what this document adds to the other rule; a decision's source line (来源：) quoting its target; a decision's 决定 naming the rule it produced. The lines this landing adds or changes are listed under # Lines added or changed in this landing; a changed rule or decision with no entry there is new, and all of its lines are. A restatement only in lines this landing did not add or change is a `note`. Name both ids and quote the restating words.",
   // reason: a business is a name several rules point at; two names for one thing scatter a boundary again, and no count can tell them apart (BR-2447, D-98)
   "business-overlap": "`business-overlap`: a domain README's `## 业务` section lists the businesses that domain covers; a business is one boundary several of its rules draw together, not the title of a single rule. Use this key when this landing adds a line to a `## 业务` section whose business covers the same ground as another business the same domain already lists, or renames part of one. Name both business names and the domain. A line this landing did not add is a `note`; so is an overlap between two businesses it did not touch.",
+  // reason: canon check only finds a 来源 excerpt in its file (BR-2252); whether it supports its option is a judgement (BR-2367, C-253)
+  "source-mismatch": "`source-mismatch`: in a decision this landing added or changed, a 来源 excerpt under an option says something that does not support, or argues against, the option it is listed under (e.g. the excerpt itself shows the flaw the option ignores). Quote the excerpt and the option. An excerpt that is merely weak or indirect is a `note`.",
   duplication: "`duplication`: one requirement (an instruction, a condition or a qualifier) is stated in two standing texts, or twice in one of them, in any wording or language, and at least one of the two places is in a line this landing added or changed.",
 };
 
@@ -771,7 +773,7 @@ export function parseAnswer(v: unknown): Result<ReviewVerdict> {
     const { criterion, text } = f as { criterion?: unknown; text?: unknown };
     if (typeof text !== "string" || text.trim() === "") return bad("has no text");
     if (criterion === "note") findings.push(text);
-    // reason: these two are about text that exists; one that quotes none of it cannot be checked, and the ones seen said they found nothing (BR-2481, D-119, #219)
+    // reason: these are about text that exists; one that quotes none of it cannot be checked, and the ones seen said they found nothing (BR-2481, D-119, #219)
     else if (typeof criterion === "string" && MUST_QUOTE.includes(criterion) && quotedSpans(text).length === 0) findings.push(`${text} ${unquotedNote(criterion)}`);
     // reason: a finding that itself concludes there is no blocking problem blocks nothing; recorded as open it waited on the owner (BR-2523, C-597)
     else if (typeof criterion === "string" && CRITERIA.includes(criterion) && selfCleared(text)) findings.push(`${text} ${clearedNote(criterion)}`);
