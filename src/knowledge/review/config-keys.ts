@@ -155,8 +155,8 @@ export const reviewKeys = {
       steps: ["preview.review", "after.review"],
       role: optional("不写；只用 canon 内置的评审标准"),
     },
-    listed: 70,
-    checked: 50,
+    listed: 72,
+    checked: 52,
   }),
   instructions: configKey<readonly string[]>({
     key: "instructions",
