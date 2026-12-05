@@ -8,6 +8,7 @@ import { err, ok, type Result } from "../kernel/result.ts";
  * session learns what it is working on and whether canon's project assets are out of date; before each Bash call it
  * runs `canon snapshot take` (BR-2185, D-30), so uncommitted work can always be recovered, and `canon work check-as` (BR-2343, D-62).
  * After each Write or Edit it runs `canon restatements --hook` (BR-2404, D-84), which hints at a rule restated in the lines just written.
+ * When the owner sends a message it runs `canon owner record --hook` (BR-OWNER-INSTALL, D-178), which records it in the owner inbox.
  * It is a *merged* asset: canon owns only its own entry in `.claude/settings.json` and never touches
  * anything else in that file. It reports and records; the one thing it refuses is a canon claim command whose `--as` names the wrong agent (BR-2340, D-62), never how an agent works (D-1). The entries
  * canon withdrew (C-91's PreToolUse hook and allow rule, D-18) are removed by the same write.
