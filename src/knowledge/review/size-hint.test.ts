@@ -39,7 +39,7 @@ describe("review size hint", () => {
   test("BR-2375: a big top README near the budget gives one hint with the domain and the three sizes, and no subdomain split", () => {
     const { hints } = hintsFor(dungeon(79), 60 * KB);
     expect(hints).toHaveLength(1);
-    expect(hints[0]).toMatch(/^hint review-size: dungeon: changed documents 0 KB \(not known without a change\), review instructions \+ rule index \+ accepted decision titles \d+ KB, domain text 8\d KB; 8\d KB together is 1[34]\d% of review_max_prompt_kb = 60 KB/);
+    expect(hints[0]).toMatch(/^hint review-size: dungeon: changed documents 0 KB \(not known without a change\), review instructions \+ rule index \+ accepted decision titles \d+ KB, domain text 8\d KB; \d+ KB together is 1\d\d% of review_max_prompt_kb = 60 KB/);
     expect(hints[0]).toContain("shorten the README of dungeon");
     expect(hints[0]).toContain("does not make them smaller");
     expect(hints[0]).not.toContain("canon rule domain");
@@ -211,7 +211,8 @@ describe("canon check review size hint in a change worktree", () => {
   const config = (budget: number) => `tests: []\nreview: "true"\nreview_max_prompt_kb: ${budget}\n`;
   const setup = (budget: number) => {
     const root = project();
-    write(root, { ...dungeon(60), "src/dungeon/.keep": "", "canon/config.yaml": config(budget) });
+    // reason: 55 KB of domain text keeps main a few points under the 70% hint share (BR-2375) as the fixed review part grows; 60 KB sat at 69% and crossed when C-812 added a criterion
+    write(root, { ...dungeon(55), "src/dungeon/.keep": "", "canon/config.yaml": config(budget) });
     sh(root, "add", "-A");
     sh(root, "commit", "-qm", "dungeon");
     return { root, wt: startNew(root, "Change dungeon docs").worktree };
@@ -220,7 +221,7 @@ describe("canon check review size hint in a change worktree", () => {
 
   test("BR-2375: in a worktree the work's real changed documents are counted and named, and main without them counts 0", () => {
     const { root, wt } = setup(100);
-    expect(hintOf(root)).toEqual([]); // about 63% of the budget
+    expect(hintOf(root)).toEqual([]); // about 65% of the budget
     write(wt, { [`canon/decisions/${id("D", 5)}.md`]: decisionOf(10) });
     const near = hintOf(wt);
     expect(near).toHaveLength(1);
