@@ -1,5 +1,6 @@
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { configKey, MINUTE, optionalString, positiveNumber, positiveValue, REL_DIR, relPath, TUNABLE, optional } from "../../invocation/key.ts";
+import { ADVICE_ONLY, CRITERIA_KEY, criteriaInTree, criteriaPath } from "./criteria.ts";
 
 /** The `review` value that turns the rule and duplicate reviews off on purpose; unset lands unreviewed and says so (BR-2074, D-89). */
 export const REVIEW_NONE = "none";
@@ -137,6 +138,25 @@ export const reviewKeys = {
     },
     listed: 71,
     checked: 51,
+  }),
+  reviewCriteria: configKey<string | undefined>({
+    key: CRITERIA_KEY,
+    doc: `A file in the repository with the project's own review criteria (D-180): each \`## <key>\` section is one criterion, its text below the heading; a line \`${ADVICE_ONLY}\` makes its findings notes. The rule review and the duplicate review list them as \`project:<key>\` and an answer may name them; they are read from main's committed file, so a change cannot loosen its own review. Unset: only canon's built-in criteria.`,
+    default: undefined,
+    schema: { type: ["string", "null"], pattern: REL_DIR.source },
+    // reason: a missing or malformed file is a config error in every command, as a missing script path is (BR-2045, D-180)
+    read: (v, ctx) => {
+      const path = criteriaPath(v);
+      if (!path.ok || path.value === undefined) return path;
+      const parsed = criteriaInTree(ctx.root, path.value);
+      return parsed.ok ? ok(path.value) : parsed;
+    },
+    flow: {
+      steps: ["preview.review", "after.review"],
+      role: optional("不写；只用 canon 内置的评审标准"),
+    },
+    listed: 70,
+    checked: 50,
   }),
   instructions: configKey<readonly string[]>({
     key: "instructions",

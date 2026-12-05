@@ -15,6 +15,7 @@ import { COMMON_IN, identifiersOf, live, RELATED_LIMIT, relatedIndex, relatedTo 
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { LESSONS_SECTION, section } from "../documents/templates.ts";
 import { shippedUnedited } from "../../install/install.ts";
+import { PROJECT_PREFIX, projectName, type ProjectCriterion } from "./criteria.ts";
 
 /**
  * AI review of rule and decision text, the one place the data showed AI judgment pays (spec/ADR rejects
@@ -64,6 +65,8 @@ export interface AddedLines {
 }
 
 export interface ReviewExtras {
+  /** The project's own criteria, read from main (D-180): listed as `project:<key>` beside the built-in ones. */
+  readonly criteria?: readonly ProjectCriterion[];
   readonly deleted?: readonly DeletedDoc[];
   /** Rules this landing activates with the targets their planned version declared in will_amend (BR-2496). */
   readonly activated?: readonly Activation[];
@@ -157,7 +160,20 @@ const squashAll = (t: string): string => t.replace(/\s+/g, "").toLowerCase();
 export const selfCleared = (text: string): boolean => SELF_CLEARED.some((p) => squashAll(text).includes(squashAll(p)));
 /** What canon adds to a finding it took as a note because its own text clears it (BR-2523). */
 export const clearedNote = (criterion: string): string => `(canon: given as [${criterion}] but its own text says there is no problem, so taken as a note)`;
-const ANSWER_FORMAT_RULE = `{"findings":[{"criterion":"${RULE_CRITERIA.join('"|"')}"|"note","text":"<one sentence, naming the id>"}]`;
+/** The answer format of the rule review, with the project's criteria among the keys (BR-2367, D-180). */
+const answerFormatRule = (criteria: readonly ProjectCriterion[] = []): string => `{"findings":[{"criterion":"${[...RULE_CRITERIA, ...criteria.map(projectName)].join('"|"')}"|"note","text":"<one sentence, naming the id>"}]`;
+
+/**
+ * The prompt lines that state the project's criteria (D-180): each named `project:<key>` with its text from main's file; one
+ * marked advice only is said to give notes. None without `review_criteria`, so such a prompt is as before.
+ */
+export function projectCriteriaLines(criteria: readonly ProjectCriterion[] = []): string[] {
+  if (criteria.length === 0) return [];
+  return [
+    "The project adds criteria of its own, each with a key that starts with `project:`. Use them like the keys above: a blocking finding under one quotes the text it concerns and involves at least one document this landing changed.",
+    ...criteria.map((c) => `${"`"}${projectName(c)}${"`"}${c.advisory ? " (advice only: a finding under it is taken as a note and never blocks)" : ""}: ${c.text}`),
+  ];
+}
 export const NO_VERDICT = "Do not give a verdict: canon derives it from the keys.";
 
 /** What each blocking criterion means, as the review prompt states it; the verifier is shown the same words (BR-2367, BR-2442). */
@@ -273,6 +289,8 @@ function promptHead(corpus: Corpus, changed: readonly Doc[], extras: ReviewExtra
     "Every blocking criterion below has a key in backticks. A finding that matches one is given with that key; every other remark is given with the key `note`, which never blocks.",
     // reason: each criterion's meaning lives in CRITERION_TEXT so the verifier reads the same words (BR-2442): release covers a release's 不做 and 范围 (D-61), overview only text this landing wrote into it (BR-2009, D-65), restatement only lines this landing wrote (BR-2405, D-84, #177)
     ...RULE_CRITERIA.map((c) => CRITERION_TEXT[c]!),
+    // reason: a project extends the review only through configuration, read from main so a change cannot loosen its own review (D-180, D-2)
+    ...projectCriteriaLines(extras.criteria),
     NO_VERDICT,
     // reason: a defect left out blocks a later landing of the same text, and each call reports what it happens to notice (BR-2009, #173)
     "List every blocking defect you find, not only the first: a defect you leave out blocks a later landing of the same text. A blocking finding must involve at least one changed or deleted document; a defect only between documents this landing does not change is a `note`.",
@@ -295,8 +313,8 @@ function promptHead(corpus: Corpus, changed: readonly Doc[], extras: ReviewExtra
     "When the change shown below has a section 方案依据 (its design basis), add a note (never block) naming the change id for each of these: a decision it says it reuses does not decide a choice the change makes (a new choice hidden behind the reuse); it names no worst failure or no result that would prove the choice wrong; its evidence for persisted data, an outside boundary or a dependency is a link or a claim with no answer to the question that kind of choice raises (how the data evolves and recovers; the outside thing's own configuration and limits; why this dependency and its limits where it runs).",
     STATIC_END,
     extras.wording?.length
-      ? `Answer with JSON only: ${ANSWER_FORMAT_RULE}, ${WORDING_FORMAT}}, with one wording entry per rule under # Wording judgements`
-      : `Answer with JSON only: ${ANSWER_FORMAT_RULE}}`,
+      ? `Answer with JSON only: ${answerFormatRule(extras.criteria)}, ${WORDING_FORMAT}}, with one wording entry per rule under # Wording judgements`
+      : `Answer with JSON only: ${answerFormatRule(extras.criteria)}}`,
     ...(note ? [note] : []),
     ...(extras.part ? [partNote(extras.part.i, extras.part.n)] : []),
     "",
@@ -744,8 +762,20 @@ export async function runReview(command: string, cwd: string, prompt: string, li
   return v.ok ? parse(v.value) : v;
 }
 
+/** What canon adds to a finding under a project criterion marked advice only (D-180). */
+export const adviceNote = (criterion: string): string => `(canon: [${criterion}] only gives advice, so taken as a note)`;
+
 /** What one review answer means: the verdict canon derives, the findings as text, the wording answers (BR-2367, D-74). */
-export function parseAnswer(v: unknown): Result<ReviewVerdict> {
+export const parseAnswer: AnswerParser = (v) => answerParser([])(v);
+
+/** The parser of answers that may also name the project's criteria `project:<key>` (BR-2367, D-180). */
+export const answerParser = (criteria: readonly ProjectCriterion[]): AnswerParser => (v) => parseWith(v, criteria);
+
+function parseWith(v: unknown, criteria: readonly ProjectCriterion[]): Result<ReviewVerdict> {
+  const project = new Map(criteria.map((c) => [projectName(c), c]));
+  const known: readonly string[] = [...CRITERIA, ...project.keys()];
+  // reason: a project criterion must quote what it concerns, as a contradiction must (BR-2481, D-180)
+  const mustQuote = (c: string): boolean => MUST_QUOTE.includes(c) || project.has(c);
   const a = v !== null && typeof v === "object" && !Array.isArray(v) ? (v as { verdict?: unknown; findings?: unknown; wording?: unknown }) : {};
   const w = a.wording;
   const entries = w !== null && typeof w === "object" && !Array.isArray(w) ? Object.entries(w as Record<string, unknown>) : undefined;
@@ -768,16 +798,18 @@ export function parseAnswer(v: unknown): Result<ReviewVerdict> {
   const findings: string[] = [];
   let blocking = false;
   for (const [i, f] of list.entries()) {
-    const bad = (why: string) => err("invalid", `review finding ${i + 1} ${why}; each finding is {"criterion":"<${CRITERIA.join("|")}|note>","text":"<sentence>"}`);
+    const bad = (why: string) => err("invalid", `review finding ${i + 1} ${why}; each finding is {"criterion":"<${known.join("|")}|note>","text":"<sentence>"}`);
     if (!isObject(f)) return bad("is not an object");
     const { criterion, text } = f as { criterion?: unknown; text?: unknown };
     if (typeof text !== "string" || text.trim() === "") return bad("has no text");
     if (criterion === "note") findings.push(text);
+    // reason: the project marked this criterion advice only: its findings are notes (D-180)
+    else if (typeof criterion === "string" && project.get(criterion)?.advisory) findings.push(`${text} ${adviceNote(criterion)}`);
     // reason: these are about text that exists; one that quotes none of it cannot be checked, and the ones seen said they found nothing (BR-2481, D-119, #219)
-    else if (typeof criterion === "string" && MUST_QUOTE.includes(criterion) && quotedSpans(text).length === 0) findings.push(`${text} ${unquotedNote(criterion)}`);
+    else if (typeof criterion === "string" && mustQuote(criterion) && quotedSpans(text).length === 0) findings.push(`${text} ${unquotedNote(criterion)}`);
     // reason: a finding that itself concludes there is no blocking problem blocks nothing; recorded as open it waited on the owner (BR-2523, C-597)
-    else if (typeof criterion === "string" && CRITERIA.includes(criterion) && selfCleared(text)) findings.push(`${text} ${clearedNote(criterion)}`);
-    else if (typeof criterion === "string" && CRITERIA.includes(criterion)) {
+    else if (typeof criterion === "string" && known.includes(criterion) && selfCleared(text)) findings.push(`${text} ${clearedNote(criterion)}`);
+    else if (typeof criterion === "string" && known.includes(criterion)) {
       blocking = true;
       findings.push(`[${criterion}] ${text}`);
     } else return bad(`has criterion ${JSON.stringify(criterion ?? null)}, not a criterion name or "note"`);
@@ -801,8 +833,9 @@ export function onlyChangedBlock(v: ReviewVerdict, changed: ReadonlySet<string>)
   let keyed = false;
   let blocking = false;
   const findings = v.findings.map((f) => {
-    const m = /^\[([a-z-]+)\] /.exec(f);
-    if (!m || !(RULE_CRITERIA as readonly string[]).includes(m[1]!)) return f;
+    const m = /^\[((?:project:)?[a-z0-9-]+)\] /.exec(f);
+    // reason: canon writes `[project:<key>]` only for a criterion the project declared; it is judged like a built-in one (BR-2485, D-180)
+    if (!m || !((RULE_CRITERIA as readonly string[]).includes(m[1]!) || m[1]!.startsWith(PROJECT_PREFIX))) return f;
     keyed = true;
     const text = f.slice(m[0].length);
     const ids = namedIds(text);
@@ -854,7 +887,8 @@ export function standingText(root: string, instructions: readonly string[]): Sta
 
 const SHIPPED_NOTE = "A description marked `(shipped by canon)` is written by canon and cannot be changed in this project: when both places of a duplication are such texts, neither block nor note it; when the project's own text duplicates one in a line this landing added or changed, block as usual and say to keep the canon text and change the project's.";
 
-export function duplicatePrompt(changed: readonly string[], standing: StandingText, guide: string | undefined, changedSkills: readonly { path: string; text: string }[] = [], diffs: readonly { path: string; diff: string }[] = []): string {
+export function duplicatePrompt(changed: readonly string[], standing: StandingText, guide: string | undefined, changedSkills: readonly { path: string; text: string }[] = [], diffs: readonly { path: string; diff: string }[] = [], criteria: readonly ProjectCriterion[] = []): string {
+  const keys = ["duplication", ...criteria.map(projectName)];
   const parts: string[] = [
     "You review the standing instructions of a project: text loaded into every AI coding session at start. The same requirement written in two places drifts apart, and the reader no longer knows which one holds.",
     "Block only duplication this landing introduces: one requirement (an instruction, a condition or a qualifier) is stated in two standing texts below, or twice in one of them, in any wording or language, and at least one of the two places is in a line this landing added or changed (a `+` line of the diffs below). A moved line (removed in one place, added in another) counts as added; a deleted line creates no duplication.",
@@ -863,8 +897,12 @@ export function duplicatePrompt(changed: readonly string[], standing: StandingTe
     "Each finding names both places (file or source, and the sentence) and which one to keep.",
     "Write the findings in the language the changed text is written in.",
     // reason: same answer format as the rule review, so canon derives the verdict here too (BR-2367, D-74)
-    `\`duplication\` is the only blocking criterion: a finding that matches it is given with the key \`duplication\`; every other remark (old duplication in unchanged text, a pointer, a qualifier) is given with the key \`note\`, which never blocks. ${NO_VERDICT}`,
-    'Answer with JSON only: {"findings":[{"criterion":"duplication"|"note","text":"<one sentence>"}]}',
+    criteria.length === 0
+      ? `\`duplication\` is the only blocking criterion: a finding that matches it is given with the key \`duplication\`; every other remark (old duplication in unchanged text, a pointer, a qualifier) is given with the key \`note\`, which never blocks. ${NO_VERDICT}`
+      : `\`duplication\` is a blocking criterion: a finding that matches it is given with the key \`duplication\`; every other remark (old duplication in unchanged text, a pointer, a qualifier) is given with the key \`note\`, which never blocks, unless it matches one of the project's criteria below. ${NO_VERDICT}`,
+    // reason: the project's criteria judge its skills and instruction files too (D-180)
+    ...projectCriteriaLines(criteria),
+    `Answer with JSON only: {"findings":[{"criterion":${keys.map((k) => `"${k}"`).join("|")}|"note","text":"<one sentence>"}]}`,
     "",
     `# Changed in this landing: ${changed.join(", ")}`,
   ];

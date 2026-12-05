@@ -7,7 +7,8 @@ import type { Running } from "../../work/land/outcome.ts";
 import { readCorpus } from "../documents/read.ts";
 import type { Doc } from "../documents/model.ts";
 import { findDoc } from "../query/query.ts";
-import { changeBasis, partsNote, reviewPromptParts, runReviews, splitNote, type ReviewLimits, type ReviewVerdict, onlyChangedBlock, type Slots } from "./review.ts";
+import { answerParser, changeBasis, partsNote, reviewPromptParts, runReviews, splitNote, type ReviewLimits, type ReviewVerdict, onlyChangedBlock, type Slots } from "./review.ts";
+import { criteriaOn, type ProjectCriterion } from "./criteria.ts";
 import { reviewBudget } from "./budget.ts";
 import { REVIEW_NONE } from "./config-keys.ts";
 import { reviewTree } from "../../work/land/checks/review-tree.ts";
@@ -43,6 +44,9 @@ export async function reviewLanded(ws: Workspace, job: LandedJob, say: Say, guid
   if (job.reviewer) say(`review: run again with main's review command at ${job.reviewer.slice(0, 9)}, not the one at ${job.base.slice(0, 9)} before the landing (BR-2449)`);
   const settings = reviewSettingsOn(ws.primary, by);
   if (!settings.ok) return err("invalid", `canon/config.yaml at ${by.slice(0, 9)} cannot be read for the review settings: ${settings.error.message}`);
+  // reason: the project's criteria are read at the same commit as the reviewer, never from the landed tree (D-180, BR-2074)
+  const criteria = criteriaOn(ws.primary, by);
+  if (!criteria.ok) return err(criteria.error.code, `canon/config.yaml at ${by.slice(0, 9)}: ${criteria.error.message}`);
   const headRunning: Running = {};
   const at = reviewTree(ws, headRunning, job.head);
   const run = reviewTree(ws, running, by);
@@ -51,7 +55,7 @@ export async function reviewLanded(ws: Workspace, job: LandedJob, say: Say, guid
     if (!dir.ok) return dir;
     // reason: the signal handler removes this tree too, so a stopped reviewer leaves no worktree behind (BR-2441)
     running.readTree = dir.value;
-    return await reviewIn(ws, job, say, guide, running, settings.value, dir.value, run, slots);
+    return await reviewIn(ws, job, say, guide, running, settings.value, criteria.value, dir.value, run, slots);
   } finally {
     const a = at.release();
     running.readTree = undefined;
@@ -61,7 +65,7 @@ export async function reviewLanded(ws: Workspace, job: LandedJob, say: Say, guid
   }
 }
 
-async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string | undefined, running: Running, s: ReviewSettings, wt: string, tree: ReturnType<typeof reviewTree>, slots: Slots | undefined): Promise<Result<void>> {
+async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string | undefined, running: Running, s: ReviewSettings, criteria: readonly ProjectCriterion[], wt: string, tree: ReturnType<typeof reviewTree>, slots: Slots | undefined): Promise<Result<void>> {
   const { base, head, change } = job;
   const read = readCorpus(wt, ws.config.types, ws.config);
   const scope = reviewScope(wt, base, head, read.corpus);
@@ -95,7 +99,7 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
     const overview = architectureOf(wt, base, head);
     if (!overview.ok) return overview;
     const architecture = overview.value;
-    const extras = { tests: namedTests(ws.db, wt, ws.config, changedDocs.filter((d) => d.kind === "rule").map((d) => d.id)), deleted, readmes, deletedReadmes, change: change ? findDoc(read.corpus, change) : undefined, added: scope.added, namedInAdded: scope.namedInAdded, restatements: scope.restatements, activated: scope.activated, ...(architecture ? { architecture } : {}) };
+    const extras = { criteria, tests: namedTests(ws.db, wt, ws.config, changedDocs.filter((d) => d.kind === "rule").map((d) => d.id)), deleted, readmes, deletedReadmes, change: change ? findDoc(read.corpus, change) : undefined, added: scope.added, namedInAdded: scope.namedInAdded, restatements: scope.restatements, activated: scope.activated, ...(architecture ? { architecture } : {}) };
     const parted = reviewPromptParts(wt, read.corpus, changedDocs, extras, s.reviewMaxPromptBytes);
     if (!parted.ok) return err("invalid", parted.error.message);
     const prompts = parted.value.prompts;
@@ -115,6 +119,8 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
         ...[...changedDocs.map((d) => d.path), ...readmePaths].map((path) => ({ path, text: readFileSync(join(wt, path), "utf8") })),
         ...(basis !== undefined && extras.change ? [{ path: `${extras.change.path}#方案依据`, text: basis }] : []),
         // reason: which rule this landing activates, and its declared targets' text, are reviewed too, so an older pass of the same documents is not reused for them (BR-2496)
+        // reason: a pass under other project criteria does not answer these ones (D-180)
+        ...(criteria.length > 0 ? [{ path: "review_criteria", text: JSON.stringify(criteria) }] : []),
         ...scope.activated.map((a) => ({ path: `${a.id}#activated`, text: a.targets.map((t) => { const doc = read.corpus.docs.find((d) => d.id === t); return `${t}\n${doc ? readFileSync(join(wt, doc.path), "utf8") : ""}`; }).join("\n") })),
       ],
       deleted: [...deleted, ...deletedReadmes].map((d) => ({ path: d.path, text: d.text })),
@@ -132,7 +138,7 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
         const targets = new Set(scope.activated.flatMap((a) => a.targets));
         const keep = new Set<Doc>([...changedDocs, ...since, ...read.corpus.docs.filter((d) => targets.has(d.id))]);
         // reason: retain added lines so old restatements cannot block an incremental review (BR-2405, D-84).
-        const small = reviewPromptParts(wt, { ...read.corpus, docs: read.corpus.docs.filter((d) => keep.has(d)) }, changedDocs, { tests: namedTests(ws.db, wt, ws.config, changedDocs.filter((d) => d.kind === "rule").map((d) => d.id)), deleted, readmes, deletedReadmes, change: extras.change, added: scope.added, namedInAdded: scope.namedInAdded, activated: scope.activated, incremental: { from: usable.event, added: since } }, s.reviewMaxPromptBytes);
+        const small = reviewPromptParts(wt, { ...read.corpus, docs: read.corpus.docs.filter((d) => keep.has(d)) }, changedDocs, { criteria, tests: namedTests(ws.db, wt, ws.config, changedDocs.filter((d) => d.kind === "rule").map((d) => d.id)), deleted, readmes, deletedReadmes, change: extras.change, added: scope.added, namedInAdded: scope.namedInAdded, activated: scope.activated, incremental: { from: usable.event, added: since } }, s.reviewMaxPromptBytes);
         if (!small.ok) return err("invalid", small.error.message);
         const smallParts = partsNote(small.value.parts);
         if (smallParts) say(`review: ${smallParts}`);
@@ -153,7 +159,7 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
       } else {
         const at = tree.get();
         if (!at.ok) return at;
-        const r = await runReviews(reviewer, at.value, rulePrompts, limits, s.reviewParallel);
+        const r = await runReviews(reviewer, at.value, rulePrompts, limits, s.reviewParallel, answerParser(criteria));
         if (!r.ok) return err("io", couldNotRun("rule", r.error.message, at.value, job.reviewer ?? base, job.reviewer ? "main" : "before"));
         // reason: incremental reviews keep the earlier passing notes (BR-2145).
         const verdict = onlyChangedBlock(incremental && usable ? { verdict: r.value.verdict, findings: [...usable.findings, ...r.value.findings] } : r.value, new Set(docIds));
@@ -164,7 +170,7 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
   }
   let duplicate: string | undefined;
   if (standing.length > 0) {
-    const prompt = duplicateReviewPrompt(wt, base, head, standing, s.instructions, guide);
+    const prompt = duplicateReviewPrompt(wt, base, head, standing, s.instructions, guide, criteria);
     if (!prompt.ok) return prompt;
     duplicate = prompt.value;
   }
@@ -184,7 +190,7 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
     const at = tree.get();
     if (!at.ok) return at;
     // reason: through runReviews so the call takes one of the slots shared with the reviews running at once (BR-2487)
-    const v = await runReviews(reviewer, at.value, [duplicate], limits, 1);
+    const v = await runReviews(reviewer, at.value, [duplicate], limits, 1, answerParser(criteria));
     if (!v.ok) return err("io", couldNotRun("duplicate", v.error.message, at.value, job.reviewer ?? base, job.reviewer ? "main" : "before"));
     const done = settle(ws, job, say, v.value, standing, readmeMap, "duplicate", { landed: job.landed, docs: standing, reviewed: standing, commit: head, base });
     if (!done.ok) return done;

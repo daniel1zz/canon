@@ -1,4 +1,5 @@
 import { standingInstructions } from "../../../kernel/agent.ts";
+import type { ProjectCriterion } from "../../../knowledge/review/criteria.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
@@ -189,7 +190,7 @@ export function guideToCompare(wt: string, binary: string | undefined, bun = "bu
 }
 
 /** The prompt of the duplicate review of `standing`, with the diff of each file (BR-2143). */
-export function duplicateReviewPrompt(wt: string, base: string, head: string, standing: readonly string[], instructions: readonly string[], binaryGuide: string | undefined): Result<string> {
+export function duplicateReviewPrompt(wt: string, base: string, head: string, standing: readonly string[], instructions: readonly string[], binaryGuide: string | undefined, criteria: readonly ProjectCriterion[] = []): Result<string> {
   const guide = guideToCompare(wt, binaryGuide);
   if (!guide.ok) return guide;
   const diffs: { path: string; diff: string }[] = [];
@@ -198,7 +199,7 @@ export function duplicateReviewPrompt(wt: string, base: string, head: string, st
     if (!d.ok) return err("io", d.error.message);
     diffs.push({ path, diff: d.value });
   }
-  return ok(duplicatePrompt(standing, standingText(wt, instructions), guide.value, standing.filter((p) => SKILL_FILE.test(p)).map((path) => ({ path, text: readFileSync(join(wt, path), "utf8") })), diffs));
+  return ok(duplicatePrompt(standing, standingText(wt, instructions), guide.value, standing.filter((p) => SKILL_FILE.test(p)).map((path) => ({ path, text: readFileSync(join(wt, path), "utf8") })), diffs, criteria));
 }
 
 /** The review settings canon/config.yaml has at `rev` (main), each read as canon reads it; defaults when it has no config (#115). */

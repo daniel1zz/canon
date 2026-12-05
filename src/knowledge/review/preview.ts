@@ -18,7 +18,8 @@ import { REVIEW_NONE } from "./config-keys.ts";
 import { passedReview, reviewKey } from "../../work/land/checks/review-reuse.ts";
 import type { Doc, Corpus } from "../documents/model.ts";
 import { planClose, wordingQuestions } from "../../work/execution/landing.ts";
-import { judgeWording, onlyChangedBlock, reviewPromptParts, type ReviewExtras, runReview, runReviews, type ReviewVerdict, type WordingWhy } from "./review.ts";
+import { answerParser, judgeWording, onlyChangedBlock, reviewPromptParts, type ReviewExtras, runReview, runReviews, type ReviewVerdict, type WordingWhy } from "./review.ts";
+import { criteriaOn } from "./criteria.ts";
 
 /** What `canon work review` found, as the command turns it into text and an exit code (BR-2358). */
 export type PreviewOutcome =
@@ -98,6 +99,10 @@ export async function previewReview(ws: Workspace, guide: string | undefined): P
   const settings = reviewSettingsOn(ws.root, main.value);
   if (!settings.ok) return { kind: "failed", message: `canon/config.yaml on ${ws.config.main} cannot be read for the review settings: ${settings.error.message}` };
   const onMain = settings.value;
+  // reason: the project's criteria come from main's committed file, never this worktree's, so a change cannot loosen its own review (D-180)
+  const criteria = criteriaOn(ws.root, main.value);
+  if (!criteria.ok) return criteria.error.code === "invalid" ? usage(`canon/config.yaml on ${ws.config.main}: ${criteria.error.message}`) : { kind: "failed", message: criteria.error.message };
+  const parse = answerParser(criteria.value);
   // reason: a project whose reviewer refuses previews turns them off; the review after landing still runs (BR-2358, #307)
   if (!onMain.reviewPreview) return { kind: "disabled", main: main.value };
   const read = readCorpus(ws.root, ws.config.types, ws.config);
@@ -123,7 +128,7 @@ export async function previewReview(ws: Workspace, guide: string | undefined): P
     if (!touched.ok) return { kind: "failed", message: touched.error.message };
     const notRun = notRunTests(ws.db, ws.root, ws.config, ruleIds, new Set(touched.value.split("\n").filter(Boolean)));
     notRunFiles = [...new Set([...notRun.values()].flat())].sort();
-    const prompts = reviewPromptParts(ws.root, read.corpus, scope.changedDocs, { tests: namedTests(ws.db, ws.root, ws.config, ruleIds), notRun, deleted: scope.deleted, readmes: scope.readmes, deletedReadmes: scope.deletedReadmes, change: findDoc(read.corpus, subject), wording: wording.questions, added: scope.added, namedInAdded: scope.namedInAdded, restatements: scope.restatements, activated: scope.activated, ...(architecture.value ? { architecture: architecture.value } : {}) }, onMain.reviewMaxPromptBytes);
+    const prompts = reviewPromptParts(ws.root, read.corpus, scope.changedDocs, { criteria: criteria.value, tests: namedTests(ws.db, ws.root, ws.config, ruleIds), notRun, deleted: scope.deleted, readmes: scope.readmes, deletedReadmes: scope.deletedReadmes, change: findDoc(read.corpus, subject), wording: wording.questions, added: scope.added, namedInAdded: scope.namedInAdded, restatements: scope.restatements, activated: scope.activated, ...(architecture.value ? { architecture: architecture.value } : {}) }, onMain.reviewMaxPromptBytes);
     if (!prompts.ok) return { kind: "failed", message: prompts.error.message };
     // reason: decide reuse before counting actual calls; preview and land caches remain distinct (BR-2490, BR-2361).
     const hash = reviewKey("preview", onMain.review, onMain.reviewMaxPromptBytes, prompts.value.prompts);
@@ -131,7 +136,7 @@ export async function previewReview(ws: Workspace, guide: string | undefined): P
   }
   let duplicate: string | undefined;
   if (standing.length > 0) {
-    const prompt = duplicateReviewPrompt(ws.root, base.value, head.value, standing, onMain.instructions, guide);
+    const prompt = duplicateReviewPrompt(ws.root, base.value, head.value, standing, onMain.instructions, guide, criteria.value);
     if (!prompt.ok) return { kind: "failed", message: prompt.error.message };
     duplicate = prompt.value;
   }
@@ -169,7 +174,7 @@ export async function previewReview(ws: Workspace, guide: string | undefined): P
       } else {
         const at = tree.get();
         if (!at.ok) return { kind: "failed", message: at.error.message };
-        const run = await runReviews(onMain.review, at.value, prompts, limits, onMain.reviewParallel);
+        const run = await runReviews(onMain.review, at.value, prompts, limits, onMain.reviewParallel, parse);
         if (!run.ok) return { kind: "failed", message: couldNotRun("rule", run.error.message, at.value, main.value) };
         v = run.value;
       }
@@ -186,7 +191,7 @@ export async function previewReview(ws: Workspace, guide: string | undefined): P
     if (duplicate !== undefined) {
       const at = tree.get();
       if (!at.ok) return { kind: "failed", message: at.error.message };
-      const v = await runReview(onMain.review, at.value, duplicate, limits);
+      const v = await runReview(onMain.review, at.value, duplicate, limits, parse);
       if (!v.ok) return { kind: "failed", message: couldNotRun("duplicate", v.error.message, at.value, main.value) };
       findings.push(...v.value.findings.map((text) => ({ review: "duplicate" as const, text })));
       blocked ||= v.value.verdict === "block";

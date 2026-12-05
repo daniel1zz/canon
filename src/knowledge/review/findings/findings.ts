@@ -25,8 +25,9 @@ const CRITERIA: readonly string[] = [...RULE_CRITERIA, ...DUPLICATE_CRITERIA, ..
 
 /** A finding as the review events store it: `[criterion] text` for a blocking one, the bare text for a note (BR-2367). */
 export function findingOf(stored: string): Finding {
-  const m = /^\[([a-z-]+)\] ([\s\S]*)$/.exec(stored);
-  return m && CRITERIA.includes(m[1]!) ? { criterion: m[1]!, text: m[2]! } : { criterion: "note", text: stored };
+  const m = /^\[((?:project:)?[a-z0-9-]+)\] ([\s\S]*)$/.exec(stored);
+  // reason: canon writes `[project:<key>]` only for a criterion the project declared on main, recorded like a built-in one (BR-2442, D-180)
+  return m && (CRITERIA.includes(m[1]!) || m[1]!.startsWith("project:")) ? { criterion: m[1]!, text: m[2]! } : { criterion: "note", text: stored };
 }
 
 const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
