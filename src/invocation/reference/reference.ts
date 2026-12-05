@@ -19,12 +19,14 @@ export const MODELINE = `# yaml-language-server: $schema=../${SCHEMA_FILE}`;
 
 /** Keys in the order an unknown key's error lists them, which is the order people read them in. */
 const KEYS = [...CONFIG_KEYS].map(([, k]) => k).sort((a, b) => a.listed - b.listed);
+/** The keys canon/config.yaml may write, which the schema describes; a key only local.yaml may set is not one (BR-2688). */
+const SCHEMA_KEYS = KEYS.filter((k) => k.local !== "only");
 
 export function configSchema(): JsonSchema {
   // reason: null means unset (BR-2116), so a key's needs apply only when it is not null, and are met only by values
   // that are not null; a plain property dependency would refuse `shared: null` that canon accepts (BR-2175, issue #62)
   const dependencies = Object.fromEntries(
-    KEYS.filter((k) => k.needs?.length).map((k) => [
+    SCHEMA_KEYS.filter((k) => k.needs?.length).map((k) => [
       k.key,
       { anyOf: [{ properties: { [k.key]: { type: "null" } } }, { required: [...k.needs!], properties: Object.fromEntries(k.needs!.map((n) => [n, { not: { type: "null" } }])) }] },
     ]),
@@ -37,8 +39,8 @@ export function configSchema(): JsonSchema {
     additionalProperties: false,
     // reason: a dotted key lives under its group's parent mapping, as canon/config.yaml writes it (BR-2638)
     properties: {
-      ...Object.fromEntries(KEYS.filter((k) => !k.key.includes(".")).map((k) => [k.key, { ...k.schema, description: k.doc }])),
-      ...(KEYS.some((k) => k.key.startsWith(`${POLICIES}.`)) ? { [POLICIES]: { type: ["object", "null"], additionalProperties: false, description: "Policies a project sets, by group; each group is declared by the domain that uses it (BR-2638).", properties: Object.fromEntries(KEYS.filter((k) => k.key.startsWith(`${POLICIES}.`)).map((k) => [k.key.slice(POLICIES.length + 1), { ...k.schema, description: k.doc }])) } } : {}),
+      ...Object.fromEntries(SCHEMA_KEYS.filter((k) => !k.key.includes(".")).map((k) => [k.key, { ...k.schema, description: k.doc }])),
+      ...(SCHEMA_KEYS.some((k) => k.key.startsWith(`${POLICIES}.`)) ? { [POLICIES]: { type: ["object", "null"], additionalProperties: false, description: "Policies a project sets, by group; each group is declared by the domain that uses it (BR-2638).", properties: Object.fromEntries(SCHEMA_KEYS.filter((k) => k.key.startsWith(`${POLICIES}.`)).map((k) => [k.key.slice(POLICIES.length + 1), { ...k.schema, description: k.doc }])) } } : {}),
     },
     ...(Object.keys(dependencies).length ? { dependencies } : {}),
   };

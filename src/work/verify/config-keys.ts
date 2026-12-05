@@ -1,9 +1,36 @@
-import { err, ok } from "../../kernel/result.ts";
+import { err, ok, type Result } from "../../kernel/result.ts";
 import { configKey, optionalString, positiveNumber, positiveValue, stringValue, TUNABLE, optional, required } from "../../invocation/key.ts";
 import { REPORT_PLACEHOLDER, REPORT_RECIPES } from "./report.ts";
 
 /** Where `test_command` takes the test file's path (BR-2160). */
 export const FILE_PLACEHOLDER = "{file}";
+
+/** A host of `remote_hosts`: ssh gets it as an argument, so it is not empty, has no white space and does not start with `-` (BR-2689). */
+export const REMOTE_HOST = /^[^\s-]\S*$/;
+
+/** One machine of `remote_hosts` (BR-2689). */
+export interface RemoteHost {
+  readonly host: string;
+  readonly slots: number;
+}
+
+function readRemoteHosts(v: unknown): Result<readonly RemoteHost[] | undefined> {
+  if (v === null) return ok(undefined);
+  if (!Array.isArray(v)) return err("invalid", "`remote_hosts` must be a list of `{host, slots}`");
+  const out: RemoteHost[] = [];
+  for (const [i, item] of v.entries()) {
+    const at = `\`remote_hosts\` item ${i + 1}`;
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return err("invalid", `${at} must be a mapping of host and slots`);
+    const extra = Object.keys(item).find((k) => k !== "host" && k !== "slots");
+    if (extra !== undefined) return err("invalid", `${at}: unknown entry \`${extra}\` (known: host, slots)`);
+    const { host, slots } = item as Record<string, unknown>;
+    // reason: the host becomes an argument of ssh; one starting with `-` would be read as an option (BR-2689)
+    if (typeof host !== "string" || !REMOTE_HOST.test(host)) return err("invalid", `${at}: \`host\` must be a name ssh connects to: not empty, no white space, not starting with \`-\`, got ${JSON.stringify(host)}`);
+    if (typeof slots !== "number" || !Number.isInteger(slots) || slots < 1) return err("invalid", `${at}: \`slots\` must be a whole number of at least 1, got ${JSON.stringify(slots)}`);
+    out.push({ host, slots });
+  }
+  return ok(out);
+}
 
 /** canon/config.yaml keys of `canon work test` (C-135). */
 export const verifyKeys = {
@@ -141,6 +168,33 @@ export const verifyKeys = {
     },
     listed: 234.5,
     checked: 234.5,
+  }),
+  remoteHosts: configKey<readonly RemoteHost[] | undefined>({
+    key: "remote_hosts",
+    local: "only",
+    doc: "This machine's other machines a heavy step's project command may hand test shards to: a list of `{host, slots}`, host a name ssh connects to, slots how many run there at once. Only in this clone's local.yaml. canon checks once per process which hosts answer (and print what remote_version_command prints here) and gives the command CANON_REMOTE_HOSTS and CANON_SSHLOGINFILE; unset, no ssh runs (BR-2689, D-184).",
+    default: undefined,
+    schema: { type: ["array", "null"], items: { type: "object", additionalProperties: false, required: ["host", "slots"], properties: { host: { type: "string", pattern: REMOTE_HOST.source }, slots: { type: "integer", minimum: 1 } } } },
+    read: readRemoteHosts,
+    flow: {
+      steps: ["test.run"],
+      role: optional("不写：重步骤的命令拿不到远程主机，不跑 ssh"),
+    },
+    listed: 234.6,
+    checked: 234.6,
+  }),
+  remoteVersionCommand: configKey<string | undefined>({
+    key: "remote_version_command",
+    doc: "Shell command whose output must be the same here and on a remote_hosts host for that host to be used, such as `godot --version`: run with sh -c in the repository and over ssh on each host, compared with white space trimmed at both ends. Unset, a host that answers ssh is used (BR-2689).",
+    default: undefined,
+    schema: optionalString,
+    read: stringValue("remote_version_command"),
+    flow: {
+      steps: ["test.run"],
+      role: optional("不写：连得上的远程主机就用，不核对版本"),
+    },
+    listed: 234.7,
+    checked: 234.7,
   }),
   heavyCommands: configKey<readonly string[]>({
     key: "heavy_commands",

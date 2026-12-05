@@ -12,6 +12,8 @@ import { changeIdsOnBranches } from "../session/inflight.ts";
 import { groupAlive } from "./stop-groups.ts";
 import { jobCap, startPool, type CpuState, type FileResult } from "./pool.ts";
 import { testActor } from "./test-actor.ts";
+import { heavyEnv } from "./heavy-step.ts";
+import { remoteEnv } from "./remote-hosts.ts";
 import type { Slot } from "./slot.ts";
 import {
   checkTree, EXIT_OF_SIGNAL, fileTimesOf, machineDeps, noTestCommand, RERUN_MAX, runShell, runTestFile, secs, selectTests, slotOutcome, STOP_SIGNALS,
@@ -151,6 +153,8 @@ async function runCombined(ws: Workspace, all: readonly Selected[], say: (line: 
   if (!mainHead.ok) return mainHead;
   const dir = combinedDir(ws);
   const groups = new Set<number>();
+  // reason: the remote hosts are checked when the first project command is about to start, once per process (BR-2689)
+  const env = async () => heavyEnv(await remoteEnv(ws));
   let removed = false;
   const removeTree = () => {
     if (removed) return;
@@ -284,7 +288,7 @@ async function runCombined(ws: Workspace, all: readonly Selected[], say: (line: 
     treeWs = tree;
     if (tree.config.setup) {
       // reason: the combined tree belongs to no single change, so its setup gets no port (BR-2267, as the batch worktree, BR-2172)
-      const r = await runShell(dir, tree.config.setup, groups);
+      const r = await runShell(dir, tree.config.setup, groups, await env());
       if (signal !== undefined) return ok(undefined);
       if (r.exitCode !== 0) {
         setupFailed = `setup exited ${r.exitCode} in the combined worktree`;
@@ -304,7 +308,7 @@ async function runCombined(ws: Workspace, all: readonly Selected[], say: (line: 
     for (const f of files) say(`  ${f.padEnd(width)}  ${union.get(f)!.map((u) => `${u.id}: ${u.reasons.join("; ")}`).join(" | ")}`);
 
     if (tree.config.typecheckCommand) {
-      const r = await runShell(dir, tree.config.typecheckCommand, groups);
+      const r = await runShell(dir, tree.config.typecheckCommand, groups, await env());
       if (signal !== undefined) return ok(undefined);
       treeTypecheck = r.exitCode;
       show(r, "typecheck", "");
@@ -313,7 +317,7 @@ async function runCombined(ws: Workspace, all: readonly Selected[], say: (line: 
         // reason: whose type error it is is told by each change's own worktree; its verdict is its own (BR-2682)
         for (const m of tested) {
           if (!m.ws.config.typecheckCommand) continue;
-          const alone = await runShell(m.ws.root, m.ws.config.typecheckCommand, groups);
+          const alone = await runShell(m.ws.root, m.ws.config.typecheckCommand, groups, await env());
           if (signal !== undefined) return ok(undefined);
           verdicts.get(m.id)!.typecheck = alone.exitCode;
           show(alone, "typecheck", ` (alone in ${m.id})`);
@@ -335,8 +339,9 @@ async function runCombined(ws: Workspace, all: readonly Selected[], say: (line: 
       if (cap === 1) say(`test files: one at a time (${setting})`);
       else if (!first) say("test files: one at a time (CPU usage cannot be read)");
       else say(`test files: up to ${cap} at once (${setting}), another one only while at least 1 CPU is idle`);
+      const fileEnv = await env();
       const pool = startPool({
-        files: present, cap, first, run: (file) => runTestFile(tree, testCommand, file, groups), readCpu: deps.readCpu, tickMs: deps.tickMs, graceMs: deps.graceMs, say,
+        files: present, cap, first, run: (file) => runTestFile(tree, testCommand, file, groups, fileEnv), readCpu: deps.readCpu, tickMs: deps.tickMs, graceMs: deps.graceMs, say,
         stopping: () => signal !== undefined,
         onEnd: (r) => {
           show(r, r.file, "");
@@ -354,7 +359,7 @@ async function runCombined(ws: Workspace, all: readonly Selected[], say: (line: 
     const alone = async (f: string, m: Selected): Promise<boolean> => {
       let busy = 1;
       running = () => busy;
-      const r = await runTestFile(m.ws, m.ws.config.testCommand ?? testCommand, f, groups);
+      const r = await runTestFile(m.ws, m.ws.config.testCommand ?? testCommand, f, groups, await env());
       busy = 0;
       running = () => 0;
       if (signal !== undefined) return false;

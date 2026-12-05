@@ -37,9 +37,11 @@ export interface ConfigKey<T> {
   readonly flow: KeyFlow<T>;
   /**
    * True when this clone's `<git common dir>/canon/local.yaml` may set the key over canon/config.yaml: only capacity
-   * numbers that decide how much this machine runs at once, never what a check concludes (D-182).
+   * numbers that decide how much this machine runs at once, never what a check concludes (D-182). `only` when the key
+   * belongs to this machine alone and only local.yaml may set it: canon/config.yaml writing it is a configuration error,
+   * and the schema, which describes canon/config.yaml, leaves it out (BR-2688, D-184).
    */
-  readonly local?: true;
+  readonly local?: true | "only";
 }
 
 /**

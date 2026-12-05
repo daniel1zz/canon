@@ -132,10 +132,11 @@ describe("canon config with this clone's local.yaml", () => {
     }
   });
 
-  test("BR-2688 BR-2175: the schema describes canon/config.yaml only, whatever local.yaml sets", () => {
+  test("BR-2688 BR-2175 BR-2689: the schema describes canon/config.yaml only, whatever local.yaml sets, so not remote_hosts", () => {
     const root = withConfig("floor: test ! -e FAIL\ntests: []\n");
     writeLocal(root, "full_test_slots: 1\n");
     expect(canon(root, "config", "--schema").out).toBe(schemaText());
+    expect(Object.keys((configSchema() as { properties: Record<string, unknown> }).properties)).not.toContain("remote_hosts");
   });
 });
 
@@ -286,8 +287,10 @@ describe("the config schema", () => {
     const props: Record<string, { description: string; default?: unknown }> = { ...top };
     for (const [g, p] of Object.entries(top["policies"]?.properties ?? {})) props[`policies.${g}`] = p;
     delete props["policies"];
-    expect(Object.keys(props).sort()).toEqual(CONFIG_KEYS.map(([, k]) => k.key).sort());
-    for (const [, k] of CONFIG_KEYS) {
+    // a key only local.yaml may set is not canon/config.yaml's, which is all the schema describes (BR-2688)
+    const written = CONFIG_KEYS.filter(([, k]) => k.local !== "only");
+    expect(Object.keys(props).sort()).toEqual(written.map(([, k]) => k.key).sort());
+    for (const [, k] of written) {
       expect(props[k.key]!.description).toBe(k.doc);
       if (!("default" in k.schema)) continue;
       const raw = Object.fromEntries((k.needs ?? []).map((n) => [n, "src"]));

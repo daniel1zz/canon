@@ -30,6 +30,7 @@ import { jobCap, readCpu, startPool, type CpuSample, type CpuState, type FileRes
 import { acquireSlot, machineLane, machineSlots, type Slot, type SlotDeps } from "./slot.ts";
 import { criticalHolds } from "./critical-lane.ts";
 import { heavyEnv, passHeavyStep } from "./heavy-step.ts";
+import { remoteEnv } from "./remote-hosts.ts";
 import { machineLoad, type LoadDeps } from "./load-gate.ts";
 import type { Workspace } from "../workspace.ts";
 
@@ -125,12 +126,12 @@ export function selectTests(ws: Workspace, all: boolean, only: readonly string[]
  * recorded for the file at its content's blob hash (BR-2337, D-64); a command that wrote no usable report fails,
  * whatever its own exit code, and nothing is recorded.
  */
-export async function runTestFile(ws: Pick<Workspace, "root" | "db">, template: string, file: string, groups: Set<number>): Promise<Outcome> {
-  if (!template.includes(REPORT_PLACEHOLDER)) return runShell(ws.root, commandFor(template, file), groups);
+export async function runTestFile(ws: Pick<Workspace, "root" | "db">, template: string, file: string, groups: Set<number>, env: Record<string, string>): Promise<Outcome> {
+  if (!template.includes(REPORT_PLACEHOLDER)) return runShell(ws.root, commandFor(template, file), groups, env);
   const dir = mkdtempSync(join(tmpdir(), "canon-report-"));
   try {
     const report = join(dir, "report.xml");
-    const r = await runShell(ws.root, commandFor(template, file, report), groups);
+    const r = await runShell(ws.root, commandFor(template, file, report), groups, env);
     // reason: a run stopped by a signal has no verdict, so no report is expected of it (BR-2304)
     if (r.signalled) return r;
     const cases = readReport(report);
@@ -147,12 +148,12 @@ export async function runTestFile(ws: Pick<Workspace, "root" | "db">, template: 
 
 /**
  * Runs one shell command in `root`, in a process group of its own so a stop reaches all it started (BR-2304), capturing
- * its exit code, time and combined output. `groups` holds the group's leader while it runs.
+ * its exit code, time and combined output. `groups` holds the group's leader while it runs; `env` is heavyEnv's.
  */
-export async function runShell(root: string, command: string, groups: Set<number>): Promise<Outcome> {
+export async function runShell(root: string, command: string, groups: Set<number>, env: Record<string, string>): Promise<Outcome> {
   const t0 = performance.now();
   // reason: a heavy step the command starts does not wait on this one again (BR-2630)
-  const proc = Bun.spawn(["sh", "-c", command], { cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore", detached: true, env: heavyEnv() });
+  const proc = Bun.spawn(["sh", "-c", command], { cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore", detached: true, env });
   groups.add(proc.pid);
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   // reason: a group that still has members (a background process the file left) stays, so a stop signal reaches it; dead ones are dropped, so a reused pid is never signalled (BR-2304)
@@ -455,9 +456,11 @@ async function runWorkTest(ws: Workspace, all: boolean, say: (line: string) => v
     if (!ok) tail(r.output);
   };
 
+  // reason: the remote hosts are checked when the first project command is about to start, once per process (BR-2689)
+  const env = async () => heavyEnv(await remoteEnv(ws));
   const phases = async (): Promise<void> => {
     if (ws.config.typecheckCommand) {
-      const r = await runShell(ws.root, ws.config.typecheckCommand, groups);
+      const r = await runShell(ws.root, ws.config.typecheckCommand, groups, await env());
       // reason: a type check stopped by the signal has no verdict: nothing is recorded or printed, no later step runs (BR-2304)
       if (signal !== undefined) return;
       typecheck = r.exitCode;
@@ -474,8 +477,9 @@ async function runWorkTest(ws: Workspace, all: boolean, say: (line: string) => v
     else if (!first) say("test files: one at a time (CPU usage cannot be read)");
     else say(`test files: up to ${cap} at once (${setting}), another one only while at least 1 CPU is idle`);
 
+    const fileEnv = await env();
     const pool = startPool({
-      files, cap, first, run: (file) => runTestFile(ws, testCommand, file, groups), readCpu: deps.readCpu, tickMs: deps.tickMs, graceMs: deps.graceMs, say,
+      files, cap, first, run: (file) => runTestFile(ws, testCommand, file, groups, fileEnv), readCpu: deps.readCpu, tickMs: deps.tickMs, graceMs: deps.graceMs, say,
       stopping: () => signal !== undefined,
       onEnd: (r) => {
         show(r, false);
@@ -499,7 +503,7 @@ async function runWorkTest(ws: Workspace, all: boolean, say: (line: string) => v
         if (signal !== undefined) return;
         let busy = 1;
         running = () => busy;
-        const r = await runTestFile(ws, testCommand, f, groups);
+        const r = await runTestFile(ws, testCommand, f, groups, fileEnv);
         busy = 0;
         if (signal !== undefined) return;
         rerunAlone.push(f);

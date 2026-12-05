@@ -27,8 +27,11 @@ export function hideFromSelf(name: string): string | undefined {
   delete process.env[name];
   return value;
 }
-/** `process.env` for a project command a heavy step runs, with the variables hideFromSelf removed. */
-export const heavyEnv = (): Record<string, string> => ({ ...startedWith, ...(process.env as Record<string, string>), ...HEAVY_ENV });
+/**
+ * `process.env` for a project command a heavy step runs, with the variables hideFromSelf removed and `remote`, what
+ * remoteEnv answered for the remote hosts (BR-2689).
+ */
+export const heavyEnv = (remote: Readonly<Record<string, string>>): Record<string, string> => ({ ...startedWith, ...(process.env as Record<string, string>), ...remote, ...HEAVY_ENV });
 
 /** One pass for a batch of steps: the first call passes the gate, later calls get the same answer (BR-2630). */
 export function gateOnce(pass: () => Promise<Result<Passed>>): () => Promise<Result<Passed>> {

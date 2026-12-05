@@ -77,6 +77,8 @@ const RETIRED: Readonly<Record<string, string>> = {
 
 /** The keys this clone's local.yaml may set (D-182). */
 const LOCAL_KEYS = CONFIG_KEYS.map(([, k]) => k).filter((k) => k.local);
+/** The keys only local.yaml may set: they belong to this machine alone (BR-2688, D-184). */
+const LOCAL_ONLY = LOCAL_KEYS.filter((k) => k.local === "only").map((k) => k.key);
 
 /** `<git common dir>/canon/local.yaml` of the repository at `root`; undefined outside a git repository, which has no such file (D-182). */
 export function localConfigPath(root: string): string | undefined {
@@ -156,6 +158,8 @@ export function readConfig(root: string): Result<Config> {
     if (MOVED[key]) return bad(`\`${key}\` moved to \`${MOVED[key]}\``);
     if (RETIRED[key]) return bad(`\`${key}\` was removed: ${RETIRED[key]}. Delete the \`${key}\` line from canon/config.yaml`);
     if (!LISTED.includes(key)) return bad(`unknown key \`${key}\` (known: ${LISTED.join(", ")})`);
+    // reason: a key that belongs to one machine is never in git, where other clones would read it (BR-2688, D-184)
+    if (LOCAL_ONLY.includes(key)) return bad(`\`${key}\` can only be set in local.yaml (${localConfigPath(root) ?? "<git common dir>/canon/local.yaml"}), not in canon/config.yaml: it belongs to this machine alone`);
   }
   // reason: a policy group no domain declares is a mistake said loudly, like an unknown key (BR-2638, BR-2045)
   const policies = c[POLICIES];

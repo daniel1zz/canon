@@ -13,6 +13,7 @@ import { git } from "../../../kernel/git.ts";
 import { landingGroups, type Running } from "../outcome.ts";
 import { forgetEnded } from "../../verify/stop-groups.ts";
 import { heavyEnv } from "../../verify/heavy-step.ts";
+import { remoteEnv } from "../../verify/remote-hosts.ts";
 import type { Passed } from "../../verify/load-gate.ts";
 import type { Result } from "../../../kernel/result.ts";
 
@@ -36,7 +37,9 @@ export async function runFloor(ws: Workspace, say: Say, cwd: string, name: strin
   const code = await floorWithReport(ws.db, ws.config, cwd, command, async (command) => {
     // reason: in a process group of its own, so a signal to the landing stops the floor's children too (BR-2099, #262)
     // reason: the floor is a heavy step, so a heavy step it starts does not wait on it again (BR-2630)
-    const proc = Bun.spawn(["sh", "-c", command], { cwd, stdout: fd, stderr: fd, detached: true, env: heavyEnv() });
+    // reason: the remote hosts are checked when the first project command is about to start, once per process (BR-2689)
+    const env = heavyEnv(await remoteEnv(ws));
+    const proc = Bun.spawn(["sh", "-c", command], { cwd, stdout: fd, stderr: fd, detached: true, env });
     const groups = landingGroups(running);
     groups.add(proc.pid);
     const exit = await proc.exited;

@@ -3,6 +3,7 @@ import { err, ok, type Result } from "../../kernel/result.ts";
 import { claimOfWorktree } from "../claims/claims.ts";
 import type { Workspace } from "../workspace.ts";
 import { heavyEnv, passHeavyStep } from "./heavy-step.ts";
+import { remoteEnv } from "./remote-hosts.ts";
 import type { LoadDeps } from "./load-gate.ts";
 import { groupAlive, stopGroups } from "./stop-groups.ts";
 
@@ -42,10 +43,12 @@ export async function heavyRun(ws: Workspace, argv: readonly string[], say: (lin
     say(`stopped by ${stopped!} while waiting for the machine load: the command did not run`);
     return ok(codeOf(stopped!));
   }
+  // reason: the remote hosts are checked once the gate passed, as the command is about to start (BR-2689)
+  const env = heavyEnv(await remoteEnv(ws));
   let proc: ReturnType<typeof Bun.spawn>;
   try {
     // reason: a process group of its own, so a signal reaches everything the command started (BR-2631)
-    proc = Bun.spawn([program, ...rest], { cwd: deps.cwd ?? process.cwd(), stdin: "inherit", stdout: "inherit", stderr: "inherit", detached: true, env: heavyEnv() });
+    proc = Bun.spawn([program, ...rest], { cwd: deps.cwd ?? process.cwd(), stdin: "inherit", stdout: "inherit", stderr: "inherit", detached: true, env });
   } catch (e) {
     return err("io", `canon heavy run: cannot start ${program}: ${(e as Error).message}`);
   }

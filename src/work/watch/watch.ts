@@ -19,6 +19,7 @@ import { REPORT_PLACEHOLDER } from "../verify/report.ts";
 import { publishedCanonReads } from "./published.ts";
 import { runLogged } from "./run.ts";
 import { gateOnce, HEAVY_ENV, passHeavyStep } from "../verify/heavy-step.ts";
+import { remoteEnv } from "../verify/remote-hosts.ts";
 import { acceptAfterFloor } from "../../knowledge/accept/accept.ts";
 import { readCorpus } from "../../knowledge/documents/read.ts";
 import { finishInterrupted, revertBad, runFiles } from "./revert.ts";
@@ -369,8 +370,9 @@ async function testCommit(ws: Workspace, say: Say, sha: string): Promise<Result<
           why = `setup exited ${setup}`;
           reported = config.value.floor.includes(REPORT_PLACEHOLDER);
         } else {
+          // reason: the remote hosts' check writes why one is left out to the floor's log, where its output goes (BR-2689)
           // reason: only a report actually read says the failure was outside the test files; a runner that died before writing one leaves that unknown (BR-2535, BR-2599, #287)
-          code = await floorWithReport(ws.db, config.value, dir, config.value.floor, (command) => runLogged(command, dir, fd, HEAVY_ENV), (line) => writeSync(fd, `${line}\n`), (f) => { failing = f; reported = true; }, { actor: ws.actor, worktree: dir, say: (line) => writeSync(fd, `${line}\n`), gate: gateOnce(() => passHeavyStep(ws, { kind: "floor", subject: "main", worktree: dir, say: (line) => writeSync(fd, `${line}\n`) })) });
+          code = await floorWithReport(ws.db, config.value, dir, config.value.floor, async (command) => runLogged(command, dir, fd, { ...(await remoteEnv({ ...ws, root: dir, config: config.value }, (line) => writeSync(fd, `${line}\n`))), ...HEAVY_ENV }), (line) => writeSync(fd, `${line}\n`), (f) => { failing = f; reported = true; }, { actor: ws.actor, worktree: dir, say: (line) => writeSync(fd, `${line}\n`), gate: gateOnce(() => passHeavyStep(ws, { kind: "floor", subject: "main", worktree: dir, say: (line) => writeSync(fd, `${line}\n`) })) });
           why = `floor exited ${code}`;
           if (code !== 0 && await diskFullIn(log)) {
             const message = `disk full during the floor on ${sha.slice(0, 9)} (log: ${log}); free disk space and run canon floor watch --now to retry`;

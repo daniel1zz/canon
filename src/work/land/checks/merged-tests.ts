@@ -6,6 +6,8 @@ import { availableParallelism } from "node:os";
 import { jobCap, readCpu, startPool, type CpuSample } from "../../verify/pool.ts";
 import { RERUN_MAX, runTestFile } from "../../verify/verify.ts";
 import { readWorkConfig, type Workspace } from "../../workspace.ts";
+import { heavyEnv } from "../../verify/heavy-step.ts";
+import { remoteEnv } from "../../verify/remote-hosts.ts";
 
 /** A test file the landing ran itself, and how that run ended. */
 export interface LandingRun {
@@ -21,15 +23,17 @@ export interface LandingRun {
  * Nothing runs without a `test_command`. `groups` holds the running files' process groups, so a lander stopped by a signal
  * can stop them too.
  */
-export async function runLandingTests(at: Pick<Workspace, "db">, wt: string, testCommand: string | undefined, files: readonly string[], groups: Set<number> = new Set(), jobs: number | "auto" = 1, say: (line: string) => void = () => {}, cpu: () => CpuSample | undefined = readCpu): Promise<LandingRun[]> {
+export async function runLandingTests(at: Pick<Workspace, "db" | "actor" | "config">, wt: string, testCommand: string | undefined, files: readonly string[], groups: Set<number> = new Set(), jobs: number | "auto" = 1, say: (line: string) => void = () => {}, cpu: () => CpuSample | undefined = readCpu): Promise<LandingRun[]> {
   if (!testCommand || files.length === 0) return [];
   const ws = { root: wt, db: at.db };
+  // reason: the remote hosts are checked when the first project command is about to start, once per process (BR-2689)
+  const env = heavyEnv(await remoteEnv({ ...ws, actor: at.actor, config: at.config }));
   const cap = jobCap(jobs, availableParallelism());
   const final = new Map<string, LandingRun>();
   const again: string[] = [];
   let ended = 0;
   const pool = startPool({
-    files, cap, first: cap > 1 ? cpu() : undefined, run: (file) => runTestFile(ws, testCommand, file, groups), readCpu: cpu, tickMs: 2000, graceMs: 500, say,
+    files, cap, first: cap > 1 ? cpu() : undefined, run: (file) => runTestFile(ws, testCommand, file, groups, env), readCpu: cpu, tickMs: 2000, graceMs: 500, say,
     // reason: a lander stopped by a signal stops the running groups and exits itself (land.ts onSignal); the pool needs no stop of its own
     stopping: () => false,
     onEnd: (r) => {
@@ -48,7 +52,7 @@ export async function runLandingTests(at: Pick<Workspace, "db">, wt: string, tes
     }
   } else {
     for (const f of again) {
-      const r = await runTestFile(ws, testCommand, f, groups);
+      const r = await runTestFile(ws, testCommand, f, groups, env);
       say(`landing test retry: ${f} (exit ${r.exitCode}, ${r.ms} ms)`);
       final.set(f, { file: f, exitCode: r.exitCode, output: r.output });
     }
