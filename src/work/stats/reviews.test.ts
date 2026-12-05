@@ -72,6 +72,19 @@ describe("canon stats: how the findings of the reviews after landing ended, per 
     expect(at("  no-rejected-options:")).toBeLessThan(at("  zz-unknown:"));
   });
 
+  test("BR-2451: source-mismatch is counted in the prompts' order, after business-overlap and before duplication", () => {
+    const { root, db } = withDb();
+    finding(db, "duplication", null, 1);
+    finding(db, "source-mismatch", "fixed", 2);
+    finding(db, "business-overlap", null, 3);
+    const r = canon(root, "stats");
+    expect(r.code).toBe(0);
+    const at = (s: string) => r.out.indexOf(s);
+    expect(r.out).toContain("  source-mismatch: 0 open, 1 fixed, 0 spurious, 0 retired; fewer than 10 fixed or spurious, no share");
+    expect(at("  business-overlap:")).toBeLessThan(at("  source-mismatch:"));
+    expect(at("  source-mismatch:")).toBeLessThan(at("  duplication:"));
+  });
+
   test("BR-2451: open, fixed, spurious and retired findings are counted per criterion, in the prompts' order, with no share below 10; other closes are named", () => {
     const { root, db } = withDb();
     finding(db, "restatement", null, 1);

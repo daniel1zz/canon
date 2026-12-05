@@ -211,6 +211,13 @@ describe("review verdict derived from the criteria findings name (BR-2367)", () 
     expect(reviewPrompt(empty, readCorpus(empty).corpus, [])).toContain("A remark whose conclusion is that there is no blocking problem is a `note`");
   });
 
+  test("BR-2523 BR-2481: an unquoted source-mismatch that says there is no problem is a note under BR-2481 first; quoted, it is judged by BR-2523", async () => {
+    const unquoted = "D-9 的来源和原文一致，未发现阻断问题。";
+    expect(await answer(`{"findings":[${f("source-mismatch", unquoted)}]}`)).toEqual({ ok: true, value: { verdict: "ok", findings: [`${unquoted} (canon: given as [source-mismatch] but quotes no text, so taken as a note)`] } });
+    const quoted = "D-9 「struggle to self-correct」 和来源原文一致，未发现阻断问题。";
+    expect(await answer(`{"findings":[${f("source-mismatch", quoted)}]}`)).toEqual({ ok: true, value: { verdict: "ok", findings: [`${quoted} (canon: given as [source-mismatch] but its own text says there is no problem, so taken as a note)`] } });
+  });
+
   test("BR-2367: a finding without a usable criterion or text, or a string among objects, is an invalid answer that says which finding and the names", async () => {
     for (const out of [`{"findings":[${f("vague", "x")}]}`, '{"findings":[{"text":"x"}]}', `{"findings":[${f("note", "")}]}`, `{"findings":[${f("note", "a")},"b"]}`]) {
       const r = await answer(out);
