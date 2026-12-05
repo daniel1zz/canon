@@ -62,7 +62,7 @@ floor_skip_paths: [canon/rules, canon/decisions, canon/changes, canon/notes, can
 # 规则和代码列表的核对在 canon check 里（BR-2180，C-145）
 # 轮到的合入者最多把几个合入一起测、只跑一次 floor（D-26、BR-2172）；floor_timing: after 下普通队列共享交叉测试（D-177）
 # all：不设上限，队列里等着的都一起测（负责人 2026-12-05：合入排队太久，一次测完）
-land_batch_max: all
+land_batch_max: agent
 # 新 worktree 里执行一次，环境里有 CANON_PORT（BR-2267）。依赖安装的推荐配置（C-103）：setup 只做依赖安装。
 # bun 用默认设置：macOS 上默认用 clonefile 装包，Linux 上用 hardlink，每个 worktree 几乎不多花时间和空间（bun.com/docs/pm/cli/install）。
 # pnpm 在 pnpm-workspace.yaml 里写 virtualStoreType: global：每个 worktree 的 node_modules 只放指向全局仓库的链接（pnpm.io/git-worktrees）。
