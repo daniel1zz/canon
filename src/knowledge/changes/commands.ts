@@ -12,6 +12,7 @@ import { changeGraph, graphInputs, graphJson, graphLines, memberOf } from "./gra
 import { dependsArg, isCriterionRef, issueArg, linkMeta, type ChangeLinks, type Prefixes } from "./links.ts";
 import { criteriaByDoc } from "../releases/features.ts";
 import { recordAnswer } from "./duplicate-events.ts";
+import { declaredKinds, type Kinds } from "../../work/land/kinds.ts";
 
 /** The command-line arguments that write a change's links (BR-2562, BR-2563). */
 export const LINK_ARGS = {
@@ -20,6 +21,23 @@ export const LINK_ARGS = {
   issue: { type: "string", description: "GitHub issue numbers this change fixes, comma separated (BR-2562)" },
   depends: { type: "string", description: "Changes this change depends on, comma separated (C-a,C-b); it is not offered to start before they land (BR-2564)" },
 } as const;
+
+/** The command-line argument that writes a new change's kind (BR-2697, D-179). */
+export const KIND_ARG = {
+  kind: { type: "string", description: "The kind this change is, one declared under kinds in canon/config.yaml; its landing may change only the kind's paths (BR-2697, BR-2698)" },
+} as const;
+
+/**
+ * The kind `raw` names for a new change, checked before anything is allocated or written (BR-2697): undefined when
+ * not given; blank is a usage error (exit 2), a name `kinds` (read from `where`) does not declare is not found (exit 3).
+ */
+export function kindArg(raw: unknown, kinds: Kinds, where: string): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw.trim() === "") fail({ code: "invalid", message: "--kind takes the name of a kind declared under `kinds` in canon/config.yaml, such as art (BR-2697)" });
+  const name = raw.trim();
+  if (!Object.hasOwn(kinds, name)) fail({ code: "not_found", message: `--kind ${name}: ${where} declares no such kind (declared: ${declaredKinds(kinds)}) (BR-2697)` });
+  return name;
+}
 
 export function prefixes(ws: Workspace): Prefixes {
   const of = (name: string) => ws.config.types.find((t) => t.name === name)!.prefix; // reason: change, release and feature are built in, never removed

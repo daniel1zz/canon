@@ -253,9 +253,14 @@ export function readCorpus(root: string, types: readonly DocType[] = BUILTIN_TYP
           problems.push({ path, message: gate.problem });
           continue;
         }
+        const kind = p.meta["kind"];
+        if (kind !== undefined && (typeof kind !== "string" || kind.trim() === "")) {
+          problems.push({ path, message: "`kind` must be the name of a kind declared under `kinds` in canon/config.yaml, such as art; canon change new --kind and canon work start --kind write it (BR-2697)" });
+          continue;
+        }
         // reason: the field is gone; a change still writing it is said once, and the field no longer affects delegation or the agenda (BR-2632, D-161)
         if ("cpu_light" in p.meta) problems.push({ path, message: "`cpu_light` has been removed: the load no longer depends on the change; declare it when delegating with `canon work delegate … --light \"<why>\"` instead (BR-2632)" });
-        docs.push({ kind: "change", ...common, status: p.status as ChangeStatus, rules: rules as string[], passes, ...links, ...(answers !== undefined ? { ownerAnswers: answers as number[] } : {}), ...(chore !== undefined ? { chore: (chore as string).toLowerCase() } : {}), ...(advances !== undefined ? { advances } : {}), ...(gate.gate !== undefined ? { ownerGate: gate.gate } : {}), ...(gate.none !== undefined ? { ownerGateNone: gate.none } : {}) });
+        docs.push({ kind: "change", ...common, status: p.status as ChangeStatus, rules: rules as string[], passes, ...links, ...(answers !== undefined ? { ownerAnswers: answers as number[] } : {}), ...(chore !== undefined ? { chore: (chore as string).toLowerCase() } : {}), ...(advances !== undefined ? { advances } : {}), ...(gate.gate !== undefined ? { ownerGate: gate.gate } : {}), ...(gate.none !== undefined ? { ownerGateNone: gate.none } : {}), ...(kind !== undefined ? { changeKind: kind as string } : {}) });
       } else if (type.name === "release") {
         const shippedAt = p.meta["shipped_at"];
         const shipped = p.status === "shipped";

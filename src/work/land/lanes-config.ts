@@ -29,6 +29,11 @@ export function lanePath(p: unknown): string | undefined {
 /** Whether a lane path covers canon/config.yaml or canon/templates, which decide how a landing runs (BR-2672). */
 const coversConfig = (p: string) => p === "canon" || p === "canon/config.yaml" || p === "canon/templates" || p.startsWith("canon/templates/");
 
+/** canon/config.yaml and canon/templates decide how a landing runs, so changing them occupies every lane (BR-2672). */
+export const decidesLanding = (p: string) => p === "canon/config.yaml" || p.startsWith("canon/templates/");
+/** canon's own documents: canon/ except canon/config.yaml and canon/templates (BR-2672, BR-2698). */
+export const canonDoc = (p: string) => p.startsWith("canon/") && !decidesLanding(p);
+
 /** Whether `p` is under one of the bare lane paths in `list`: equal to it or below it (BR-2673). */
 export const under = (p: string, list: readonly string[]) => list.some((e) => p === e || p.startsWith(`${e}/`));
 

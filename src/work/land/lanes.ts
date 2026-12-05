@@ -4,7 +4,7 @@ import type { Config } from "../../invocation/config.ts";
 import { testFilesFor } from "../../knowledge/check/tests.ts";
 import { runSelectCommand } from "../verify/select-command.ts";
 import { landKeys } from "./config-keys.ts";
-import { type Lane, under } from "./lanes-config.ts";
+import { canonDoc, decidesLanding, type Lane, under } from "./lanes-config.ts";
 
 /** The lanes configured on main (BR-2672): `lanes` and `lane_shared_paths` read from main's canon/config.yaml. */
 export interface LaneConfig {
@@ -34,10 +34,6 @@ export type Occupancy =
   | { readonly kind: "all"; readonly path: string; readonly config: boolean }
   | { readonly kind: "none" };
 
-/** canon/config.yaml and canon/templates decide how a landing runs, so changing them occupies every lane (BR-2672). */
-const decidesLanding = (p: string) => p === "canon/config.yaml" || p.startsWith("canon/templates/");
-/** canon's own documents: canon/ except canon/config.yaml and canon/templates (BR-2672). */
-const canonDoc = (p: string) => p.startsWith("canon/") && !decidesLanding(p);
 
 /**
  * The lanes a landing that changes `changed` occupies, given the test files test_select_command `picked` for them

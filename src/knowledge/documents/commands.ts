@@ -17,7 +17,7 @@ import { statedArgs, statedFields, statedInput } from "./stated.ts";
 import { refuseOnGuardedMain } from "./guarded.ts";
 import { findDoc } from "../query/query.ts";
 import { waitingJson } from "../changes/deps.ts";
-import { closeCmd, duplicateCmd, graphCmd, LINK_ARGS, linkCmd, newLinks } from "../changes/commands.ts";
+import { closeCmd, duplicateCmd, graphCmd, KIND_ARG, kindArg, LINK_ARGS, linkCmd, newLinks } from "../changes/commands.ts";
 import { remindNew } from "../changes/duplicates.ts";
 import { mainCorpus } from "../../work/session/session.ts";
 
@@ -35,6 +35,8 @@ function newDocCommand(kind: string, extra: Record<string, { type: "string"; des
       refuseOnGuardedMain(ws, typeName, String(a["title"]));
       // reason: the links are checked before an id is allocated, so a refused change leaves no number or file (BR-2562)
       const links = kind === "change" && String(a["title"]).trim() !== "" ? newLinks(ws, a, corpus) : undefined;
+      // reason: this checkout's kinds, like --release is looked up here; checked before an id is allocated (BR-2697)
+      const changeKind = kind === "change" ? kindArg(a["kind"], ws.config.kinds, "this checkout's canon/config.yaml") : undefined;
       // reason: the domain's whole boundary is read at the moment a new rule would otherwise repeat part of it (BR-2432, D-96)
       if (kind === "rule" && typeof a["domain"] === "string") for (const line of contractLines(corpus, a["domain"])) say(line);
       // reason: the stated fields are checked before an id is allocated, so a refusal leaves no number or file (BR-2620);
@@ -54,7 +56,7 @@ function newDocCommand(kind: string, extra: Record<string, { type: "string"; des
           ...(typeof a["untested"] === "string" ? { untested: a["untested"] } : {}),
           ...(typeof a["supersedes"] === "string" ? { supersedes: a["supersedes"] } : {}),
           ...(kind === "change" ? { rules: list(a["rules"]), ...(links ? { links } : {}) } : {}),
-          fields,
+          fields: changeKind !== undefined ? { ...fields, kind: changeKind } : fields,
         }, ws.config.templates),
       );
       say(path);
@@ -242,7 +244,7 @@ const change = defineCommand({
   subCommands: {
     new: newDocCommand(
       "change",
-      { rules: { type: "string", description: "Comma-separated rule ids it adds, edits or retires" }, ...LINK_ARGS },
+      { rules: { type: "string", description: "Comma-separated rule ids it adds, edits or retires" }, ...LINK_ARGS, ...KIND_ARG },
       "Create a change ahead of time: its file only, open, no worktree (allocates its id; it lands with the change you are in, then canon work start <C-n> starts it). Refused where main is checked out and guarded, since the file could not be committed there: use `canon work start --title` instead (BR-2409, BR-2562)",
     ),
     link: linkCmd,

@@ -389,6 +389,30 @@ describe("the gate (BR-2676)", () => {
     }
   });
 
+  test("BR-2698 BR-2634: main narrowing the landing's kind while its lane command runs refuses it in the gate's recheck, listing the path now out of bounds; main does not move", async () => {
+    const { root, sync } = laned(["kinds:", "  play: {paths: [game/, tools/]}"]);
+    const s = startNew(root, "Kinded");
+    const dir = join(s.worktree, "canon/changes");
+    const doc = join(dir, readdirSync(dir).find((p) => p.startsWith(`${s.change}-`) || p === `${s.change}.md`)!);
+    writeFileSync(doc, readFileSync(doc, "utf8").replace("status: open\n", "status: open\nkind: play\n"));
+    sh(s.worktree, "add", "-A");
+    sh(s.worktree, "commit", "-qm", "kind");
+    commitFile(s.worktree, "tools/g.py", "g\n");
+    writeFileSync(join(sync, "hold-tools"), "");
+    const landing = landHere(s.worktree);
+    await until(() => existsSync(join(sync, "started-tools")));
+    // reason: canon/config.yaml is in no lane and test_select_command picks nothing for it, so the gate rebases and checks again (BR-2676)
+    const config = readFileSync(join(root, "canon/config.yaml"), "utf8");
+    commitFile(root, "canon/config.yaml", config.replace("  play: {paths: [game/, tools/]}", "  play: {paths: [game/]}"));
+    const tip = sh(root, "rev-parse", "main");
+    writeFileSync(join(sync, "go-tools"), "");
+    const r = await landing;
+    expect(r.said.some((l) => l.includes("without touching lane(s) tools; running canon check and before_land again"))).toBe(true);
+    expect(r.out.kind === "refused" && [r.out.reason, r.out.message.split("\n").filter((l) => l.startsWith("  "))]).toEqual(["kind", ["  tools/g.py"]]);
+    expect(sh(root, "rev-parse", "main")).toBe(tip);
+    expect(events(root, "land.ok")).toEqual([]);
+  });
+
   test("BR-2676: without lanes a landing moves main as before, with no gate events", async () => {
     const root = project();
     const s = change(root, "Plain", { "app.txt": "changed\n" });

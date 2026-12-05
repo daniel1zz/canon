@@ -358,3 +358,72 @@ describe("a dependency on a success criterion", () => {
     expect(cli(root, "check").out).not.toContain("depends-cycle");
   });
 });
+
+describe("a change's kind", () => {
+  const BASE = "floor: test ! -e FAIL\ntests: []\nreview: none\n";
+  const KINDS = `${BASE}kinds:\n  art: {paths: [art/]}\n  gameplay: {paths: [src/]}\n`;
+  const STATED = ["--owner-gate", "none: test", "--advances", "none: test"] as const;
+
+  test("BR-2697: canon change new --kind writes kind into the new file and makes no worktree; another kind writes its own name", () => {
+    const root = repo({ "config.yaml": KINDS });
+    const art = cli(root, "change", "new", ...STATED, "--title", "地图贴图", "--kind", "art");
+    expect(art.code).toBe(0);
+    expect(metaIn(root, newId(art.out))).toMatchObject({ status: "open", kind: "art" });
+    const play = cli(root, "change", "new", ...STATED, "--title", "跳跃", "--kind", "gameplay");
+    expect(metaIn(root, newId(play.out))["kind"]).toBe("gameplay");
+    expect(sh(root, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
+  test("BR-2697: canon work start --title --kind writes kind into the commit that opens it; without --kind there is no kind", () => {
+    const root = repo({ "config.yaml": KINDS });
+    const r = cli(root, "work", "start", ...STATED, "--title", "地图贴图", "--kind", "art");
+    expect(r.code).toBe(0);
+    const id = newId(r.out);
+    const wt = r.out.match(/cd (.+)/)![1]!.trim();
+    const file = sh(wt, "show", "--name-only", "--format=", "HEAD").split("\n").find((f) => f.includes(id))!;
+    const meta = parseDocFile(sh(wt, "show", `HEAD:${file}`), file);
+    expect(meta.ok && meta.value.meta["kind"]).toBe("art");
+    const plain = cli(root, "work", "start", ...STATED, "--title", "Plain");
+    expect(metaIn(plain.out.match(/cd (.+)/)![1]!.trim(), newId(plain.out))["kind"]).toBeUndefined();
+  });
+
+  test("BR-2697: change new reads this checkout's kinds and work start reads main's", () => {
+    const root = project();
+    const s = startNew(root, "Declares art on its branch");
+    writeFileSync(join(s.worktree, "canon/config.yaml"), KINDS);
+    expect(cli(s.worktree, "change", "new", ...STATED, "--title", "x", "--kind", "art").code).toBe(0);
+    const started = cli(s.worktree, "work", "start", ...STATED, "--title", "y", "--kind", "art");
+    expect([started.code, started.err.includes("art")]).toEqual([3, true]);
+  });
+
+  test("BR-2697: an undeclared kind exits 3 naming the declared ones, a usage error exits 2; nothing is made or numbered", () => {
+    const root = repo({ "config.yaml": KINDS, "changes/C-7.md": change(7, "open") });
+    const bare = repo({ "changes/C-7.md": change(7, "open") });
+    for (const [cwd, args, code, said] of [
+      [root, ["change", "new", ...STATED, "--title", "x", "--kind", "sound"], 3, ["sound", "art", "gameplay"]],
+      [bare, ["work", "start", ...STATED, "--title", "x", "--kind", "art"], 3, ["art", "declares no `kinds`"]],
+      [bare, ["change", "new", ...STATED, "--title", "x", "--kind", "art"], 3, ["art"]],
+      [root, ["work", "start", "C-7", "--kind", "art"], 2, ["--kind"]],
+      [root, ["work", "start", "--fix-main", "--kind", "art"], 2, []],
+      [root, ["change", "new", ...STATED, "--title", "x", "--kind", " "], 2, ["--kind"]],
+    ] as const) {
+      const r = cli(cwd, ...args);
+      expect([args.join(" "), r.code, ...said.map((w) => r.err.includes(w))]).toEqual([args.join(" "), code, ...said.map(() => true)]);
+    }
+    for (const r of [root, bare]) {
+      expect(readdirSync(join(r, "canon/changes"))).toEqual(["C-7.md"]);
+      expect(sh(r, "branch", "--list", "change/*")).toBe("");
+      expect(newId(cli(r, "change", "new", ...STATED, "--title", "next").out)).toBe("C-8");
+    }
+  });
+
+  test("BR-2697: a kind that is not a non-empty string is file-invalid in canon check; a declared type may not use the field kind", () => {
+    const root = repo({ "config.yaml": KINDS, "changes/C-2.md": change(2, "open", "kind: 3\n"), "changes/C-3.md": change(3, "open", "kind: [art]\n"), "changes/C-4.md": change(4, "open", "kind: art\n") });
+    const lines = checkLines(root);
+    expect(lines.filter((l) => l.startsWith("file-invalid") && l.includes("`kind`")).map((l) => l.match(/C-\d/)![0])).toEqual(["C-2", "C-3"]);
+    expect(lines.some((l) => l.includes("C-4"))).toBe(false);
+    const typed = repo({ "config.yaml": `${BASE}types:\n  spec:\n    prefix: SP\n    dir: specs\n    fields: [kind]\n` });
+    const r = cli(typed, "show", "C-1");
+    expect([r.code, r.err.includes("kind")]).toEqual([2, true]);
+  });
+});

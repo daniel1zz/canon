@@ -12,6 +12,8 @@ import { duplicateHeadings, hasLessons, LESSONS_SECTION, linesSaid } from "../..
 import type { Finding } from "../../../knowledge/check/check.ts";
 import { checkPolicyOf } from "../../../knowledge/check/config-keys.ts";
 import { configAt } from "../../delegation/delegate.ts";
+import { git } from "../../../kernel/git.ts";
+import { kindRefusal, readKinds } from "../kinds.ts";
 
 export type RefusalReason = Extract<LandOutcome, { kind: "refused" }>["reason"];
 export interface Refusal {
@@ -30,8 +32,17 @@ export function contentRefusals(ws: Workspace, wt: string, main: string, subject
   const stated = missingStatedFields(wt, main, ws.config);
   if ("error" in stated) return stated;
   if (stated.lines.length > 0) out.push({ reason: "fields", message: statedFieldsMessage(stated.lines) });
-  if (!finish || subject === null) return { refusals: out, notes };
+  if (subject === null) return { refusals: out, notes };
   const doc = findDoc(readCorpus(wt, ws.config.types, ws.config).corpus, subject);
+  if (doc?.kind === "change" && doc.changeKind !== undefined) {
+    // reason: the branch's own changes, from where it forked; the rebase does not change them, but main's kinds may change while it waits, so the turn judges again (BR-2698, BR-2634)
+    const fork = git(wt, "merge-base", main, "HEAD");
+    if (!fork.ok) return { error: `cannot find where this branch forked from ${main}: ${fork.error.message}` };
+    const bounds = kindBoundary(ws, wt, main, subject, doc.changeKind, fork.value, "HEAD");
+    if (typeof bounds === "object") return bounds;
+    if (bounds !== undefined) out.push({ reason: "kind", message: bounds });
+  }
+  if (!finish) return { refusals: out, notes };
   if (!isChore(subject) && doc?.kind !== "change") {
     out.push({ reason: "check", message: `${subject}: its Change document is missing; this is not a chore` });
     return { refusals: out, notes };
@@ -62,4 +73,35 @@ export function refusalsMessage(refusals: readonly Refusal[], findings: readonly
   const head = refusals.length === 1 ? [refusals[0]!.message] : [`${refusals.length} things to fix before this landing can go on:`, ...refusals.map((r, i) => `${i + 1}. [${r.reason}] ${r.message}`)];
   const notes = findings.length === 0 ? [] : [`note: canon check on this branch, before the rebase onto main, also finds ${findings.length} finding(s); the landing checks them again after the rebase:`, ...findings.slice(0, 20).map((f) => `  ${f.path}: [${f.rule}] ${f.message}`), ...(findings.length > 20 ? [`  … and ${findings.length - 20} more (canon check)`] : [])];
   return [...head, ...notes].join("\n");
+}
+
+/**
+ * Whether a change of kind `kind` stays within main's declaration of it over its own changes `base..head`
+ * (BR-2698): undefined when it does, the refusal message when not, an error when main's kinds or the diff cannot be read.
+ */
+export function kindBoundary(ws: Workspace, wt: string, main: string, subject: string, kind: string, base: string, head: string): string | undefined | { error: string } {
+  // reason: main's kinds decide, so a change cannot widen its own kind on its branch (BR-2698)
+  const kinds = readKinds(configAt(ws, main)["kinds"]);
+  if (!kinds.ok) return { error: `canon/config.yaml on ${main}: ${kinds.error.message}` };
+  return kindRefusal(wt, subject, kind, kinds.value, base, head, main);
+}
+
+/**
+ * `kindBoundary` for the change `subject` as its file in `wt` declares it (BR-2698): undefined for a chore, a change
+ * without `kind` or one within its kind's paths over `base..head`.
+ */
+export function ownKindRefusal(ws: Workspace, wt: string, main: string, subject: string | null, base: string, head: string): string | undefined | { error: string } {
+  if (subject === null || isChore(subject)) return undefined;
+  const doc = findDoc(readCorpus(wt, ws.config.types, ws.config).corpus, subject);
+  if (doc?.kind !== "change" || doc.changeKind === undefined) return undefined;
+  return kindBoundary(ws, wt, main, subject, doc.changeKind, base, head);
+}
+
+/** Whether main's `kinds` differ between two commits; an error when either cannot be read (BR-2698). */
+export function kindsChanged(ws: Workspace, from: string, to: string): boolean | { error: string } {
+  const a = readKinds(configAt(ws, from)["kinds"]);
+  const b = readKinds(configAt(ws, to)["kinds"]);
+  if (!a.ok) return { error: `canon/config.yaml at ${from.slice(0, 9)}: ${a.error.message}` };
+  if (!b.ok) return { error: `canon/config.yaml at ${to.slice(0, 9)}: ${b.error.message}` };
+  return JSON.stringify(a.value) !== JSON.stringify(b.value);
 }

@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { configKey, readGroup, rawAt, type KeyContext, MINUTE, optionalString, positiveNumber, positiveValue, REL_DIR, relPath, stringValue, TUNABLE, optional, required } from "../../invocation/key.ts";
 import { LANE_NAME, LANE_PATH, readLanes, readLaneSharedPaths, type Lane } from "./lanes-config.ts";
+import { readKinds, type Kinds } from "./kinds.ts";
 
 /** `policies.landing` (BR-2644, D-164): what landing does while main is failing. */
 export interface LandingPolicy {
@@ -138,6 +139,23 @@ export const landKeys = {
     },
     listed: 187,
     checked: 241,
+  }),
+  kinds: configKey<Kinds>({
+    key: "kinds",
+    doc: "Kinds of change the project declares: a mapping of kind name → {paths: [<path patterns, ! excludes>], overlap_key: <optional string>}. `canon change new --kind` and `canon work start --kind` write `kind:` into a change; a landing of a change with `kind:` is refused when it changes a path outside its kind's paths, canon/ documents other than canon/config.yaml and canon/templates excepted; a landing reads main's (BR-2696, BR-2697, BR-2698, D-179). None by default.",
+    default: {},
+    schema: {
+      type: ["object", "null"],
+      additionalProperties: { type: "object", required: ["paths"], additionalProperties: false, properties: { paths: { type: "array", minItems: 1, items: { type: "string" } }, overlap_key: { type: "string" } } },
+      default: {},
+    },
+    read: readKinds,
+    flow: {
+      steps: ["start.claim", "land.queue"],
+      role: optional("{}（默认）：变更没有种类，合入不查改动的路径"),
+    },
+    listed: 188,
+    checked: 242,
   }),
   landBatchMax: configKey<number>({
     key: "land_batch_max",

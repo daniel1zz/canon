@@ -3,6 +3,7 @@ import type { Finding } from "../../knowledge/check/check.ts";
 import { configAt } from "../delegation/delegate.ts";
 import type { Say, Workspace } from "../workspace.ts";
 import { gateRecheck, type ClosingChange } from "./checks/steps.ts";
+import { kindsChanged, ownKindRefusal } from "./finish/preflight.ts";
 import { moveMainGuarded, type GuardedMove, type RedMainCheck, type WorkerLanding } from "./checks/delegation.ts";
 import { treeFacts } from "./red-main-pause.ts";
 import { laneConfigOf, staleFor, staleLine } from "./lanes.ts";
@@ -131,6 +132,17 @@ export async function throughGate(ws: Workspace, say: Say, g: GateInput): Promis
         return { kind: "stale" };
       }
       say(`canon: gate: ${main} moved since the lane test base ${g.laneBase.slice(0, 9)} without touching ${g.held.length > 0 ? `lane(s) ${g.held.join(", ")}` : "any lane this landing occupies"}; running canon check and before_land again on the rebased tree`);
+      // reason: main's kinds may have changed while the lanes tested; a pre-queue refusal is judged again as the gate rebases (BR-2698, BR-2634).
+      // A lone landing is judged on its own rebased commits; a batch's chain mixes its members' commits, so it redoes its segment, where each member's own steps judge its own commits
+      if (g.batch) {
+        const changed = kindsChanged(ws, g.laneBase, now);
+        if (typeof changed === "object") return { kind: "refused", reason: "environment", message: changed.error };
+        if (changed) return redo(`${main}'s kinds changed since the lane test base ${g.laneBase.slice(0, 9)}`, now);
+      } else {
+        const bounds = ownKindRefusal(ws, g.wt, now, g.subject, now, head);
+        if (typeof bounds === "object") return { kind: "refused", reason: "environment", message: bounds.error };
+        if (bounds !== undefined) return { kind: "refused", reason: "kind", message: bounds };
+      }
       // reason: a lane batch is checked again once, on the chain's top: that tree becomes main (BR-2678, BR-2676)
       const again = await gateRecheck(ws, say, { wt: g.batch?.dir ?? g.wt, main: now, head: top, laneBase: g.laneBase, subject: g.subject, branch: g.branch, running: g.running });
       // reason: on a batch's top the failure may be any member's, and D-42 refuses only the one at fault: the batch redoes its

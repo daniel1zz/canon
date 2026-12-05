@@ -12,6 +12,7 @@ import { landingPolicyOf } from "../config-keys.ts";
 import { checkPolicyOf } from "../../../knowledge/check/config-keys.ts";
 import { configAt } from "../../delegation/delegate.ts";
 import { missingStatedFields, statedFieldsMessage } from "./fields.ts";
+import { ownKindRefusal } from "../finish/preflight.ts";
 import { git } from "../../../kernel/git.ts";
 import type { Say, Workspace } from "../../workspace.ts";
 import { changeIdsOnBranches } from "../../session/inflight.ts";
@@ -90,6 +91,11 @@ export async function verifyChange(ws: Workspace, opts: LandOptions, say: Say, v
   const stated = missingStatedFields(wt, v.main, ws.config);
   if ("error" in stated) return refuse("environment", stated.error);
   if (stated.lines.length > 0) return refuse("fields", statedFieldsMessage(stated.lines));
+  // reason: checked before queueing too, but main's kinds may change while this landing waits; main as it is now decides,
+  // over this change's own commits on the rebased tree (BR-2698, BR-2634)
+  const bounds = ownKindRefusal(ws, wt, v.main, subject, v.base, v.head);
+  if (typeof bounds === "object") return refuse("environment", bounds.error);
+  if (bounds !== undefined) return refuse("kind", bounds);
   const tree = await treeFor(ws, say, v);
   if (!tree.ok) return tree;
   const { read, tests, landing } = tree;
