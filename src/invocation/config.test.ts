@@ -311,11 +311,11 @@ describe("this clone's local.yaml", () => {
 
   test("BR-2688 BR-2045: a key local.yaml may set takes its value there over canon/config.yaml, so a full run takes local full_test_slots, in every worktree of the clone", () => {
     const root = repo({ "canon/config.yaml": base });
-    local(root, "full_test_slots: 1\ndelegate_max_load_per_cpu: 5\npolicies:\n  capacity:\n    memory_psi_percent: 20\n");
+    local(root, "full_test_slots: 1\ndelegate_max_load_per_cpu: 5\nheavy_min_idle_percent: 40\npolicies:\n  capacity:\n    memory_psi_percent: 20\n");
     const r = readConfig(root);
     if (!r.ok) throw new Error(r.error.message);
     // full_test_slots is the `max` verify.ts and floor.ts hand the full-run slot queue (BR-2579)
-    expect([r.value.fullTestSlots, r.value.heavyMaxLoadPerCpu, r.value.delegateMaxLoadPerCpu]).toEqual([1, 3, 5]);
+    expect([r.value.fullTestSlots, r.value.heavyMaxLoadPerCpu, r.value.delegateMaxLoadPerCpu, r.value.heavyMinIdlePercent]).toEqual([1, 3, 5, 40]);
     // a policy group local.yaml writes replaces the whole group: critical_lane goes back to its default
     expect(r.value.capacityPolicy).toMatchObject({ memory_psi_percent: 20, critical_lane: true });
     expect(r.value.agendaPolicy).toMatchObject({ slow_hours: 12 });
