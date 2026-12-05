@@ -3,6 +3,7 @@ import type { Say, Workspace } from "../../workspace.ts";
 import type { CoordDb } from "../../db.ts";
 import { git } from "../../../kernel/git.ts";
 import { isGone } from "../../claims/liveness.ts";
+import { leaveOnLanding } from "../batch/groups.ts";
 import { closeSubject, idOfChangeFile, reopen, type CloseCommit } from "../finish/finish.ts";
 import { isChore } from "../../session/subject.ts";
 import { abandonGone, finishEntry } from "./queue.ts";
@@ -165,6 +166,7 @@ export function settleInterrupted(ws: Workspace, say: Say): { sha: string } | un
     for (const q of a.leftovers.queue) finishEntry(ws.db, q, "landed", a.landedSha);
     const branch = git(ws.root, "rev-parse", "--abbrev-ref", "HEAD");
     ws.db.event(ws.actor, "land.ok", a.subject, { sha: a.landedSha, branch: branch.ok ? branch.value : null, recovered: true, start: a.id, pid: a.pid });
+    leaveOnLanding(ws.db, a.subject);
     return { sha: a.landedSha };
   }
   if (a.state !== "interrupted") return undefined;

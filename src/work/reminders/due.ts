@@ -17,6 +17,8 @@ import { orphanedDelegations } from "../delegation/adopt.ts";
 import { approvalOf, askLine, keepLine } from "../land/owner-gate.ts";
 import { failedAcceptances } from "../../knowledge/accept/landed.ts";
 import { lessonsAwaitingOwner } from "../../knowledge/documents/items/report.ts";
+import { queuedUngrouped } from "../land/batch/groups.ts";
+import { git } from "../../kernel/git.ts";
 
 /**
  * The agenda's items (BR-2527, D-151): what the calling session should judge or relay, one item each, with how long it
@@ -214,6 +216,8 @@ export function mainItems(ws: Workspace, now: number, states: readonly ChangeSta
   // reason: a flaky test is a reminder for a week, not a hold (BR-2534)
   for (const f of flakyFiles(ws, now)) items.push(item(`flaky:${f.file}`, "flaky", f.since, "failed in the background floor and passed when run again unchanged", "open an issue for this flaky test (one per file), then fix or quarantine it", "open an issue for each flaky test, then fix or quarantine it", "judge", 2));
   items.push(...qualityItems(ws, corpus));
+  const batch = batchItem(ws);
+  if (batch) items.push(batch);
   // reason: a commitment no rule holds is said until a rule names its decision or the main agent records why not, never a hold (BR-2597, D-154)
   for (const u of uncoveredDecisions(corpus)) {
     const said = `${u.items.length} item(s) of its 决定 name no rule and no active or planned rule names it; first: ${clip(u.items[0]!, 60)}`;
@@ -243,6 +247,40 @@ export function mainItems(ws: Workspace, now: number, states: readonly ChangeSta
     items.push(item(`lesson:${l.change}`, "lesson", null, `${l.lessons.length} lesson(s) await the owner: ${clip(l.lessons[0]!)}`, next, "ask the owner whether to make each a mechanism, then write its destination in the change file", "owner", 2));
   }
   return items;
+}
+
+/** How many shared files a pair of the batch item names before `… +k` (BR-2695). */
+const PAIR_FILES = 5;
+
+/**
+ * Under `land_batch_max: agent`, the queued changes in no landing group, when there are two or more, and the files each
+ * pair both change, for the main agent to group (BR-2695, D-186). The files of a change are what its worktree's HEAD
+ * changes since it left main; a worktree git cannot read is said, never left out.
+ */
+export function batchItem(ws: Workspace): DueItem | undefined {
+  if (ws.config.landBatchMax !== "agent") return undefined;
+  const queued = queuedUngrouped(ws.db);
+  if (queued.length < 2) return undefined;
+  const files = new Map<string, Set<string> | string>();
+  for (const q of queued) {
+    const d = git(q.worktree, "diff", "--name-only", `${ws.config.main}...HEAD`);
+    files.set(q.change, d.ok ? new Set(d.value.split("\n").filter((f) => f !== "")) : `files unknown: ${d.error.message.split("\n")[0]}`);
+  }
+  const pairs: string[] = [];
+  for (let i = 0; i < queued.length; i++) {
+    for (let j = i + 1; j < queued.length; j++) {
+      const [x, y] = [files.get(queued[i]!.change)!, files.get(queued[j]!.change)!];
+      if (typeof x === "string" || typeof y === "string") continue;
+      const both = [...x].filter((f) => y.has(f)).sort();
+      if (both.length === 0) continue;
+      pairs.push(`${queued[i]!.change}+${queued[j]!.change}: ${both.slice(0, PAIR_FILES).join(", ")}${both.length > PAIR_FILES ? `, … +${both.length - PAIR_FILES}` : ""}`);
+    }
+  }
+  const unknown = queued.filter((q) => typeof files.get(q.change) === "string").map((q) => `${q.change} ${files.get(q.change) as string}`);
+  const since = queued.map((q) => q.since).sort()[0]!;
+  const shared = pairs.length > 0 ? `; both change: ${pairs.join("; ")}` : "; no two change the same file";
+  const next = "canon work batch <C-n> <C-m>… to test those together; a change left in no group lands alone";
+  return item("batch", "batch", since, `${queued.length} queued changes in no landing group: ${queued.map((q) => q.change).join(", ")}${shared}${unknown.length > 0 ? `; ${unknown.join("; ")}` : ""}`, next, next, "judge", 2);
 }
 
 /** The changes a worker holds or was given, by delegation or claim. */

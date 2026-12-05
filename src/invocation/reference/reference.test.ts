@@ -188,6 +188,8 @@ describe("the config schema", () => {
     { config: { land_batch_max: 0 }, ok: false },
     { config: { land_batch_max: "all" }, ok: true },
     { config: { land_batch_max: "some" }, ok: false },
+    // BR-2695: the word agent lets the main session choose the landing groups
+    { config: { land_batch_max: "agent" }, ok: true },
     { config: { land_batch_max: 2.5 }, ok: false },
     { config: { floor_timing: "before" }, ok: true },
     { config: { floor_timing: "after" }, ok: true },

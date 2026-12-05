@@ -1,4 +1,4 @@
-import { landingPolicyOf } from "./config-keys.ts";
+import { batchesTogether, landingPolicyOf } from "./config-keys.ts";
 import { redMainPause, treeFacts } from "./red-main-pause.ts";
 import { checkPolicyOf } from "../../knowledge/check/config-keys.ts";
 import { configAt } from "../delegation/delegate.ts";
@@ -51,6 +51,7 @@ import { pushMain } from "../remote/remote.ts";
 import { settleInterrupted } from "./queue/interrupted.ts";
 import { loadDetail } from "../session/load.ts";
 import { closeRetired } from "../../knowledge/review/findings/findings.ts";
+import { leaveOnLanding } from "./batch/groups.ts";
 
 /** What a landing that took its kept place back says it stopped for (BR-2177, BR-2368). */
 const KEPT_AFTER = { conflict: "its conflict", timeout: "its timeout", killed: "it was stopped by a signal", abandoned: "another lander marked it abandoned" } as const;
@@ -627,7 +628,7 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   const policy = landingPolicyOf(configAt(ws, base.value), wt);
   if (!policy.ok) return refuse("bad-config", policy.error.message);
   const crossBatch = floorDeferred && policy.value.cross_tests && Boolean(ws.config.testCommand && ws.config.testSelectCommand);
-  if (ws.config.landBatchMax > 1 && (!floorDeferred || crossBatch) && !scope && held === undefined) {
+  if (batchesTogether(ws.config.landBatchMax) && (!floorDeferred || crossBatch) && !scope && held === undefined) {
     const batched = await landBatch(ws, opts, say, { ...t, base: base.value, head: tested.value, before: before.value, crossBatch });
     if (batched?.kind === "landed") return finishLanding(ws, opts, say, { entry, subject, sha: tested.value });
     if (batched?.kind === "lost") return batched.outcome;
@@ -637,7 +638,8 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   }
   // reason: with lanes the entries right behind it in its lane that occupy exactly its lanes are tested with it, each lane's
   // command once on the chain's top (BR-2678); an entry holding no lane runs no lane command, so there is nothing to share
-  if (ws.config.landBatchMax > 1 && held !== undefined && held.length > 0 && laneConfig?.ok && laneConfig.value) {
+  // reason: landing groups are not set per lane (C-825 leaves lanes out), so under `agent` a laned landing takes no lane batch and lands alone (BR-2695)
+  if (ws.config.landBatchMax !== "agent" && ws.config.landBatchMax > 1 && held !== undefined && held.length > 0 && laneConfig?.ok && laneConfig.value) {
     const batched = await landBatch(ws, opts, say, { ...t, base: base.value, head: tested.value, before: before.value, lanes: { config: laneConfig.value, held } });
     if (batched?.kind === "landed") return finishLanding(ws, opts, say, { entry, subject, sha: batched.sha ?? tested.value });
     if (batched?.kind === "lost") return batched.outcome;
@@ -735,6 +737,7 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   const landed = ws.db.event(ws.actor, "land.ok", subject, { sha: landedSha, base: onto, branch: t.branch, diff: fingerprint, ...(floorSkipped ? { floor_skipped: true } : {}), ...(floorDeferred ? { floor_deferred: true } : {}), ...snapshotDetail(subject !== null ? snapshots.get(subject) : undefined), ...onLanes, ...critical });
   // Open review findings naming a document now retired or superseded on main are closed by this landing (BR-2435).
   closeRetired(ws.db, new Set(steps.retired), landed);
+  leaveOnLanding(ws.db, subject);
   say(`landed ${landedSha.slice(0, 9)} on ${main}`);
   // reason: the follow-up a session needs right after its landing, said then instead of in every session's guide (BR-2654, D-169)
   if (subject !== null) say(`post-land commands and the rule review run in the background: canon work after-land --wait ${subject} reports them; do not poll the log`);

@@ -255,6 +255,14 @@ CREATE TABLE IF NOT EXISTS owner_messages (
   resolved_at TEXT,
   resolved_by TEXT
 );
+-- Landing groups the main session set with canon work batch (BR-2695, D-186): under land_batch_max: agent a leader takes only its own group's members.
+-- A change is in one group at a time; group numbers come from ids under the prefix land-group and are never reused.
+CREATE TABLE IF NOT EXISTS land_groups (
+  change TEXT PRIMARY KEY,           -- C-n
+  grp    INTEGER NOT NULL,
+  actor  TEXT NOT NULL,              -- who grouped it
+  at     TEXT NOT NULL
+);
 -- A session's dispatch check at its stops (BR-2655, BR-2660, D-170): turned off, and what the check saw when it last held the session.
 CREATE TABLE IF NOT EXISTS dispatch_state (
   actor   TEXT PRIMARY KEY,

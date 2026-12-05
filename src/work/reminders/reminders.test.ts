@@ -651,3 +651,45 @@ test("BR-2687 #346: a finding whose text the agenda clips points at canon findin
   const fits = findingItem({ ...base, id: 42, text: "BR-1 的「尽快」\n无法测试" });
   expect(fits.summary).toBe("tier A [contradiction] BR-1: BR-1 的「尽快」 无法测试");
 });
+
+test("BR-2695 BR-2527: under land_batch_max agent, two or more queued changes in no group are one batch item to judge, with the files each pair both change; it goes once they are grouped, and never shows otherwise", async () => {
+  const { enqueue } = await import("../land/queue/queue.ts");
+  const { formGroup } = await import("../land/batch/groups.ts");
+  const { processOf } = await import("../claims/liveness.ts");
+  const root = fresh();
+  writeFileSync(join(root, "canon/config.yaml"), `${readFileSync(join(root, "canon/config.yaml"), "utf8")}land_batch_max: agent\n`);
+  sh(root, "commit", "-qam", "agent groups");
+  const started = ["A", "B", "C"].map((n) => startNew(root, `Queued ${n}`));
+  const [a, b, c] = started;
+  for (const [s, files] of [[a!, ["src/a.ts", "src/x.ts"]], [b!, ["src/a.ts"]], [c!, ["src/c.ts", "src/x.ts"]]] as const) {
+    mkdirSync(join(s.worktree, "src"), { recursive: true });
+    for (const f of files) writeFileSync(join(s.worktree, f), `${s.change}\n`);
+    sh(s.worktree, "add", "-A"); sh(s.worktree, "commit", "-qm", "work");
+  }
+  const w = ws(root);
+  const batch = () => must(agenda(ws(root), { read: CALM, slots: NONE() })).judge.find((it) => it.key === "batch");
+  enqueue(w.db, a!.worktree, a!.change, "agent:s1", processOf(process.pid)!);
+  // reason: one queued change has nothing to be tested with
+  expect(batch()).toBeUndefined();
+  enqueue(w.db, b!.worktree, b!.change, "agent:s1", processOf(process.pid)!);
+  enqueue(w.db, c!.worktree, c!.change, "agent:s1", processOf(process.pid)!);
+  expect(batch()).toBeDefined();
+  const item = batch()!;
+  expect(item.tier).toBe(2);
+  expect(item.summary).toContain(`${a!.change}, ${b!.change}, ${c!.change}`);
+  expect(item.summary).toContain(`${a!.change}+${b!.change}: src/a.ts`);
+  expect(item.summary).toContain(`${a!.change}+${c!.change}: src/x.ts`);
+  expect(item.summary).not.toContain(`${b!.change}+${c!.change}`);
+  expect(item.next).toStartWith("canon work batch <C-n> <C-m>");
+  expect(agendaLines(must(agenda(ws(root), { read: CALM, slots: NONE() }))).some((l) => l.startsWith("  batch "))).toBe(true);
+  formGroup(w.db, "agent:s1", [a!.change, b!.change]);
+  // reason: C alone is left in no group, and one change alone is no item
+  expect(batch()).toBeUndefined();
+  // a worker's agenda never lists it
+  expect(must(agenda(ws(root, "agent:s1:w1"), { read: CALM, slots: NONE() })).judge).toEqual([]);
+  // a number in land_batch_max lists no batch item, however many wait
+  writeFileSync(join(root, "canon/config.yaml"), readFileSync(join(root, "canon/config.yaml"), "utf8").replace("land_batch_max: agent", "land_batch_max: 4"));
+  sh(root, "commit", "-qam", "back to a number");
+  w.db.db.query("DELETE FROM land_groups").run();
+  expect(batch()).toBeUndefined();
+});

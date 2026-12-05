@@ -109,6 +109,15 @@ describe("config validation", () => {
     expect([some.code, some.err.includes("or `all`")]).toEqual([2, true]);
   });
 
+  test("BR-2695: land_batch_max takes the word agent, kept as agent, next to numbers and all; another word is still refused", () => {
+    const agent = readConfig(repo({ "canon/config.yaml": "land_batch_max: agent\n" }));
+    expect(agent.ok && agent.value.landBatchMax).toBe("agent");
+    const four = readConfig(repo({ "canon/config.yaml": "land_batch_max: 4\n" }));
+    expect(four.ok && four.value.landBatchMax).toBe(4);
+    const agents = canon(repo({ "canon/config.yaml": "land_batch_max: agents\n" }), "show", ["C", 1].join("-"));
+    expect([agents.code, agents.err.includes("`agent`")]).toEqual([2, true]);
+  });
+
   test("BR-2045 BR-2074 BR-2296: a review value that is almost none is a config error naming it; exactly none and blank are valid; review_timeout_minutes must be above 0", () => {
     for (const yaml of ["review: None\n", 'review: "none "\n', "review: NONE\n"]) {
       const r = canon(repo({ "canon/config.yaml": yaml }), "show", ["C", 1].join("-"));

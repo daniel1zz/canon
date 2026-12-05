@@ -10,6 +10,12 @@ export interface LandingPolicy {
   /** When this branch and what main gained since it forked overlap, the tests test_select_command picks for main's side run on the tree being landed (BR-2645). */
   readonly cross_tests: boolean;
 }
+/** `land_batch_max` as written: `agent`, `all` for no upper bound, or the number (BR-2695 says it back when refusing a group). */
+export const batchMaxText = (v: number | "agent"): string => (v === Number.POSITIVE_INFINITY ? "all" : String(v));
+
+/** Whether `land_batch_max` lets a leader take others with it: above 1, `all`, or `agent`'s groups (BR-2172, BR-2695). */
+export const batchesTogether = (v: number | "agent"): boolean => v === "agent" || v > 1;
+
 export const LANDING_DEFAULTS: LandingPolicy = { pause_on_red_main: true, cross_tests: true };
 const flag = (v: unknown, name: string): Result<boolean> => (typeof v === "boolean" ? ok(v) : err("invalid", `\`${name}\` must be true or false`));
 
@@ -157,13 +163,13 @@ export const landKeys = {
     listed: 188,
     checked: 242,
   }),
-  landBatchMax: configKey<number>({
+  landBatchMax: configKey<number | "agent">({
     key: "land_batch_max",
-    doc: "At most this many landings are tested together under one floor run (D-26, BR-2172); 1 means never batch, `all` takes every landing waiting in the queue (D-42).",
+    doc: "At most this many landings are tested together under one floor run (D-26, BR-2172); 1 means never batch, `all` takes every landing waiting in the queue (D-42), `agent` tests together only the groups the main session sets with canon work batch (BR-2695, D-186).",
     default: 1,
-    schema: { oneOf: [{ type: "integer", minimum: 1 }, { const: "all" }], default: 1 },
-    // reason: `all` has no upper bound, so it is kept as Infinity and every comparison with a count still holds (BR-2172, D-42).
-    read: (v) => (v === "all" ? ok(Number.POSITIVE_INFINITY) : typeof v === "number" && Number.isInteger(v) && v >= 1 ? ok(v) : err("invalid", "`land_batch_max` must be a whole number of at least 1, or `all`")),
+    schema: { oneOf: [{ type: "integer", minimum: 1 }, { const: "all" }, { const: "agent" }], default: 1 },
+    // reason: `all` has no upper bound, so it is kept as Infinity and every comparison with a count still holds (BR-2172, D-42); `agent` is no count at all, so it stays a word (BR-2695)
+    read: (v) => (v === "all" ? ok(Number.POSITIVE_INFINITY) : v === "agent" ? ok("agent" as const) : typeof v === "number" && Number.isInteger(v) && v >= 1 ? ok(v) : err("invalid", "`land_batch_max` must be a whole number of at least 1, `agent`, or `all`")),
     flow: {
       steps: ["land.queue"],
       role: TUNABLE,

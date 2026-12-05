@@ -7,6 +7,8 @@ import { enqueue, finishEntry, joinBatch, landBatched, refuseInBatch, unlockBatc
 import { land } from "../land.ts";
 import { liveWatcher } from "../../watch/watch.ts";
 import { reopenForGoneLander } from "./batch.ts";
+import { formGroup, landGroups } from "./groups.ts";
+import { rmSync } from "node:fs";
 import { processOf } from "../../claims/liveness.ts";
 import { readCorpus } from "../../../knowledge/documents/read.ts";
 import { FAST, boundedLoop, project, quiet, sh, startNew, waitFor, ws, landingProcess } from "../../testkit.ts";
@@ -49,7 +51,7 @@ describe("batched landings", () => {
     sh(wt, "commit", "-qm", path);
   };
   /** Lands the worktrees together: all queue behind a silent entry, which then finishes, so the first leads. */
-  async function landTogether(root: string, worktrees: readonly string[], opts = FAST) {
+  async function landTogether(root: string, worktrees: readonly string[], opts = FAST, queued: () => void = () => {}) {
     const other = ws(root, "agent:b");
     const blocker = enqueue(other.db, "/elsewhere", "C-99", "agent:b");
     const said: string[][] = worktrees.map(() => []);
@@ -58,6 +60,7 @@ describe("batched landings", () => {
       runs.push(land(ws(wt), opts, (m) => said[i]!.push(m)));
       for (let n = 0; n < 200 && !other.db.db.query("SELECT 1 FROM queue WHERE worktree = ? AND state = 'waiting'").get(wt); n++) await Bun.sleep(10);
     }
+    queued();
     finishEntry(other.db, blocker, "landed", "x");
     return { out: await Promise.all(runs), said };
   }
@@ -236,6 +239,80 @@ describe("batched landings", () => {
     expect(out[0]!.kind === "refused" && out[0]!.reason).toBe("main-dirty");
     expect(evs(root, "batch.drop").map((d) => [d["entry"], d["reason"]])).toEqual([[entryId(root, b.worktree), "main-not-moved"]]);
     expect(evs(root, "batch.end")).toMatchObject([{ leader: "refused", reason: "main-dirty", landed: [], sent_back: [{ entry: entryId(root, b.worktree), reason: "main-not-moved" }] }]);
+  }, TIMED);
+
+  const queueOrder = (root: string) => ws(root).db.db.query<{ subject: string }, []>("SELECT subject FROM events WHERE kind = 'land.ok' ORDER BY id").all().map((r) => r.subject);
+  const batchMembers = (root: string) => evs(root, "batch.start").map((e) => [e.subject, (e["members"] as { change: string }[]).map((m) => m.change)]);
+  /** Makes `wt` dirty while it waits in the queue, and clean again once `first` has landed, before its own turn. */
+  function dirtyUntil(root: string, wt: string, first: string) {
+    const junk = join(wt, "junk.txt");
+    return () => {
+      writeFileSync(junk, "x\n");
+      void (async () => {
+        for (let i = 0; i < 2400 && !queueOrder(root).includes(first); i++) await Bun.sleep(25);
+        rmSync(junk, { force: true });
+      })();
+    };
+  }
+
+  test("BR-2695: land_batch_max agent, queue C-3, C-4, C-5 with C-3 and C-5 in one group: C-3 takes C-5 past C-4, C-4 lands alone, and landed members leave their group", async () => {
+    const { root, floorRuns } = batchProject("land_batch_max: agent\n");
+    const [a, b, c] = ["A", "B", "C"].map((n) => {
+      const s = startNew(root, n);
+      commitFile(s.worktree, `${n}.txt`, `${n}\n`);
+      return s;
+    });
+    formGroup(ws(root).db, "agent:s1", [a!.change, c!.change]);
+    const { out } = await landTogether(root, [a!.worktree, b!.worktree, c!.worktree]);
+    expect(out.map((o) => o.kind)).toEqual(["landed", "landed", "landed"]);
+    expect(batchMembers(root)).toEqual([[a!.change, [c!.change]]]);
+    expect(floorRuns()).toBe(2);
+    expect(queueOrder(root)).toEqual([a!.change, c!.change, b!.change]);
+    expect(landOks(root).map((o) => [o.subject, typeof o["batched_by"]])).toEqual([[a!.change, "undefined"], [c!.change, "number"], [b!.change, "undefined"]]);
+    expect(landGroups(ws(root).db)).toEqual([]);
+  }, TIMED);
+
+  test("BR-2695: as above with C-5's worktree not clean: C-3 lands alone and C-5 waits for its own turn", async () => {
+    const { root, floorRuns } = batchProject("land_batch_max: agent\n");
+    const [a, b, c] = ["A", "B", "C"].map((n) => {
+      const s = startNew(root, n);
+      commitFile(s.worktree, `${n}.txt`, `${n}\n`);
+      return s;
+    });
+    formGroup(ws(root).db, "agent:s1", [a!.change, c!.change]);
+    const { out } = await landTogether(root, [a!.worktree, b!.worktree, c!.worktree], FAST, dirtyUntil(root, c!.worktree, a!.change));
+    expect(out.map((o) => o.kind)).toEqual(["landed", "landed", "landed"]);
+    expect(evs(root, "batch.start")).toEqual([]);
+    expect(floorRuns()).toBe(3);
+    expect(queueOrder(root)).toEqual([a!.change, b!.change, c!.change]);
+  }, TIMED);
+
+  test("BR-2695: a group member that does not meet BR-2172's conditions is passed over and the next member is still taken", async () => {
+    const { root, floorRuns } = batchProject("land_batch_max: agent\n");
+    const [a, b, c, d] = ["A", "B", "C", "D"].map((n) => {
+      const s = startNew(root, n);
+      commitFile(s.worktree, `${n}.txt`, `${n}\n`);
+      return s;
+    });
+    formGroup(ws(root).db, "agent:s1", [a!.change, c!.change, d!.change]);
+    const { out } = await landTogether(root, [a!.worktree, b!.worktree, c!.worktree, d!.worktree], FAST, dirtyUntil(root, c!.worktree, a!.change));
+    expect(out.map((o) => o.kind)).toEqual(["landed", "landed", "landed", "landed"]);
+    expect(batchMembers(root)).toEqual([[a!.change, [d!.change]]]);
+    expect(floorRuns()).toBe(3);
+    expect(queueOrder(root)).toEqual([a!.change, d!.change, b!.change, c!.change]);
+  }, TIMED);
+
+  test("BR-2695: land_batch_max agent with no group ever set: each change lands on its own, as with land_batch_max 1", async () => {
+    const { root, floorRuns } = batchProject("land_batch_max: agent\n");
+    const [a, b] = ["A", "B"].map((n) => {
+      const s = startNew(root, n);
+      commitFile(s.worktree, `${n}.txt`, `${n}\n`);
+      return s;
+    });
+    const { out } = await landTogether(root, [a!.worktree, b!.worktree]);
+    expect(out.map((o) => o.kind)).toEqual(["landed", "landed"]);
+    expect(evs(root, "batch.start")).toEqual([]);
+    expect(floorRuns()).toBe(2);
   }, TIMED);
 
   test("BR-2172: land_batch_max all takes every landing waiting in the queue into one batch under one floor run", async () => {

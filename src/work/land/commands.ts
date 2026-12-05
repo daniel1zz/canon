@@ -15,6 +15,10 @@ import { afterLandLines } from "../reminders/related.ts";
 import { changeStates } from "../../knowledge/changes/state.ts";
 import { normalizeSubject } from "../session/subject.ts";
 import { keepApproval } from "./owner-gate.ts";
+import { takesMany } from "../../invocation/strict.ts";
+import { isClosed } from "../../knowledge/changes/state.ts";
+import { batchMaxText } from "./config-keys.ts";
+import { clearGroups, formGroup, landGroups, queuedUngrouped } from "./batch/groups.ts";
 
 /** `canon work land`. */
 
@@ -124,4 +128,50 @@ const keepApprovalCmd = defineCommand({
   },
 });
 
-export const landCommands: DomainCommands = { commands: [entry("land", 20, landCmd, "work"), entry("land", 20, choreLandCmd, "chore"), entry("unstall", 21, unstallCmd, "work"), entry("keep-approval", 22, keepApprovalCmd, "work")] };
+/** `canon work batch`: the main session chooses which queued changes are tested together under `land_batch_max: agent` (BR-2695, D-186). */
+const batchCmd = takesMany(defineCommand({
+  meta: { description: "Under land_batch_max: agent, put changes in one landing group (tested together when the first lands); --clear takes them out; no changes lists the groups (main session or a person only)" },
+  args: {
+    changes: { type: "positional", required: false, description: "The changes (C-n), at least two to group" },
+    clear: { type: "boolean", description: "Take the named changes out of their groups" },
+  },
+  run({ args }) {
+    const named = args._.map((c) => normalizeSubject(String(c)));
+    const ws = workspace();
+    if (named.length === 0 && !args.clear) {
+      const groups = landGroups(ws.db);
+      const free = queuedUngrouped(ws.db).map((q) => q.change);
+      for (const g of groups) say(`group ${g.id}: ${g.members.join(", ")}`);
+      if (free.length > 0) say(`queued in no group: ${free.join(", ")}`);
+      if (groups.length === 0 && free.length === 0) say("no landing groups and nothing queued");
+      if (ws.config.landBatchMax !== "agent") say(`land_batch_max is ${batchMaxText(ws.config.landBatchMax)}: groups count only under land_batch_max: agent`);
+      return;
+    }
+    // Refusals change nothing (BR-2695); usage first, then who runs it and the config, then the changes themselves.
+    const least = args.clear ? 1 : 2;
+    if (named.length < least) fail({ code: "invalid", message: args.clear ? "--clear needs the changes to take out of their groups: canon work batch --clear <C-n>…" : "a landing group needs at least two changes: canon work batch <C-n> <C-m>…" });
+    const bad = named.find((c) => !/^C-\d+$/.test(c));
+    if (bad !== undefined) fail({ code: "invalid", message: `a landing group holds changes C-<number>, got ${JSON.stringify(bad)}` });
+    const twice = named.find((c, i) => named.indexOf(c) !== i);
+    if (twice !== undefined) fail({ code: "invalid", message: `${twice} is named twice` });
+    if (isWorker(ws.actor)) fail({ code: "refused", message: `${ws.actor} is a worker: landing groups are the main session's and the owner's to choose (D-186); land with canon work land and let the main session group it` });
+    if (ws.config.landBatchMax !== "agent") fail({ code: "refused", message: `land_batch_max is ${batchMaxText(ws.config.landBatchMax)}: landing groups count only under land_batch_max: agent (canon/config.yaml), so nothing was grouped` });
+    if (args.clear) {
+      const r = clearGroups(ws.db, ws.actor, named);
+      const out = named.filter((c) => !r.left.includes(c));
+      say(r.left.length > 0 ? `left their groups: ${r.left.join(", ")}${r.dissolved.length > 0 ? `; group ${r.dissolved.join(", ")} void (one member left)` : ""}` : "none of them was in a group");
+      if (r.left.length > 0 && out.length > 0) say(`in no group already: ${out.join(", ")}`);
+      return;
+    }
+    const states = changeStates(ws, { delegatable: false });
+    if (!states.ok) fail(states.error);
+    const missing = named.find((c) => !states.value.states.some((s) => s.id === c));
+    if (missing !== undefined) fail({ code: "not_found", message: `${missing}: no such change` });
+    const closed = named.find((c) => isClosed(states.value.states.find((s) => s.id === c)!));
+    if (closed !== undefined) fail({ code: "conflict", message: `${closed} is closed: only open changes land, so nothing was grouped` });
+    const g = formGroup(ws.db, ws.actor, named);
+    say(`group ${g.id}: ${g.members.join(", ")}`);
+  },
+}));
+
+export const landCommands: DomainCommands = { commands: [entry("land", 20, landCmd, "work"), entry("land", 20, choreLandCmd, "chore"), entry("unstall", 21, unstallCmd, "work"), entry("keep-approval", 22, keepApprovalCmd, "work"), entry("batch", 23, batchCmd, "work")] };

@@ -432,7 +432,7 @@ export interface BatchCandidate {
  * that may not, so no entry is tested ahead of an earlier one (BR-2020, BR-2172). An entry that took its kept place
  * back while the leader held the turn is earlier in order than the leader, and comes first (BR-2178).
  */
-export function batchCandidates(db: CoordDb, leader: number, max: number, staleMs = QUEUE_STALE_MS, priority: Priority = NO_PRIORITY, lanes?: readonly string[]): BatchCandidate[] {
+export function batchCandidates(db: CoordDb, leader: number, max: number, staleMs = QUEUE_STALE_MS, priority: Priority = NO_PRIORITY, lanes?: readonly string[], group?: ReadonlySet<string>): BatchCandidate[] {
   const rows = db.db
     .query<{ id: number; worktree: string; subject: string | null; state: string; batch: number | null; solo: number | null; heartbeat: string; pid: number | null; pid_start: string | null; lanes: string | null }, [number]>(
       "SELECT id, worktree, subject, state, batch, solo, heartbeat, pid, pid_start, lanes FROM queue WHERE id != ? AND state IN ('waiting','landing') ORDER BY id",
@@ -448,6 +448,15 @@ export function batchCandidates(db: CoordDb, leader: number, max: number, staleM
   };
   for (const r of rows) {
     if (out.length >= max) break;
+    // reason: under land_batch_max: agent the leader takes only its own group's members, passing over the entries between
+    // them, and an ineligible member is passed over too instead of stopping the batch (BR-2695)
+    if (group !== undefined) {
+      if (r.subject === null || !group.has(r.subject)) continue;
+      if (r.state !== "waiting" || r.batch !== null || r.solo !== 0 || r.heartbeat < fresh || r.pid === null || r.pid_start === null) continue;
+      if (isGone({ pid: r.pid, start: r.pid_start }) !== false) continue;
+      out.push({ id: r.id, worktree: r.worktree, subject: r.subject });
+      continue;
+    }
     // reason: with lanes the queue behind the leader is its lane's: an entry sharing no lane with it is in another lane's
     // queue and is passed over; one sharing a lane but not exactly the same lanes stops the batch, so none overtakes it (BR-2678, BR-2674)
     if (lanes !== undefined && !sharesLane(lanes, laneList(r.lanes))) continue;

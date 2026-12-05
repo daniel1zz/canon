@@ -12,5 +12,7 @@ Landing can wait minutes behind others and runs in the background: a timeout or 
 
 Changes start and land by tier, P0 first: canon priority set <C-n> <P1-P3> --reason "<why>", never for your own change; the owner's tier (P0 too; canon backlog urgent is P1) only when they asked in the conversation, with --relayed "<their words>". Workers set none.
 
+With land_batch_max: agent, changes are tested together only as the main session groups them: canon work batch <C-n> <C-m>… (the agenda's batch item lists the queued changes in no group and the files they share); --clear takes them out; a change in no group lands alone. Workers group none.
+
 After it lands, the project's post-land commands run in the background: canon work after-land --wait <C-n> (your change: another landing may come after yours) waits for them and the rule review, prints each exit code and their review lines; use it instead of reading or polling the log.` },
 ];

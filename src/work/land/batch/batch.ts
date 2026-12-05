@@ -22,6 +22,7 @@ import { classify, laneNames, type LaneConfig } from "../lanes.ts";
 import { runLanes } from "../lane-tests.ts";
 import { throughGate, type GateBatch } from "../gate.ts";
 import { ensureWatcher } from "../../watch/watch.ts";
+import { groupMates, leaveOnLanding } from "./groups.ts";
 
 /** The temporary worktree a batch led by queue entry `entry` is tested in. */
 export const batchDir = (ws: Workspace, entry: number) => join(dirname(ws.db.db.filename), "batch", String(entry));
@@ -87,12 +88,18 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
   // reason: in a lane batch the lanes' commands are what runs once on the chain's top and is bisected, in place of the floor (BR-2678)
   const tested = t.crossBatch ? "shared cross tests" : laned ? "a lane's command" : "the floor";
   const runsKey = t.crossBatch ? "cross_runs" : laned ? "lane_runs" : "floors";
-  for (const c of batchCandidates(ws.db, t.entry, ws.config.landBatchMax - 1, ws.config.landerStaleMs, priorityNow(ws), laned?.held)) {
+  // reason: under `agent` the leader takes only the members of its own group, and one in no group lands alone (BR-2695, D-186)
+  const agent = ws.config.landBatchMax === "agent";
+  const group = agent ? groupMates(ws.db, t.subject) : undefined;
+  if (group !== undefined && group.size === 0) return undefined;
+  const max = ws.config.landBatchMax === "agent" ? Number.POSITIVE_INFINITY : ws.config.landBatchMax - 1;
+  for (const c of batchCandidates(ws.db, t.entry, max, ws.config.landerStaleMs, priorityNow(ws), laned?.held, group)) {
     const head = git(c.worktree, "rev-parse", "HEAD");
     const branch = git(c.worktree, "rev-parse", "--abbrev-ref", "HEAD");
     const clean = isClean(c.worktree);
-    if (!head.ok || !branch.ok || !clean.ok || !clean.value || changesConfig(c.worktree, head.value)) break;
-    if (!joinBatch(ws.db, t.entry, c.id, head.value)) break;
+    // reason: a group member that does not meet BR-2172's conditions is passed over and waits for its own turn; the next member is still looked at (BR-2695)
+    if (!head.ok || !branch.ok || !clean.ok || !clean.value || changesConfig(c.worktree, head.value)) { if (agent) continue; break; }
+    if (!joinBatch(ws.db, t.entry, c.id, head.value)) { if (agent) continue; break; }
     members.push({ id: c.id, subject: c.subject, worktree: c.worktree, branch: branch.value, joined: head.value });
   }
   if (members.length === 0) return undefined;
@@ -492,6 +499,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       const landed = ws.db.event(ws.actor, "land.ok", l.subject, { sha: l.head, base: l.base, branch: l.branch, diff: fingerprints.get(l.entry) ?? null, ...(skipped ? { floor_skipped: true } : {}), ...(l.entry !== t.entry ? { batched_by: t.entry } : { batch: final.slice(1).map((x) => x.entry), [runsKey]: run }), ...snapshotDetail(l.subject !== null ? snapshots.get(l.subject) : undefined), ...onLanes, ...critical });
       // Open review findings naming a document retired or superseded on this member's tree are closed by its landing (BR-2435).
       if (s?.ok) closeRetired(ws.db, new Set(s.retired), landed);
+      leaveOnLanding(ws.db, l.subject);
       landedAt.set(l.entry, landed);
       say(`landed ${l.head.slice(0, 9)} (${name(l)}) on ${main}`);
     }
