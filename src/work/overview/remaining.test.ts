@@ -102,3 +102,30 @@ test("BR-2629: each 决定 item of a recently added accepted decision that names
   expect(json.items[0]).toEqual({ id: id("D", 3), item: "- 很久以前的一条" });
   expect(items(canon(root, "work", "remaining", "--all").out).head).toBe("## 决定里没写到规则或变更的条目（全部已接受的决定）（34）");
 });
+
+test("BR-2629 BR-2692 BR-2693: unresolved owner messages are a section after the questions, oldest first, with canon owner resolve; a worker does not see it; resolved or empty, there is no such section, not even (none)", () => {
+  const root = project(); roots.push(root);
+  const before = canon(root, "work", "remaining").out;
+  const beforeJson = JSON.parse(canon(root, "work", "remaining", "--json").out) as Record<string, unknown>;
+  expect(before).not.toContain("负责人消息");
+  expect(Object.keys(beforeJson)).not.toContain("ownerMessages");
+  const w = ws(root);
+  const add = w.db.db.query("INSERT INTO owner_messages(at, session, text) VALUES (?, ?, ?)");
+  add.run("2026-12-01T10:00:00.000Z", "3b9f74d5-0000", "你还没设计火器");
+  add.run("2026-12-01T11:00:00.000Z", "3b9f74d5-0000", "设计长按攻击\n或者多段攻击");
+  const lines = canon(root, "work", "remaining").out.split("\n");
+  const at = lines.indexOf("## 负责人消息（2）");
+  expect(at).toBe(lines.findIndex((l) => l.startsWith("## 待回答的问题")) + 3);
+  expect(lines.slice(at + 1, at + 4)).toEqual([
+    "#1 2026-12-01T10:00:00.000Z agent:3b9f74d5 你还没设计火器",
+    "#2 2026-12-01T11:00:00.000Z agent:3b9f74d5 设计长按攻击 或者多段攻击",
+    '处理：canon owner resolve <n…> --to C-n|#n|D-n|BR-n|none:"<reason>"',
+  ]);
+  const json = JSON.parse(canon(root, "work", "remaining", "--json").out) as { ownerMessages: { id: number }[] };
+  expect(json.ownerMessages.map((m) => m.id)).toEqual([1, 2]);
+  const worker = Bun.spawnSync(["bun", MAIN, "work", "remaining"], { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:a:w1", CANON_MACHINE: "normal,1,8" } });
+  expect(worker.stdout.toString()).not.toContain("负责人消息");
+  w.db.db.query("UPDATE owner_messages SET target = 'none: chat', resolved_at = ?, resolved_by = 'agent:a'").run(new Date().toISOString());
+  expect(canon(root, "work", "remaining").out).toBe(before);
+  expect(JSON.parse(canon(root, "work", "remaining", "--json").out)).toEqual(beforeJson);
+});

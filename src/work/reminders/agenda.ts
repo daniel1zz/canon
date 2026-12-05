@@ -16,6 +16,8 @@ import { withHolds } from "./holds.ts";
 import { laneView, type LaneView } from "../land/queue/queue.ts";
 import { configAt } from "../delegation/delegate.ts";
 import { laneConfigOf } from "../land/lanes.ts";
+import { inboxView, messageHead, RESOLVE_HINT, type InboxView } from "../humans/inbox.ts";
+import { sessionActor } from "../../kernel/agent.ts";
 
 /**
  * The agenda (BR-2527, D-151): the one place that works out what the main agent should hear about. Three groups (what can
@@ -49,6 +51,8 @@ export interface Agenda {
   readonly judge: readonly DueItem[];
   readonly owner: readonly DueItem[];
   readonly yours: readonly DueItem[];
+  /** The main session's unresolved owner messages (BR-2527, D-178); undefined for a worker or an empty inbox. */
+  readonly inbox?: InboxView | undefined;
   readonly heavy: HeavyRuns;
   /** With lanes on main, the landing queue lane by lane and the landing in the gate (BR-2674); undefined without lanes. */
   readonly landing?: LandingLanes | undefined;
@@ -139,6 +143,7 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
     const delegatable = s.state === "ready-delegatable";
     return { id: s.id, title: s.change.title, tier: s.priority?.tier ?? DEFAULT_TIER, delegatable, notDelegatable: s.notDelegatable, facts: changeFacts(ctx, s.id, s.change, delegatable) };
   });
+  const inbox = inboxView(ws.db);
   const dispatchable = room.room ? [...ready.map((r) => r.id), ...states.filter((s) => s.state === "handed-off" && s.handoff?.reason === "partial" && !s.waiting.length && s.notStarted === undefined).map((s) => s.id)] : [];
   return ok({
     alerts: projectAlerts(ws, now, states, dispatchable),
@@ -146,6 +151,8 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
     judge: items.filter((it) => it.group === "judge").sort(byOrder),
     owner: items.filter((it) => it.group === "owner").sort(byOrder),
     yours: [],
+    // reason: an empty inbox adds nothing to any output (C-819); a worker never gets here, so it never sees the inbox (D-178)
+    ...(inbox.count > 0 ? { inbox } : {}),
     heavy,
     landing,
     startable: states.filter(canStart).map((s) => s.id),
@@ -157,7 +164,7 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
 export const dueList = (a: Agenda): DueItem[] => [...a.judge, ...a.owner, ...a.yours];
 
 /** Whether nothing would be printed (BR-2527, BR-2529). */
-export const isEmpty = (a: Agenda): boolean => !a.alerts?.length && (a.delegate === null || a.delegate.ready.length === 0) && dueList(a).length === 0 && a.heavy.running.length === 0 && a.heavy.waiting === 0 && a.heavy.loadWaiting.length === 0 && (a.heavy.lane?.running.length ?? 0) === 0 && (a.heavy.lane?.waiting ?? 0) === 0 && lanesLine(a.landing, Date.now()) === undefined;
+export const isEmpty = (a: Agenda): boolean => !a.alerts?.length && (a.delegate === null || a.delegate.ready.length === 0) && dueList(a).length === 0 && a.heavy.running.length === 0 && a.heavy.waiting === 0 && a.heavy.loadWaiting.length === 0 && (a.heavy.lane?.running.length ?? 0) === 0 && (a.heavy.lane?.waiting ?? 0) === 0 && lanesLine(a.landing, Date.now()) === undefined && !a.inbox;
 
 /** One group's items with the same kind folded together where there are two or more, in the order of each kind's first item (BR-2527). */
 export function folded(items: readonly DueItem[]): DueItem[][] {
@@ -236,11 +243,26 @@ export function agendaLines(a: Agenda, now: number = Date.now()): string[] {
     if (items.length === 0) continue;
     out.push(`${name}: ${items.length}`, ...folded(items).map((g) => `  ${entryLine(g, now)}`));
   }
+  if (a.inbox) out.push(...inboxLines(a.inbox, now));
   const heavy = heavyLine(a.heavy, now);
   if (heavy) out.push(heavy);
   const lanes = lanesLine(a.landing, now);
   if (lanes) out.push(lanes);
   return out;
+}
+
+/**
+ * The owner inbox as `canon work due` and the main session's `canon brief` print it (BR-2527, BR-2024): a head with the
+ * count and the next step, then the oldest messages, `#<n> <open for> agent:<session> <text>`; nothing when it is empty.
+ */
+export function inboxLines(v: InboxView, now: number = Date.now()): string[] {
+  if (v.count === 0) return [];
+  const more = v.count > v.oldest.length ? [`  … ${v.count - v.oldest.length} more: canon owner list`] : [];
+  return [
+    `inbox: ${v.count} unresolved owner message(s) → ${RESOLVE_HINT}`,
+    ...v.oldest.map((m) => `  #${m.id} ${ageOf(m.at, now)} ${sessionActor("claude", m.session)} ${messageHead(m.text)}`),
+    ...more,
+  ];
 }
 
 /** The summary's line of one group: `judge: 7: stalled ×2, finding A ×5, … +1` (BR-2529). */
@@ -282,6 +304,7 @@ export function agendaJson(a: Agenda): Record<string, unknown> {
     judge: a.judge.map(itemJson),
     owner: a.owner.map(itemJson),
     yours: a.yours.map(itemJson),
+    ...(a.inbox ? { inbox: { count: a.inbox.count, oldest: a.inbox.oldest.map((m) => ({ id: m.id, at: m.at, session: m.session, text: m.text })) } } : {}),
     heavy: { running: a.heavy.running, waiting: a.heavy.waiting, load_waiting: a.heavy.loadWaiting },
     ...(a.landing ? { landing: { lanes: a.landing.lanes, gate: a.landing.gate } } : {}),
   };

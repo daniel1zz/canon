@@ -5,6 +5,9 @@ import { openFindings } from "../../knowledge/review/findings/findings.ts";
 import { ok, type Result } from "../../kernel/result.ts";
 import { executionStates, STATE_LABEL } from "../execution/state.ts";
 import { questions } from "../humans/questions.ts";
+import { messages, RESOLVE_HINT } from "../humans/inbox.ts";
+import { sessionActor } from "../../kernel/agent.ts";
+import { isWorker } from "../delegation/worker.ts";
 import { mainCorpus } from "../session/session.ts";
 import type { Workspace } from "../workspace.ts";
 
@@ -18,6 +21,8 @@ export interface Remaining {
   readonly rules: { readonly planned: readonly string[]; readonly waiting: readonly string[]; readonly rerun: readonly string[] };
   readonly findings: readonly { readonly id: number; readonly tier: string | null; readonly criterion: string; readonly ids: readonly string[]; readonly text: string }[];
   readonly questions: readonly { readonly id: number; readonly subject: string | null; readonly question: string }[];
+  /** BR-2629: the owner's unresolved messages (BR-2692), oldest first; absent for a worker or an empty inbox (D-178). */
+  readonly ownerMessages?: readonly { readonly id: number; readonly at: string; readonly session: string; readonly text: string }[];
   readonly decisions: readonly { readonly id: string; readonly title: string }[];
   /** BR-2629: items of the `## 决定` sections that name no rule and no change; of decisions added in the last ITEM_DAYS days unless `all`. */
   readonly items: readonly { readonly id: string; readonly item: string }[];
@@ -98,11 +103,14 @@ export function remaining(ws: Workspace, all = false): Result<Remaining> {
   if (!states.ok) return states;
   const exec = executionStates(ws.root, corpus, ws.config.floorTiming);
   const by = (k: "planned" | "waiting" | "rerun") => [...exec].filter(([, s]) => s.kind === k).map(([id]) => id).sort((a, b) => number(a) - number(b));
+  // reason: the inbox is the main session's (D-178); empty, it adds nothing, not even a (none) section (C-819)
+  const inbox = isWorker(ws.actor) ? [] : messages(ws.db, false).map((m) => ({ id: m.id, at: m.at, session: m.session, text: m.text }));
   return ok({
     changes: states.value.states.filter((s) => !isClosed(s)).map((s) => ({ id: s.id, title: s.change?.title ?? "", state: stateMark(s) })),
     rules: { planned: by("planned"), waiting: by("waiting"), rerun: by("rerun") },
     findings: openFindings(ws.db).map((f) => ({ id: f.id, tier: f.tier, criterion: f.criterion, ids: f.ids, text: f.text })),
     questions: questions(ws.db, "pending").map((q) => ({ id: q.id, subject: q.subject, question: q.question })),
+    ...(inbox.length > 0 ? { ownerMessages: inbox } : {}),
     decisions: unreferencedDecisions(corpus).map((d) => ({ id: d.id, title: d.title })),
     items: unmappedItems(corpus, ws.root, ws.config.main, all),
     allItems: all,
@@ -120,6 +128,7 @@ export function remainingLines(r: Remaining): string[] {
   section("没通过的规则（全部，不只当前版本）", ruleCount, ([["planned", r.rules.planned], ["waiting", r.rules.waiting], ["rerun", r.rules.rerun]] as const).filter(([, ids]) => ids.length > 0).map(([k, ids]) => `${STATE_LABEL[k]} ${ids.length}：${ids.join(", ")}`));
   section("没关的评审意见", r.findings.length, r.findings.map((f) => `#${f.id} [${f.tier ?? "untriaged"}] [${f.criterion}] ${f.ids.join(", ") || "-"}: ${clip(f.text)}`));
   section("待回答的问题", r.questions.length, r.questions.map((q) => `#${q.id} [${q.subject ?? "-"}] ${clip(q.question)}`));
+  if (r.ownerMessages && r.ownerMessages.length > 0) section("负责人消息", r.ownerMessages.length, [...r.ownerMessages.map((m) => `#${m.id} ${m.at} ${sessionActor("claude", m.session)} ${clip(m.text)}`), `处理：${RESOLVE_HINT}`]);
   section("没有规则或变更引用的已接受决定", r.decisions.length, r.decisions.map((d) => `${d.id} ${d.title}`));
   const shown = r.items.slice(0, ITEMS_SHOWN).map((i) => `${i.id}：${clip(i.item, 120)}`);
   if (r.items.length > ITEMS_SHOWN) shown.push(`… 还有 ${r.items.length - ITEMS_SHOWN} 条（canon work remaining --json${r.allItems ? " --all" : ""}）`);

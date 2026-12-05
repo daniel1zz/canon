@@ -182,3 +182,30 @@ export function targetExists(ws: Workspace, target: Target): Result<void> {
   }
   return err("not_found", `${target.id} is not a ${target.type} on ${ws.config.main} or on any change branch; nothing resolved`);
 }
+
+/** The unresolved messages the main session is shown (D-178): how many, and the oldest few. */
+export interface InboxView {
+  readonly count: number;
+  readonly oldest: readonly OwnerMessage[];
+}
+
+/** How many of the oldest unresolved messages the agenda, the brief and the Stop reminder name (BR-2527, BR-2024, BR-2655). */
+export const INBOX_SHOWN = 3;
+
+/** The unresolved messages: their count and the oldest `shown`. */
+export function inboxView(db: CoordDb, shown = INBOX_SHOWN): InboxView {
+  const count = db.db.query<{ n: number }, []>("SELECT count(*) AS n FROM owner_messages WHERE target IS NULL").get()!.n;
+  const oldest = db.db.query<OwnerMessage, [number]>("SELECT id, at, session, text, target, resolved_at, resolved_by FROM owner_messages WHERE target IS NULL ORDER BY id LIMIT ?").all(shown);
+  return { count, oldest };
+}
+
+/** The unresolved messages one session recorded (its host session id, as the hook input names it), oldest first (BR-2655). */
+export function unresolvedOf(db: CoordDb, session: string): OwnerMessage[] {
+  return db.db.query<OwnerMessage, [string]>("SELECT id, at, session, text, target, resolved_at, resolved_by FROM owner_messages WHERE target IS NULL AND session = ? ORDER BY id").all(session);
+}
+
+/** A message's text on one line, cut to `n` characters with …. */
+export function messageHead(text: string, n = 80): string {
+  const flat = [...text.trim().replace(/\s+/g, " ")];
+  return flat.length > n ? `${flat.slice(0, n).join("")}…` : flat.join("");
+}

@@ -318,3 +318,36 @@ describe("the lessons reminder comes last", () => {
     expect(Math.max(note, log)).toBeLessThan(lines.length - 1);
   });
 });
+
+describe("canon brief and the owner inbox", () => {
+  const brief = (cwd: string, actor: string) => {
+    const env: Record<string, string | undefined> = { ...process.env, CANON_ACTOR: actor };
+    // reason: the developer's own Claude Code session must not leak in as the session that runs the brief
+    delete env["CLAUDECODE"];
+    delete env["CLAUDE_CODE_SESSION_ID"];
+    const r = Bun.spawnSync(["bun", MAIN, "brief"], { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: env as Record<string, string> });
+    return r.stdout.toString();
+  };
+  test("BR-2024 BR-2692 BR-2693: a main session's brief counts the two unresolved owner messages and names them; a claimed worktree's and a worker's do not; resolved, the brief has no inbox line", () => {
+    const root = project();
+    const s = startNew(root, "Own work");
+    const before = brief(root, "agent:a").split("\n").filter((l) => l.startsWith("inbox:") || l.startsWith("  #"));
+    expect(before).toEqual([]);
+    const add = ws(root).db.db.query("INSERT INTO owner_messages(at, session, text) VALUES (?, ?, ?)");
+    add.run(new Date(Date.now() - 20 * 60_000).toISOString(), "3b9f74d5-0000", "你还没设计火器");
+    add.run(new Date().toISOString(), "77aa11bb-0000", "设计长按攻击");
+    const lines = brief(root, "agent:a").split("\n");
+    const at = lines.indexOf('inbox: 2 unresolved owner message(s) → canon owner resolve <n…> --to C-n|#n|D-n|BR-n|none:"<reason>"');
+    expect(at).toBeGreaterThan(-1);
+    expect(lines[at + 1]).toMatch(/^ {2}#1 \d+m agent:3b9f74d5 你还没设计火器$/);
+    expect(lines[at + 2]).toMatch(/^ {2}#2 \d+m agent:77aa11bb 设计长按攻击$/);
+    // the claimed worktree sees only its own change; a worker's brief has no inbox (D-178)
+    expect(brief(s.worktree, "agent:a")).not.toContain("inbox:");
+    expect(brief(root, "agent:a:w1")).not.toContain("inbox:");
+    const w = ws(root);
+    w.db.db.query("UPDATE owner_messages SET target = 'none: chat', resolved_at = ?, resolved_by = 'agent:a'").run(new Date().toISOString());
+    const after = brief(root, "agent:a");
+    expect(after).not.toContain("inbox:");
+    expect(after).not.toContain("你还没设计火器");
+  });
+});

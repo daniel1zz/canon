@@ -142,4 +142,24 @@ describe("dispatch check at a stop", () => {
     expect(stop(root, wt, SESSION, { transcript }).decision).toBe("block");
     expect(stop(root, wt, SESSION, { transcript })).toEqual({});
   });
+
+  test("BR-2655 BR-2692 BR-2693: this session's unresolved owner messages hold the stop once with canon owner resolve; stopping again with nothing done lets it go; another session's messages, a worker's stop or an empty inbox never hold", () => {
+    const root = project();
+    expect(stop(root)).toEqual({});
+    const add = ws(root).db.db.query("INSERT INTO owner_messages(at, session, text) VALUES (?, ?, ?)");
+    add.run(new Date().toISOString(), OTHER, "别的会话的话");
+    expect(stop(root)).toEqual({});
+    add.run(new Date().toISOString(), SESSION, "你还没设计火器");
+    add.run(new Date().toISOString(), SESSION, "设计长按攻击");
+    expect(stop(root, root, SESSION, { actor: "agent:s:w1" })).toEqual({});
+    const first = stop(root);
+    expect(first.decision).toBe("block");
+    expect(first.reason!.split("\n")).toContain('- owner messages from this session not resolved: #2, #3 → canon owner resolve <n…> --to C-n|#n|D-n|BR-n|none:"<reason>"');
+    expect(first.reason).not.toContain("#1");
+    expect(stop(root)).toEqual({});
+    expect(stop(root)).toEqual({});
+    // resolving is progress, and nothing is left to hold the stop
+    expect(canon(root, null, ["owner", "resolve", "2", "3", "--to", "none: chat"], { actor: `agent:${SESSION.slice(0, 8)}` }).code).toBe(0);
+    expect(stop(root)).toEqual({});
+  });
 });

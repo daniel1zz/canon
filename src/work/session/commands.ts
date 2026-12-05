@@ -31,7 +31,8 @@ import { activeQueue, keptPlaces } from "../land/queue/queue.ts";
 import { marks } from "../land/queue/urgent.ts";
 import { priorityLine } from "../priority/set.ts";
 import type { Assigned } from "../priority/store.ts";
-import { agenda, summary } from "../reminders/agenda.ts";
+import { agenda, inboxLines, summary } from "../reminders/agenda.ts";
+import { inboxView } from "../humans/inbox.ts";
 import { isWorker } from "../delegation/worker.ts";
 import { attemptIn, describeAttempt, goneLanders, openAttempts } from "../land/queue/interrupted.ts";
 import { openWorkspace, type Workspace } from "../workspace.ts";
@@ -387,6 +388,8 @@ function briefState(ws: Workspace, env: Readonly<Record<string, string | undefin
     else if (chores.value.length) say(`Unfinished chores (resume with canon chore start <identity>): ${chores.value.map((c) => c.subject).join(", ")}`);
     const pending = questions(ws.db, "pending").length;
     if (pending) say(`${pending} question(s) wait for a human (canon human pending)`);
+    // The owner's unresolved messages, counted with the oldest few; a main session's only, like the agenda (BR-2024, BR-2692, D-178).
+    if (!isWorker(ws.actor)) for (const line of inboxLines(inboxView(ws.db))) say(line);
     // Decisions left proposed for long, oldest first; like the questions, only where no change is claimed (BR-2476, BR-2024).
     const mainDocs = mainCorpus(ws);
     if (mainDocs.ok) for (const line of proposedNotice(ws.primary, ws.config.main, mainDocs.value)) say(line);

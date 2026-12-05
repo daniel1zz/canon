@@ -693,3 +693,37 @@ test("BR-2695 BR-2527: under land_batch_max agent, two or more queued changes in
   w.db.db.query("DELETE FROM land_groups").run();
   expect(batch()).toBeUndefined();
 });
+
+test("BR-2527 BR-2692 BR-2693: two unresolved owner messages are an inbox group in a main session's canon work due, oldest first, with canon owner resolve; a worker never sees it; resolved, the output is as before", () => {
+  const root = fresh();
+  const before = cli(root, "agent:s1", ["work", "due"]).out;
+  const beforeJson = JSON.parse(cli(root, "agent:s1", ["work", "due", "--json"]).out) as Record<string, unknown>;
+  expect(before).toBe("nothing due\n");
+  expect(Object.keys(beforeJson)).not.toContain("inbox");
+  const add = ws(root).db.db.query("INSERT INTO owner_messages(at, session, text) VALUES (?, ?, ?)");
+  add.run(minutesAgo(30), "3b9f74d5-0000", "你还没设计火器");
+  add.run(minutesAgo(5), "3b9f74d5-0000", "设计长按攻击\n或者多段攻击");
+  const due = cli(root, "agent:s1", ["work", "due"]).out.trimEnd().split("\n");
+  expect(due[0]).toBe('inbox: 2 unresolved owner message(s) → canon owner resolve <n…> --to C-n|#n|D-n|BR-n|none:"<reason>"');
+  expect(due[1]).toMatch(/^ {2}#1 3\dm agent:3b9f74d5 你还没设计火器$/);
+  expect(due[2]).toMatch(/^ {2}#2 \dm agent:3b9f74d5 设计长按攻击 或者多段攻击$/);
+  expect(due).toHaveLength(3);
+  const j = JSON.parse(cli(root, "agent:s1", ["work", "due", "--json"]).out) as { inbox: { count: number; oldest: { id: number; text: string }[] } };
+  expect(j.inbox.count).toBe(2);
+  expect(j.inbox.oldest.map((m) => m.id)).toEqual([1, 2]);
+  // a worker's agenda has only its own changes (D-178)
+  expect(cli(root, "agent:s7:w1", ["work", "due"]).out).toBe("nothing due\n");
+  expect(cli(root, "agent:s1", ["owner", "resolve", "1", "2", "--to", "none: chat"]).code).toBe(0);
+  expect(cli(root, "agent:s1", ["work", "due"]).out).toBe(before);
+  expect(Object.keys(JSON.parse(cli(root, "agent:s1", ["work", "due", "--json"]).out) as Record<string, unknown>)).toEqual(Object.keys(beforeJson));
+});
+
+test("BR-2527: past three unresolved owner messages the inbox group names the oldest three and counts the rest", () => {
+  const root = fresh();
+  const add = ws(root).db.db.query("INSERT INTO owner_messages(at, session, text) VALUES (?, ?, ?)");
+  for (let i = 1; i <= 5; i++) add.run(minutesAgo(10 - i), "3b9f74d5-0000", `消息${i}`);
+  const due = cli(root, "agent:s1", ["work", "due"]).out.trimEnd().split("\n");
+  expect(due[0]).toStartWith("inbox: 5 unresolved owner message(s) → ");
+  expect(due.slice(1).map((l) => l.trim().split(" ")[0])).toEqual(["#1", "#2", "#3", "…"]);
+  expect(due.at(-1)).toBe("  … 2 more: canon owner list");
+});

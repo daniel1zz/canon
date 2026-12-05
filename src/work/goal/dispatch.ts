@@ -7,6 +7,7 @@ import { ok } from "../../kernel/result.ts";
 import { isWorker } from "../delegation/worker.ts";
 import { agenda, entryLine, folded, readyLine, type AgendaOptions } from "../reminders/agenda.ts";
 import type { Workspace } from "../workspace.ts";
+import { RESOLVE_HINT, unresolvedOf } from "../humans/inbox.ts";
 
 /** The dispatch check at a main session's stop (BR-2655, BR-2660, D-170). */
 
@@ -68,9 +69,10 @@ export function toolCalls(transcript: string | undefined): number | undefined {
 
 /**
  * The dispatch check (BR-2655): a block with what this session can do now, or undefined to let it stop.
- * `hookActor` is the hook process's own identity (a worker launcher sets it), `actor` the session the host named.
+ * `hookActor` is the hook process's own identity (a worker launcher sets it), `actor` the session the host named,
+ * `session` the host's session id, which the owner inbox records its messages under (BR-2692).
  */
-export function checkDispatch(ws: Workspace, hookActor: string, actor: string, cwd: string, opts: AgendaOptions & { transcript?: string } = {}): Result<{ decision: "block"; reason: string } | undefined> {
+export function checkDispatch(ws: Workspace, hookActor: string, actor: string, cwd: string, opts: AgendaOptions & { transcript?: string; session?: string } = {}): Result<{ decision: "block"; reason: string } | undefined> {
   if (isWorker(hookActor) || isWorker(actor) || dispatchOff(ws, actor)) return ok(undefined);
   const now = opts.now ?? Date.now();
   const a = agenda({ ...ws, actor }, { ...opts, now });
@@ -79,7 +81,10 @@ export function checkDispatch(ws: Workspace, hookActor: string, actor: string, c
   const ready = d && d.room.room ? d.ready : [];
   const judge = folded(a.value.judge.filter((it) => !it.next.startsWith(ELSEWHERE)));
   const alerts = (a.value.alerts ?? []).map((a) => ({ keys: [a.kind], text: alertLine(a) }));
-  const lines = [...alerts, ...ready.map((r) => ({ keys: [`ready:${r.id}`], text: readyLine(r) })), ...judge.map((g) => ({ keys: g.map((it) => it.key), text: entryLine(g, now) }))];
+  // reason: only this session's own unresolved owner messages are its to point at tracked work now; another session's are not (BR-2655, D-178)
+  const own = opts.session ? unresolvedOf(ws.db, opts.session) : [];
+  const inbox = own.length > 0 ? [{ keys: own.map((m) => `owner-message:${m.id}`), text: `owner messages from this session not resolved: ${own.map((m) => `#${m.id}`).join(", ")} → ${RESOLVE_HINT}` }] : [];
+  const lines = [...alerts, ...inbox, ...ready.map((r) => ({ keys: [`ready:${r.id}`], text: readyLine(r) })), ...judge.map((g) => ({ keys: g.map((it) => it.key), text: entryLine(g, now) }))];
   const row = ws.db.db.query<{ marker: string | null; left: string | null }, [string]>("SELECT marker, left FROM dispatch_state WHERE actor = ?").get(actor);
   const keys = lines.flatMap((l) => l.keys);
   // reason: a key the session already let go and that is still listed is not news; one that left the agenda and came back is (BR-2655)

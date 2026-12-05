@@ -98,7 +98,7 @@ export function checkGoal(ws: Workspace, input: string, runtime: AgentRuntime, c
   // reason: when the goal does not hold the session, the dispatch check may (BR-2519, BR-2655)
   const orDispatch = (base: Record<string, unknown>): Record<string, unknown> => {
     try {
-      const d = checkDispatch(ws, ws.actor, actor, cwd, transcript ? { transcript } : {});
+      const d = checkDispatch(ws, ws.actor, actor, cwd, { session, ...(transcript ? { transcript } : {}) });
       if (!d.ok) return { ...base, systemMessage: [base["systemMessage"], `canon dispatch check failed: ${d.error.message}`].filter(Boolean).join("; ") };
       return d.value ? { ...d.value, ...(base["systemMessage"] ? { systemMessage: base["systemMessage"] } : {}) } : base;
     } catch (e) {
