@@ -57,10 +57,11 @@ export const MODEL_COMMAND =
   `canon work model --hook || echo '{"systemMessage":"canon work model failed or canon is not on PATH: the model of this session was not recorded"}'`;
 /**
  * When the owner sends a message in the main session, its record in the owner inbox (BR-2691, BR-2692, D-178).
- * Claude Code adds this event's stdout on exit 0 to the model's context, so the fallback writes to stderr and the message goes on.
+ * It never blocks the message: when canon fails or is not on PATH, the echo tells the owner in a systemMessage, which Claude Code
+ * reads as the hook's JSON output, not as context for the model.
  */
 export const OWNER_RECORD_COMMAND =
-  "canon owner record --hook || echo 'canon owner record failed or canon is not on PATH: this message was not recorded in the owner inbox' >&2";
+  `canon owner record --hook || echo '{"systemMessage":"canon owner record failed or canon is not on PATH: this message was not recorded in the owner inbox"}'`;
 /** The tools whose edits the restatement hook checks (BR-2404). */
 export const RESTATEMENT_MATCHER = "Write|Edit|MultiEdit";
 /** The form canon installed before BR-2087 required the fallback; found once and replaced in place. */

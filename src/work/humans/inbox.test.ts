@@ -83,7 +83,7 @@ test("BR-2692: a delegated worker, a launcher-named worker, a subagent and a bla
   expect(list(root).out).toContain("#1  ");
 });
 
-test("BR-2692: input it cannot record never blocks the message: one stderr line saying why, empty stdout, exit 0, nothing recorded", () => {
+test("BR-2692: input it cannot record never blocks the message: one systemMessage JSON line on stdout saying why, exit 0, nothing recorded", () => {
   const root = repo();
   const outside = mkdtempSync(join(tmpdir(), "canon-outside-"));
   roots.push(outside);
@@ -97,8 +97,10 @@ test("BR-2692: input it cannot record never blocks the message: one stderr line 
   ];
   for (const input of bad) {
     const r = record(root, input);
-    expect([r.code, r.out]).toEqual([0, ""]);
-    expect(r.err).toMatch(/^canon owner record: .+; this message was not recorded\n$/);
+    expect(r.code).toBe(0);
+    // one JSON line on stdout: Claude Code shows its systemMessage to the owner and does not add it to the model's context (BR-2692)
+    expect(r.out.endsWith("\n") && r.out.trimEnd().split("\n").length === 1).toBe(true);
+    expect(JSON.parse(r.out).systemMessage).toMatch(/^canon owner record: .+; this message was not recorded$/);
   }
   expect(list(root).out).toBe("(no unresolved owner messages)\n");
 });
@@ -270,4 +272,19 @@ test("BR-2693: an issue gh finds is a target; one gh cannot resolve is 3 with gh
   expect(auth.err).toContain("gh auth login");
   expect(list(root).out).toContain("2 unresolved");
   expect(resolveEvents(root)).toEqual([{ messages: [1], target: "#313" }]);
+});
+
+test("BR-2693 BR-2022: a worker cannot resolve owner messages: exit 1 after the usage checks, nothing changes; the main session can", () => {
+  const root = inbox(1);
+  const worker = { CANON_ACTOR: "agent:s1:w1" };
+  // a usage error is still a usage error for a worker
+  expect(resolve(root, ["1", "--to", "none:"], worker).code).toBe(2);
+  const r = resolve(root, ["1", "--to", "C-12"], worker);
+  expect(r.code).toBe(1);
+  expect(r.err).toContain("worker");
+  // refused before the message and target checks: an unknown message or target is still 1 for a worker
+  expect(resolve(root, ["99", "--to", "C-99"], worker).code).toBe(1);
+  expect(list(root).out).toContain("1 unresolved");
+  expect(resolveEvents(root)).toEqual([]);
+  expect(resolve(root, ["1", "--to", "C-12"], { CANON_ACTOR: "agent:s1" }).out).toBe("#1 → C-12\n");
 });

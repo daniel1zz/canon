@@ -31,7 +31,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 /**
  * Reads Claude Code's UserPromptSubmit input (BR-2692). Workers and subagents are skipped, as is a blank prompt;
- * input that cannot be read is an error the hook reports on stderr.
+ * input that cannot be read is an error the hook reports to the owner in a systemMessage.
  */
 export function parsePrompt(raw: string, env: Record<string, string | undefined>): Result<Prompt> {
   let data: unknown;

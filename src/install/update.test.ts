@@ -639,7 +639,7 @@ describe("finding and applying updates", () => {
   });
 
   test("BR-2691 BR-2084: init adds the owner inbox record as a UserPromptSubmit hook beside the user's own; install leaves it alone once there; without it the project is out of date until install adds it; uninstall removes it", () => {
-    expect(OWNER_RECORD_COMMAND).toBe("canon owner record --hook || echo 'canon owner record failed or canon is not on PATH: this message was not recorded in the owner inbox' >&2");
+    expect(OWNER_RECORD_COMMAND).toBe(`canon owner record --hook || echo '{"systemMessage":"canon owner record failed or canon is not on PATH: this message was not recorded in the owner inbox"}'`);
     const src = dir({ "canon-a/SKILL.md": "a\n" });
     const root = mkdtempSync(join(tmpdir(), "canon-update-repo-"));
     git(root, "init", "-q");
@@ -666,12 +666,11 @@ describe("finding and applying updates", () => {
     expect(after.ok && JSON.stringify(after.value ?? {}).includes("canon owner record")).toBe(false);
   });
 
-  test("BR-2691: the owner inbox hook command never blocks the message: without canon on PATH it exits 0, prints nothing to stdout and says why on stderr", () => {
+  test("BR-2691: the owner inbox hook command never blocks the message: without canon on PATH it exits 0 with a systemMessage for the owner", () => {
     const empty = mkdtempSync(join(tmpdir(), "canon-no-path-"));
     const r = Bun.spawnSync(["/bin/sh", "-c", OWNER_RECORD_COMMAND], { cwd: empty, stdout: "pipe", stderr: "pipe", env: { PATH: empty } });
     expect(r.exitCode).toBe(0);
-    expect(r.stdout.toString()).toBe("");
-    expect(r.stderr.toString()).toContain("this message was not recorded in the owner inbox");
+    expect(JSON.parse(r.stdout.toString())).toEqual({ systemMessage: "canon owner record failed or canon is not on PATH: this message was not recorded in the owner inbox" });
   });
 
   test("BR-2520: the goal hook command never traps a session: without canon on PATH it exits 0 with a JSON that lets it stop", () => {

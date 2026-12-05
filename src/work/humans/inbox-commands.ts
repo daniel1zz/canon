@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import { defineCommand } from "citty";
 import { fail, must, say, workspace } from "../../invocation/command.ts";
 import { takesMany } from "../../invocation/strict.ts";
+import { isWorker } from "../delegation/worker.ts";
 import { checkMessages, messages, parseNumbers, parsePrompt, parseTarget, recordMessage, renderInbox, resolveMessages, targetExists, targetText } from "./inbox.ts";
 
-/** One line on stderr and exit 0: the hook never blocks the owner's message (BR-2692). */
-const notRecorded = (why: string): void => { process.stderr.write(`canon owner record: ${why}; this message was not recorded\n`); };
+/** One systemMessage line on stdout and exit 0: the hook never blocks the owner's message, and tells the owner why (BR-2692). */
+const notRecorded = (why: string): void => { process.stdout.write(`${JSON.stringify({ systemMessage: `canon owner record: ${why}; this message was not recorded` })}\n`); };
 
 const record = defineCommand({
   meta: { description: "Record the message the owner just sent into the owner inbox (run by the UserPromptSubmit hook, reads its data on stdin)" },
@@ -44,12 +45,14 @@ const resolve = takesMany(defineCommand({
     to: { type: "string", description: "C-n, D-n, BR-n, #n or none:\"<reason>\"" },
   },
   run({ args, rawArgs }) {
-    // reason: the order of refusals is BR-2693's: usage (2), unknown message (3), already resolved (5), then the target (3, 4)
+    // reason: the order of refusals is BR-2693's: usage (2), a worker (1), unknown message (3), already resolved (5), then the target (3, 4)
     const given = positionals(rawArgs);
     const ids = must(parseNumbers(given));
     if (typeof args.to !== "string") fail({ code: "invalid", message: `--to is required: C-n, D-n, BR-n, #n or none:"<reason>"` });
     const ws = workspace();
     const target = must(parseTarget(args.to, ws.config.types));
+    // reason: the main session puts the owner's messages on tracked work, as a worker does not withdraw the owner's questions (BR-2693, BR-2628)
+    if (isWorker(ws.actor)) fail({ code: "refused", message: `${ws.actor} is a worker: owner messages are resolved by the main session or a person; nothing resolved` });
     must(checkMessages(ws.db, ids));
     must(targetExists(ws, target));
     const text = targetText(target);
