@@ -405,6 +405,29 @@ test("BR-2528: after a landing, whoever landed, the changes that can start becau
   expect(out).toContain("- ready:C-1");
 });
 
+test("BR-2528 BR-2607: the changes said to start after a landing leave out one only in a release not in progress", async () => {
+  const root = fresh();
+  mkdirSync(join(root, "canon/releases"), { recursive: true });
+  const release = (n: number, status: string) => `---\nid: R-${n}\ntitle: Release ${n}\nstatus: ${status}\n---\n\n## 范围\n\nx\n\n## 不做\n\nnone\n`;
+  writeFileSync(join(root, "canon/releases/R-6.md"), release(6, "planned"));
+  writeFileSync(join(root, "canon/releases/R-13.md"), release(13, "active"));
+  onMain(root, {
+    1: changeDoc(1),
+    2: changeDoc(2, "open", "depends_on: [C-1]\nrelease: R-6\n"),
+    3: changeDoc(3, "open", "depends_on: [C-1]\nrelease: R-13\n"),
+    4: changeDoc(4, "open", "depends_on: [C-1]\n"),
+  });
+  const w = ws(root, "agent:s1");
+  const { out } = await scripted(w, {
+    ticks: 2,
+    at: { 1: () => { onMain(root, { 1: changeDoc(1, "done") }); w.db.event("agent:s1", "land.ok", "C-1", {}); } },
+  });
+  const at = out.findIndex((l) => /^#\d+ land\.ok C-1 /.test(l));
+  expect(at).toBeGreaterThan(-1);
+  expect(out[at + 1]).toBe("C-1 landed; C-3, C-4 can start now");
+  expect(out.some((l) => l.includes("ready:C-2"))).toBe(false);
+});
+
 test("BR-2528: the machine is read every second and said once when it crosses the threshold, with hysteresis", async () => {
   const root = fresh();
   onMain(root, { 9: changeDoc(9) });

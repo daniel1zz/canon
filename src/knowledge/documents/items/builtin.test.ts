@@ -65,6 +65,32 @@ describe("a decision's 方案", () => {
     expect(r.err).toContain(`note: canon/decisions/${id("D", 9)}.md: canon rewrite ${id("D", 9)} adds the markers canon is sure of and lists the rest (BR-2664)`);
     expect(r.code).toBe(0);
   });
+
+  test("BR-2661 BR-2109 BR-2110: the options check reads the verdict only in decisions this work changed; only a sub-item opening with 来源： is checked as a source", () => {
+    const root = project();
+    writeFileSync(join(root, "canon/config.yaml"), "floor: test ! -e FAIL\ntests: []\nreview: none\npolicies:\n  checks:\n    decision-options: refuse\n");
+    writeDoc(root, `canon/decisions/${id("D", 8)}.md`, DECISION(8, "1. [采用] 只有这一条"));
+    sh(root, "add", "-A");
+    sh(root, "commit", "-qm", "an old one-way decision");
+    const run = (n: number, options: string) => {
+      const wt = join(mkdtempSync(join(tmpdir(), "canon-builtin-wt-")), "wt");
+      sh(root, "worktree", "add", "-q", "-b", `change/${id("C", n)}`, wt);
+      writeDoc(wt, `canon/decisions/${id("D", n)}.md`, DECISION(n, options));
+      return canon(wt, "check");
+    };
+    const oneWay = (n: number) => `${id("D", n)} has 1 option(s) under ## 方案; a choice needs at least two`;
+
+    const fine = run(9, "1. [采用] 甲\n   - 代价：missing/nowhere.ts “never a file of this repository”\n2. [否决] 乙");
+    expect(fine.out).not.toContain(oneWay(8));
+    expect(fine.out).not.toContain("source-malformed");
+    expect(fine.code).toBe(0);
+
+    const weak = run(10, "1. [采用] 甲\n   - 来源：missing/nowhere.ts “never a file of this repository”");
+    expect(weak.out).toContain(oneWay(10));
+    expect(weak.out).not.toContain(oneWay(8));
+    expect(weak.out).toContain("source-malformed");
+    expect(weak.code).toBe(1);
+  });
 });
 
 describe("a rule's 例子", () => {
