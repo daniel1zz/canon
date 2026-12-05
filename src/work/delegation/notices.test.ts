@@ -175,3 +175,62 @@ test("BR-2614: delegating a change whose text names a planned rule missing from 
   expect(listed.code).toBe(0);
   expect(listed.text).not.toContain("not in rules:");
 });
+
+const KINDS = "kinds:\n  art: {paths: [art/], overlap_key: scene}\n  gameplay: {paths: [src/], overlap_key: scene}\n  sound: {paths: [sound/], overlap_key: audio}\n";
+/** A change like `change`, with `front` (such as `kind: art`) added to its front matter on its branch. */
+function kindChange(root: string, title: string, owner: string, front: string, keep = false) {
+  const s = change(root, title, owner, [], true);
+  const dir = join(s.worktree, "canon/changes");
+  const path = join(dir, readdirSync(dir).find((p) => p.startsWith(`${s.change}-`) || p === `${s.change}.md`)!);
+  writeFileSync(path, readFileSync(path, "utf8").replace(/rules: \[\]\n/, `rules: []\n${front}`)); commit(s.worktree);
+  if (!keep) expect(cli(s.worktree, owner, ["work", "stop", "--reason", "partial", "--next", "later", "--release"]).code).toBe(0);
+  return s;
+}
+
+test("BR-2608 BR-2696: starting or delegating a change whose kind's overlap_key another unfinished change's kind shares, with no dependency either way, prints one line naming them; the start still succeeds", () => {
+  const root = repo(KINDS);
+  const a = kindChange(root, "Forest art", "agent:s1", "kind: art\n", true);
+  const b = kindChange(root, "Forest logic", "agent:s2", "kind: gameplay\n");
+  const started = cli(root, "agent:s3", ["work", "start", b.change]);
+  expect(started.code).toBe(0);
+  expect(started.text).toContain(`${b.change} shares overlap_key scene with ${a.change} (kind art, claimed by agent:s1), and neither depends on the other: whichever lands second may have to redo its work against the first one's; order them (depends_on) or have one session do both (D-156)`);
+  const c = kindChange(root, "More forest art", "agent:s4", "kind: art\n");
+  const delegated = cli(root, "agent:s4", ["work", "delegate", c.change, "--to", "w4"]);
+  expect(delegated.code).toBe(0);
+  expect(delegated.text).toContain(`${c.change} shares overlap_key scene with ${a.change} (kind art, claimed by agent:s1), ${b.change} (kind gameplay, claimed by agent:s3), and neither depends on the other`);
+});
+
+test("BR-2608 BR-2696: a dependency between the two changes, either way and through other changes, means no overlap line", () => {
+  const root = repo(KINDS);
+  const b = kindChange(root, "Forest logic", "agent:s2", "kind: gameplay\n");
+  const a = kindChange(root, "Forest art", "agent:s1", `kind: art\ndepends_on: [${b.change}]\n`, true);
+  const started = cli(root, "agent:s3", ["work", "start", b.change]);
+  expect(started.code).toBe(0);
+  expect(started.text).not.toContain("overlap_key");
+  // reason: D depends on A directly and on B through A, so it overlaps neither (BR-2608)
+  const d = kindChange(root, "Forest art too", "agent:s4", `kind: art\ndepends_on: [${a.change}]\n`);
+  const fourth = cli(root, "agent:s4", ["work", "start", d.change]);
+  expect(fourth.code).toBe(0);
+  expect(fourth.text).not.toContain("overlap_key");
+});
+
+test("BR-2608 BR-2696: changes whose kinds have different overlap_keys, or a change without kind, get no overlap line", () => {
+  const root = repo(KINDS);
+  kindChange(root, "Forest art", "agent:s1", "kind: art\n", true);
+  const b = kindChange(root, "Forest sound", "agent:s2", "kind: sound\n");
+  const started = cli(root, "agent:s3", ["work", "start", b.change]);
+  expect(started.code).toBe(0);
+  expect(started.text).not.toContain("overlap_key");
+  const c = change(root, "No kind", "agent:s4", []);
+  const plain = cli(root, "agent:s4", ["work", "start", c.change]);
+  expect(plain.code).toBe(0);
+  expect(plain.text).not.toContain("overlap_key");
+});
+
+test("BR-2608 BR-2697: canon work start --title --kind of a kind whose overlap_key an unfinished change shares prints the overlap line", () => {
+  const root = repo(KINDS);
+  const a = kindChange(root, "Forest art", "agent:s1", "kind: art\n", true);
+  const started = cli(root, "agent:s2", ["work", "start", "--title", "Forest logic", "--kind", "gameplay", "--owner-gate", "none: test", "--advances", "none: test"]);
+  expect(started.code).toBe(0);
+  expect(started.text).toMatch(new RegExp(`C-\\d+ shares overlap_key scene with ${a.change} \\(kind art, claimed by agent:s1\\)`));
+});

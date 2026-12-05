@@ -31,7 +31,7 @@ import { workerMayStart, workerNewWorkError } from "../delegation/access.ts";
 import { mayDesign, recordedProfile } from "../delegation/designer.ts";
 import { delegationNotice } from "../delegation/records.ts";
 import { delegateImplicitly, implicitEligible } from "../delegation/implicit.ts";
-import { startNotices } from "../delegation/notices.ts";
+import { newChangeOverlap, startNotices } from "../delegation/notices.ts";
 
 /**
  * The work flow (design §6): one change, one worktree, one agent from start to land. This part starts,
@@ -184,6 +184,8 @@ export function start(ws: Workspace, target: { change: string } | { title: strin
   if (started.ok && remind) remindOwed(ws, changeId, rules, say);
   // reason: an implicit delegation already printed them (BR-2608); a new change has no rules to share yet
   if (started.ok && !implicit && !fresh) for (const line of startNotices(ws, changeId, false)) say(line);
+  // reason: a new change of a kind with an overlap_key can already overlap others (BR-2608, BR-2697)
+  if (started.ok && fresh && "fields" in target && target.fields?.["kind"] !== undefined) for (const line of newChangeOverlap(ws, changeId)) say(line);
   return started;
 }
 

@@ -340,3 +340,34 @@ test("BR-2497 BR-2571: canon work status no longer lists the delegation record o
   expect(out).not.toContain("C-671: delegated to w0");
   expect(out).toContain("C-1: delegated to w1");
 });
+
+describe("BR-2572 BR-2696: canon change list grouped by kind", () => {
+  test("BR-2572: with kinds declared, changes are grouped under `kind <name>:` in the order each kind first comes, those without kind last with no group name", () => {
+    const root = project(); roots.push(root);
+    writeFileSync(join(root, "canon/config.yaml"), readFileSync(join(root, "canon/config.yaml"), "utf8") + "kinds:\n  art: {paths: [art/]}\n  gameplay: {paths: [src/]}\n");
+    put(root, { "product.md": "# Product\n\nx\n", "rules/x/BR-1.md": rule("BR-1", "active"), "rules/x/BR-2.md": rule("BR-2", "planned"), "changes/C-1.md": change(1, "open", "kind: art\n"), "changes/C-2.md": change(2, "open"), "changes/C-3.md": change(3, "open", "kind: gameplay\n"), "changes/C-4.md": change(4, "open", "kind: art\n") });
+    sh(root, "add", "-A"); sh(root, "commit", "-qm", "fixture");
+    const text = cli(root, "agent:a", "change", "list");
+    expect(text.code).toBe(0);
+    expect(text.out.trimEnd().split("\n")).toEqual([
+      "kind art:",
+      "  C-1      open       P2             Change 1  (ready-delegatable)",
+      "  C-4      open       P2             Change 4  (ready-delegatable)",
+      "kind gameplay:",
+      "  C-3      open       P2             Change 3  (ready-delegatable)",
+      "C-2      open       P2             Change 2  (ready-delegatable)",
+    ]);
+  });
+
+  test("BR-2572 BR-2696: without kinds in canon/config.yaml the list is byte for byte the one without kind:, even when change files have kind:", () => {
+    const out = (front: string) => {
+      const root = repo({ "changes/C-1.md": change(1, "open", front), "changes/C-2.md": change(2, "open") });
+      const r = cli(root, "agent:a", "change", "list");
+      expect(r.code).toBe(0);
+      return r.out;
+    };
+    const plain = out("");
+    expect(plain).not.toContain("kind ");
+    expect(out("kind: art\n")).toBe(plain);
+  });
+});

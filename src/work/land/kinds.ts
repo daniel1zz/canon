@@ -53,3 +53,18 @@ export function kindRefusal(wt: string, subject: string, kind: string, kinds: Ki
   if (out.length === 0) return undefined;
   return [`${subject} is of kind ${kind} (paths: ${declared.paths.join(", ")}), but it changes ${out.length} path(s) outside them (BR-2698); move that work to a change of another kind or without kind, or widen the kind's paths on ${mainName}:`, ...out.map((p) => `  ${p}`)].join("\n");
 }
+
+/**
+ * Items grouped by kind for `canon work due` and `canon change list` (BR-2527, BR-2572): each kind's group in the order
+ * its first item comes, items keeping their order inside it, and the items without kind last, in a group with no name.
+ */
+export function byKind<T>(items: readonly T[], kindOf: (item: T) => string | undefined): { readonly kind: string | undefined; readonly items: readonly T[] }[] {
+  const groups = new Map<string, T[]>();
+  const none: T[] = [];
+  for (const item of items) {
+    const kind = kindOf(item);
+    if (kind === undefined) none.push(item);
+    else groups.set(kind, [...(groups.get(kind) ?? []), item]);
+  }
+  return [...[...groups].map(([kind, of]) => ({ kind, items: of })), ...(none.length > 0 ? [{ kind: undefined, items: none }] : [])];
+}

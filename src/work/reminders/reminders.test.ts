@@ -727,3 +727,34 @@ test("BR-2527: past three unresolved owner messages the inbox group names the ol
   expect(due.slice(1).map((l) => l.trim().split(" ")[0])).toEqual(["#1", "#2", "#3", "…"]);
   expect(due.at(-1)).toBe("  … 2 more: canon owner list");
 });
+
+test("BR-2527 BR-2607: with kinds declared, the first group shows the same changes grouped by kind, each kind in the order its first change comes, those without kind last with no group name", () => {
+  const root = fresh();
+  writeFileSync(join(root, "canon/config.yaml"), readFileSync(join(root, "canon/config.yaml"), "utf8") + "kinds:\n  art: {paths: [art/]}\n  gameplay: {paths: [src/]}\n");
+  onMain(root, { 1: changeDoc(1, "open", "kind: gameplay\n"), 2: changeDoc(2), 3: changeDoc(3, "open", "kind: art\n"), 4: changeDoc(4, "open", "kind: gameplay\n"), 5: changeDoc(5), 6: changeDoc(6, "open", "kind: art\n") });
+  const lines = agendaLines(must(agenda(ws(root), { read: CALM, slots: NONE() })));
+  const at = lines.findIndex((l) => l.startsWith("delegate: "));
+  expect(lines.slice(at + 1, at + 9)).toEqual([
+    "  kind gameplay:",
+    "    ready:C-1 P2 - Work 1 → canon work start C-1 | canon work delegate C-1 --to <name>",
+    "    ready:C-4 P2 - Work 4 → canon work start C-4 | canon work delegate C-4 --to <name>",
+    "  kind art:",
+    "    ready:C-3 P2 - Work 3 → canon work start C-3 | canon work delegate C-3 --to <name>",
+    "  ready:C-2 P2 - Work 2 → canon work start C-2 | canon work delegate C-2 --to <name>",
+    "  ready:C-5 P2 - Work 5 → canon work start C-5 | canon work delegate C-5 --to <name>",
+    "  … 1 more ready (canon change list)",
+  ]);
+  // reason: the first five in BR-2604's order are shown; grouping does not pull C-6 in ahead of C-5 (BR-2607)
+  expect(lines.some((l) => l.includes("C-6 "))).toBe(false);
+});
+
+test("BR-2527 BR-2696: without kinds in canon/config.yaml the agenda is the same as for changes without kind:, even when change files have kind:", () => {
+  const lines = (front: string) => {
+    const root = fresh();
+    onMain(root, { 1: changeDoc(1, "open", front), 2: changeDoc(2) });
+    return agendaLines(must(agenda(ws(root), { read: CALM, slots: NONE() })));
+  };
+  const plain = lines("");
+  expect(plain.some((l) => l.includes("kind "))).toBe(false);
+  expect(lines("kind: art\n")).toEqual(plain);
+});

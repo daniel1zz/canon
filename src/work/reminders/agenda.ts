@@ -18,6 +18,7 @@ import { configAt } from "../delegation/delegate.ts";
 import { laneConfigOf } from "../land/lanes.ts";
 import { inboxView, messageHead, RESOLVE_HINT, type InboxView } from "../humans/inbox.ts";
 import { sessionActor } from "../../kernel/agent.ts";
+import { byKind, readKinds } from "../land/kinds.ts";
 
 /**
  * The agenda (BR-2527, D-151): the one place that works out what the main agent should hear about. Three groups (what can
@@ -42,6 +43,8 @@ export interface ReadyItem extends Ready {
   readonly notDelegatable: readonly string[];
   /** BR-2608's and BR-2609's lines for it. */
   readonly facts: readonly string[];
+  /** Its kind (`kind:`, BR-2697) when main's canon/config.yaml declares `kinds`: the first group shows it under that kind (BR-2527). */
+  readonly kind?: string;
 }
 
 export interface Agenda {
@@ -139,9 +142,13 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
   // reason: the main agent chooses who does a change, so every change that can start is listed with both ways, not only the delegatable ones (BR-2607, D-156)
   // reason: a change of a planned release not yet in progress does not start yet, so it is neither listed nor counted for workers-low (C-802, BR-2505)
   const startable = states.filter((s): s is ChangeState & { change: NonNullable<ChangeState["change"]> } => canStart(s) && s.change !== undefined && keep(`ready:${s.id}`, null));
+  // reason: kinds group the first group only when main declares kinds, so a project without them sees today's agenda (BR-2527, BR-2696)
+  const kinds = startable.some((s) => s.change.changeKind !== undefined) ? readKinds(configAt(ws, ws.config.main)["kinds"]) : ok({});
+  if (!kinds.ok) return err("invalid", `canon/config.yaml on ${ws.config.main}: ${kinds.error.message}`);
+  const grouped = Object.keys(kinds.value).length > 0;
   const ready: ReadyItem[] = startable.map((s) => {
     const delegatable = s.state === "ready-delegatable";
-    return { id: s.id, title: s.change.title, tier: s.priority?.tier ?? DEFAULT_TIER, delegatable, notDelegatable: s.notDelegatable, facts: changeFacts(ctx, s.id, s.change, delegatable) };
+    return { id: s.id, title: s.change.title, tier: s.priority?.tier ?? DEFAULT_TIER, delegatable, notDelegatable: s.notDelegatable, facts: changeFacts(ctx, s.id, s.change, delegatable), ...(grouped && s.change.changeKind !== undefined ? { kind: s.change.changeKind } : {}) };
   });
   const inbox = inboxView(ws.db);
   const dispatchable = room.room ? [...ready.map((r) => r.id), ...states.filter((s) => s.state === "handed-off" && s.handoff?.reason === "partial" && !s.waiting.length && s.notStarted === undefined).map((s) => s.id)] : [];
@@ -236,7 +243,12 @@ export function agendaLines(a: Agenda, now: number = Date.now()): string[] {
   const d = a.delegate;
   if (d && d.ready.length > 0) {
     out.push(startHead(d));
-    for (const r of d.ready.slice(0, DELEGATE_SHOWN)) out.push(`  ${readyLine(r)}`, ...r.facts.map((f) => `    ${f}`));
+    // reason: the same changes BR-2604's order shows, grouped by kind; those without kind last and unnamed, so with no kind it is today's list (BR-2527)
+    for (const g of byKind(d.ready.slice(0, DELEGATE_SHOWN), (r) => r.kind)) {
+      const pad = g.kind === undefined ? "" : "  ";
+      if (g.kind !== undefined) out.push(`  kind ${g.kind}:`);
+      for (const r of g.items) out.push(`  ${pad}${readyLine(r)}`, ...r.facts.map((f) => `    ${pad}${f}`));
+    }
     if (d.ready.length > DELEGATE_SHOWN) out.push(`  … ${d.ready.length - DELEGATE_SHOWN} more ready (canon change list)`);
   }
   for (const [name, items] of [["judge", a.judge], ["owner", a.owner], ["yours", a.yours]] as const) {

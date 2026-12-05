@@ -95,7 +95,7 @@ describe("a change's kind at landing", () => {
     expect(sh(c.root, "show", "main:art/a.png")).toBe("x");
   });
 
-  test("BR-2698: the same change also changing src/ makes canon work land exit 1 with reason kind, listing every src/ path and not art/; main stays", async () => {
+  test("BR-2698 BR-2022: the same change also changing src/ makes canon work land exit 1 with reason kind, listing every src/ path and not art/; main stays", async () => {
     const c = kindChange("  art: {paths: [art/]}\n", "art", { "art/a.png": "x\n", "src/b.ts": "b\n", "src/a.ts": "a\n" });
     const before = mainHead(c.root);
     const p = Bun.spawn(["bun", MAIN, "work", "land"], { cwd: c.worktree, stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:a" } });

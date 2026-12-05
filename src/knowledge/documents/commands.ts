@@ -12,6 +12,7 @@ import type { readCorpus } from "./read.ts";
 import { technicalLayerWord, technicalNameAdvice } from "./domain-names.ts";
 import { contractLines } from "../domains/business.ts";
 import { domainLines } from "../domains/list.ts";
+import { byKind } from "../../work/land/kinds.ts";
 import { createDoc, createDomain, setField, setMeta } from "./write.ts";
 import { statedArgs, statedFields, statedInput } from "./stated.ts";
 import { refuseOnGuardedMain } from "./guarded.ts";
@@ -121,11 +122,17 @@ function listCommand(kind: Kind, describe: string) {
             };
           }));
         } else {
-          for (const s of listed) {
-            const marks = marksOf(s, true);
-            // reason: every open change says its tier, and who set it when one is set (BR-2603); it is a column of its own, so the parentheses still start with the state (BR-2572)
-            const tier = (isClosed(s) ? "" : tierLabel(s.priority)).padEnd(TIER_WIDTH);
-            say(`${s.id.padEnd(8)} ${(s.change?.status ?? "").padEnd(10)} ${tier}  ${s.change?.title ?? "(no file)"}  (${marks.join("; ")})`);
+          // reason: grouped by kind only when this checkout declares kinds; without kind last and unnamed, so a project without kinds lists as before (BR-2572, BR-2696)
+          const grouped = Object.keys(ws.config.kinds).length > 0;
+          for (const g of byKind(listed, (s) => (grouped ? s.change?.changeKind : undefined))) {
+            const pad = g.kind === undefined ? "" : "  ";
+            if (g.kind !== undefined) say(`kind ${g.kind}:`);
+            for (const s of g.items) {
+              const marks = marksOf(s, true);
+              // reason: every open change says its tier, and who set it when one is set (BR-2603); it is a column of its own, so the parentheses still start with the state (BR-2572)
+              const tier = (isClosed(s) ? "" : tierLabel(s.priority)).padEnd(TIER_WIDTH);
+              say(`${pad}${s.id.padEnd(8)} ${(s.change?.status ?? "").padEnd(10)} ${tier}  ${s.change?.title ?? "(no file)"}  (${marks.join("; ")})`);
+            }
           }
           if (listed.length === 0 && unreadable.length === 0) say("(no changes)");
           // reason: a handoff written before reasons were recorded reads unrecorded until someone sets one; the list says how once (BR-2575)

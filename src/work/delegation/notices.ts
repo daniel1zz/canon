@@ -5,6 +5,9 @@ import type { CoordDb } from "../db.ts";
 import type { Workspace } from "../workspace.ts";
 import { mainCorpus } from "../session/session.ts";
 import { approvalOf } from "../land/owner-gate.ts";
+import { readKinds, type Kinds } from "../land/kinds.ts";
+import { dependencyEdges } from "../../knowledge/changes/deps.ts";
+import { configAt } from "./delegate.ts";
 
 /**
  * The reminders canon prints when a change is started or delegated (D-156), and the facts the agenda lists under a change
@@ -106,6 +109,40 @@ function gateLines(ctx: NoticeContext, subject: string, own: Pick<Change, "owner
   return [`owner gate: ${subject} needs the owner's approval of "${own.ownerGate}" before it can finish (BR-2616); the worker cannot ask the owner, so it lands without --finish or hands back, and you ask`];
 }
 
+/** Every change `from` reaches over `depends_on` edges, itself excluded. */
+function reachable(from: string, edges: ReadonlyMap<string, readonly string[]>): Set<string> {
+  const seen = new Set<string>();
+  const todo = [...(edges.get(from) ?? [])];
+  while (todo.length > 0) {
+    const id = todo.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    todo.push(...(edges.get(id) ?? []));
+  }
+  return seen;
+}
+
+/**
+ * BR-2608: when `subject`'s kind has an `overlap_key` (BR-2696), one line naming every other change not closed whose
+ * kind has the same `overlap_key` and that neither depends on `subject` nor is depended on by it, directly or through
+ * other changes; no line when there is none.
+ */
+export function overlapLines(states: readonly ChangeState[], holders: ReadonlyMap<string, string>, kinds: Kinds, subject: string): string[] {
+  const keyOf = (s: ChangeState | undefined): string | undefined => (s?.change?.changeKind === undefined ? undefined : kinds[s.change.changeKind]?.overlapKey);
+  const key = keyOf(states.find((s) => s.id === subject));
+  if (key === undefined) return [];
+  const edges = dependencyEdges(states.flatMap((s) => (s.change ? [s.change] : [])));
+  const after = reachable(subject, edges);
+  const others = states.filter((s) => s.id !== subject && !isClosed(s) && keyOf(s) === key && !after.has(s.id) && !reachable(s.id, edges).has(subject));
+  if (others.length === 0) return [];
+  const named = others.map((s) => {
+    const holder = holders.get(s.id);
+    const who = holder ? `claimed by ${holder}` : s.delegation ? `delegated to ${s.delegation.worker} by ${s.delegation.owner}` : s.state;
+    return `${s.id} (kind ${s.change!.changeKind}, ${who})`;
+  });
+  return [`${subject} shares overlap_key ${key} with ${named.join(", ")}, and neither depends on the other: whichever lands second may have to redo its work against the first one's; order them (depends_on) or have one session do both (D-156)`];
+}
+
 /**
  * The BR-2608 lines, and the BR-2609 lines when `delegating`, that `canon work start` and `canon work delegate` print for
  * `subject`. Rules are read from main; the change files from wherever the change states find them (main or the change's
@@ -118,5 +155,30 @@ export function startNotices(ws: Workspace, subject: string, delegating: boolean
   if (!states.ok) return [`shares: cannot read the change states: ${states.error.message}`];
   const own = states.value.states.find((s) => s.id === subject)?.change;
   if (!own) return [];
-  return changeFacts(contextOf(main.value, states.value.states, ws.db), subject, own, delegating);
+  const ctx = contextOf(main.value, states.value.states, ws.db);
+  return [...changeFacts(ctx, subject, own, delegating), ...overlapNotice(ws, states.value.states, ctx.holders, subject)];
+}
+
+/**
+ * Only BR-2608's overlap line, for a change `canon work start --title --kind` has just made: it has no rules to share
+ * yet, but its kind may overlap. Nothing is read when it has no kind.
+ */
+export function newChangeOverlap(ws: Workspace, subject: string): string[] {
+  const main = mainCorpus(ws);
+  if (!main.ok) return [`overlap: cannot read ${ws.config.main}: ${main.error.message}`];
+  const states = changeStates(ws, { corpus: main.value, delegatable: false });
+  if (!states.ok) return [`overlap: cannot read the change states: ${states.error.message}`];
+  return overlapNotice(ws, states.value.states, new Map(liveClaims(ws.db).map((c) => [c.subject, c.actor])), subject);
+}
+
+/**
+ * BR-2608's overlap line for `subject` as `canon work start` and `canon work delegate` print it, read with main's
+ * `kinds` (BR-2696); a project without `kinds` gets none. Main's `kinds` that cannot be read is said, not taken for none.
+ */
+export function overlapNotice(ws: Workspace, states: readonly ChangeState[], holders: ReadonlyMap<string, string>, subject: string): string[] {
+  // reason: a change without kind has no overlap_key, so main's config is not read for it (BR-2608, BR-2697)
+  if (states.find((s) => s.id === subject)?.change?.changeKind === undefined) return [];
+  const kinds = readKinds(configAt(ws, ws.config.main)["kinds"]);
+  if (!kinds.ok) return [`overlap: cannot read kinds in ${ws.config.main}'s canon/config.yaml: ${kinds.error.message}`];
+  return overlapLines(states, holders, kinds.value, subject);
 }

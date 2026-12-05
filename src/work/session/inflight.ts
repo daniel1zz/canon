@@ -221,7 +221,10 @@ export function changeOnBranch(ws: Workspace, id: string, ref: BranchRef): Resul
   // reason: a change the owner must approve says so on its branch too, before it reaches main (BR-2617, BR-2618)
   const gate = ownerGateOf(meta["owner_gate"]);
   if ("problem" in gate) return ok({ unreadable: `${where}: ${gate.problem}` });
-  return ok({ change: { kind: "change", id, title: meta["title"], path: path.value, body, status: status as ChangeStatus, rules, passes: {}, ...links, ...(gate.gate !== undefined ? { ownerGate: gate.gate } : {}), ...(gate.none !== undefined ? { ownerGateNone: gate.none } : {}) } });
+  // reason: a change's kind is read on its branch too, so its overlap and its group show before it reaches main (BR-2608, BR-2572, BR-2697)
+  const kind = meta["kind"];
+  if (kind !== undefined && (typeof kind !== "string" || kind.trim() === "")) return ok({ unreadable: `${where}: \`kind\` must be the name of a kind declared under \`kinds\` in canon/config.yaml (BR-2697)` });
+  return ok({ change: { kind: "change", id, title: meta["title"], path: path.value, body, status: status as ChangeStatus, rules, passes: {}, ...links, ...(gate.gate !== undefined ? { ownerGate: gate.gate } : {}), ...(gate.none !== undefined ? { ownerGateNone: gate.none } : {}), ...(kind !== undefined ? { changeKind: kind } : {}) } });
 }
 
 function changeType(ws: Workspace) {
