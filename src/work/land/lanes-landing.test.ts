@@ -751,3 +751,86 @@ describe("landings in one lane occupying the same lanes are tested together (BR-
     expect(lines(join(sync, "log")).filter((l) => l === "start game")).toHaveLength(2);
   });
 });
+
+describe("floor_timing after with lanes: no floor, own steps, then the lane's command, then the gate (BR-2014)", () => {
+  test("BR-2014 BR-2218 BR-2675 BR-2676: with floor_timing after and lanes a landing runs no floor; its own steps run first, then its lane's command, then main moves in the gate; an own step refusing runs no lane command", async () => {
+    const { root, sync } = laned();
+    const marker = join(sync, "floor-ran");
+    // reason: the floor would fail and leave a marker; before_land logs to the lane command's log so their order shows
+    const config = readFileSync(join(root, "canon/config.yaml"), "utf8")
+      .replace("floor: test ! -e FAIL", `floor: "touch ${marker}; exit 1"`)
+      .replace(/ {2}before_land: .*\n/, `  before_land: "echo hook >> ${sync}/log"\n`);
+    writeFileSync(join(root, "canon/config.yaml"), config);
+    sh(root, "commit", "-qam", "a failing floor and a logging before_land");
+
+    // an own step (canon check) refusing: no lane command, no gate, main stays
+    const before = sh(root, "rev-parse", "main");
+    const bad = change(root, "Dangling", { "game/bad.gd": "b\n", "canon/notes/N-90-bad.md": "---\nid: N-90\ntitle: Bad ref\n---\nSee D-99.\n" });
+    const refused = await landHere(bad.worktree);
+    expect(refused.out.kind === "refused" && refused.out.reason).toBe("check");
+    expect(lines(join(sync, "log"))).toEqual([]);
+    expect(events(root, "gate.enter")).toEqual([]);
+    expect(sh(root, "rev-parse", "main")).toBe(before);
+
+    // own steps pass: before_land, then game's command, then main moves in the gate; the floor never runs
+    const good = change(root, "Game", { "game/a.gd": "a\n" });
+    const r = await landHere(good.worktree);
+    expect(r.out.kind === "refused" ? r.out.message : r.out.kind).toBe("landed");
+    // before_land runs in the landing's own steps (once more after the rebase), all before game's command starts
+    const log = lines(join(sync, "log"));
+    expect(log.slice(-2)).toEqual(["start game", "end game"]);
+    expect(log.slice(0, -2).length).toBeGreaterThan(0);
+    expect(log.slice(0, -2).every((l) => l === "hook")).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+    expect(events(root, "gate.ok").map((g) => [g.subject, g.lanes])).toEqual([[good.change, ["game"]]]);
+    expect(events(root, "land.ok").at(-1)).toMatchObject({ subject: good.change, lanes: ["game"], floor_deferred: true });
+    expect(sh(root, "rev-parse", "main")).toBe(r.out.kind === "landed" ? r.out.sha : "");
+    // reason: the landing starts `canon floor watch` (BR-2219); once it has claimed the watcher, afterEach can end it
+    await until(() => ws(root).db.db.query<{ pid: number }, []>("SELECT pid FROM watcher").get() !== null);
+  });
+});
+
+describe("the owner gate is checked again when a lane landing rebases in the gate (BR-2616)", () => {
+  test("BR-2616 BR-2676: a lane landing rebased again in the gate checks the owner approval there: a revoked one is refused owner-gate before before_land runs in the gate, a standing one runs it and lands", async () => {
+    for (const revoke of [true, false]) {
+      const { root, sync } = laned();
+      const s = startNew(root, "Gated");
+      const dir = join(s.worktree, "canon/changes");
+      const doc = join(dir, readdirSync(dir).find((p) => p.startsWith(`${s.change}-`) || p === `${s.change}.md`)!);
+      writeFileSync(doc, readFileSync(doc, "utf8").replace(/owner_gate: .*\n/, "").replace("status: open\n", 'status: open\nowner_gate: "设计稿"\n'));
+      sh(s.worktree, "add", "-A");
+      sh(s.worktree, "commit", "-qm", "gate");
+      commitFile(s.worktree, "game/a.gd", "a\n");
+      const answer = (text: string) => {
+        const now = new Date().toISOString();
+        ws(root).db.db.query("INSERT INTO questions(subject, asked_by, question, options, answer, answered_by, asked_at, answered_at) VALUES (NULL, 'agent:a', ?, '[\"批准\",\"不批准\"]', ?, 'human:dz', ?, ?)").run(`approve ${s.change}: 设计稿?`, text, now, now);
+      };
+      answer("批准");
+      writeFileSync(join(sync, "hold-game"), "");
+      const said: string[] = [];
+      const landing = land(ws(s.worktree), { ...FAST, finish: true }, (l) => said.push(l));
+      await until(() => existsSync(join(sync, "started-game")));
+      if (revoke) answer("不批准");
+      // reason: main moving without touching game makes the landing rebase again in the gate and check there (BR-2676)
+      commitFile(root, "tools/z.py", "z\n");
+      const tip = sh(root, "rev-parse", "main");
+      writeFileSync(join(sync, "go-game"), "");
+      const r = await landing;
+      expect(said.some((l) => l.startsWith("canon: gate: rebase onto main"))).toBe(true);
+      const gateHooks = lines(join(sync, "hooks")).filter((l) => l.startsWith("gate "));
+      if (revoke) {
+        expect(r).toMatchObject({ kind: "refused", reason: "owner-gate" });
+        expect(r.kind === "refused" && r.message).toContain('answered "不批准"');
+        // the check after the re-rebase refused it, before before_land ran in the gate (and before the check as main moves)
+        expect(gateHooks).toEqual([]);
+        expect(sh(root, "rev-parse", "main")).toBe(tip);
+        expect(events(root, "land.ok")).toEqual([]);
+      } else {
+        expect(r).toMatchObject({ kind: "landed", finished: true });
+        expect(gateHooks).toHaveLength(1);
+        // reason: the after-mode landing starts canon floor watch (BR-2219); wait for its row so afterEach reaps it
+        await until(() => ws(root).db.db.query<{ pid: number }, []>("SELECT pid FROM watcher").get() !== null);
+      }
+    }
+  });
+});

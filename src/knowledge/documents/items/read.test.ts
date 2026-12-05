@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { LESSONS_DECLARATION } from "./builtin.ts";
 import type { ItemDeclaration } from "./model.ts";
+import { parseItemDeclarations } from "./declaration.ts";
 import { readSectionItems } from "./read.ts";
 
 /** Reading items by a declaration (BR-2547) and the built-in change type's lessons (BR-2551). */
@@ -121,6 +122,24 @@ describe("splitting a section into items", () => {
     expect(reading(declaration, "无")).toEqual([]);
     const both = reading(declaration, "无\n- 另一条");
     expect(both.map((i) => i.raw)).toEqual(["无", "另一条"]);
+  });
+});
+
+describe("a built-in declaration that reads the first line only", () => {
+  test("BR-2547: a built-in declaration may match only an item's first line; continuation lines stay in the item but not in the template, and a project declaration cannot ask for it", () => {
+    const firstLine: ItemDeclaration = { ...ARROW, firstLine: true };
+    const [first] = reading(firstLine, "- 甲 → BR-1\n  续行说明");
+    expect(first?.raw).toBe("甲 → BR-1 续行说明");
+    expect(first?.slots).toEqual({ text: "甲", dest: "BR-1" });
+    expect(first?.problem).toBeUndefined();
+    // without it the continuation line is part of what the template matches
+    expect(reading(ARROW, "- 甲 → BR-1\n  续行说明")[0]?.slots).toEqual({ text: "甲", dest: "BR-1 续行说明" });
+    for (const key of ["firstLine", "first_line"]) {
+      const r = parseItemDeclarations("types.adr.items", { 教训: { format: "{text}", slots: { text: "text" }, [key]: true } });
+      expect(r.ok).toBe(false);
+      if (r.ok) throw new Error("unreachable");
+      expect(r.error.message).toContain(`types.adr.items.教训.${key}\` is not part of an item declaration`);
+    }
   });
 });
 

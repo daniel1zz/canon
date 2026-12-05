@@ -245,3 +245,29 @@ test("BR-2644: main recorded failing while a batch led by the fix change tests: 
   const ok = ws(root).db.db.query<{ detail: string }, [string]>("SELECT detail FROM events WHERE kind = 'land.ok' AND subject = ?").get(b.change);
   expect(JSON.parse(ok!.detail)).not.toHaveProperty("batched_by");
 });
+
+test("BR-2644: main recorded failing while a batch tests: each member is judged on its own identity and paths, so the fix leader and a member whose every path the floor skips land together, while a member with other paths goes back", async () => {
+  for (const memberSkips of [true, false]) {
+    const root = skipFixture();
+    const floor = holdingFloor(root, "land_batch_max: 2\n");
+    const fix = work(root, "Fix main");
+    const b = memberSkips ? workOn(root, "Notes only", "canon/notes/N-1.md") : work(root, "Member");
+    const said: string[][] = [];
+    const [rf, rb] = await landBatched(root, [fix.worktree, b.worktree], said);
+    await waitFor("the batch floor to start", floor.started);
+    red(root, fix.change);
+    floor.go();
+    expect(await rf!).toMatchObject({ kind: "landed" });
+    expect(await rb!).toMatchObject({ kind: "landed" });
+    const ok = JSON.parse(ws(root).db.db.query<{ detail: string }, [string]>("SELECT detail FROM events WHERE kind = 'land.ok' AND subject = ?").get(b.change)!.detail) as Record<string, unknown>;
+    if (memberSkips) {
+      // the member is not paused by its own paths: it stays in the batch and lands in it
+      expect(ok).toHaveProperty("batched_by");
+      expect(batchEnds(root)).toMatchObject([{ leader: "landed", landed: [expect.any(Number)], sent_back: [] }]);
+      expect(said[0]!.some((m) => m.includes(`${b.change} waits for the failing main`))).toBe(false);
+    } else {
+      expect(ok).not.toHaveProperty("batched_by");
+      expect(batchEnds(root)).toMatchObject([{ leader: "alone", reason: "red-main" }]);
+    }
+  }
+});

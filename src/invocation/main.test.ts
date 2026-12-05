@@ -722,4 +722,36 @@ describe("a state directory canon cannot write (D-181)", () => {
     expect(after.query<{ n: number }, []>("SELECT count(*) AS n FROM finding_advice").get()!.n).toBe(0);
     after.close();
   });
+
+  test("BR-2479: other canon commands that hit the same unwritable state directory (canon finding tier, canon human ask) also exit 4 with the directory and the --add-dir hint, and record nothing", () => {
+    const root = repo();
+    expect(canon(root, "init", "--floor", "true").code).toBe(0);
+    Bun.spawnSync(["git", "add", "-A"], { cwd: root });
+    Bun.spawnSync(["git", "commit", "-qm", "init"], { cwd: root });
+    expect(canon(root, "check").code).toBeLessThan(2);
+    const dir = join(realpathSync(root), ".git", "canon");
+    const db = new Database(join(dir, "state.db"));
+    db.run("INSERT INTO review_findings(identity, criterion, ids, docs, text, event, opened_at) VALUES ('x', 'contradiction', '[]', '[\"canon/architecture.md\"]', 't', 1, '2026-12-05T00:00:00Z')");
+    const events = () => db.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n;
+    const before = events();
+    db.close();
+    const runs: ReturnType<typeof canon>[] = [];
+    for (const p of tree(dir)) chmodSync(p, 0o555);
+    try {
+      runs.push(canon(root, "finding", "tier", "1", "A", "--reason", "x"));
+      runs.push(canon(root, "human", "ask", "which refund window?"));
+    } finally {
+      for (const p of tree(dir).reverse()) chmodSync(p, 0o755);
+    }
+    for (const r of runs) {
+      expect(r.err).not.toContain("internal error");
+      expect(r.code).toBe(4);
+      expect(r.err).toContain(`canon cannot write its state directory ${dir}`);
+      expect(r.err).toContain(`codex exec -s workspace-write --add-dir ${dir}`);
+    }
+    const after = new Database(join(dir, "state.db"));
+    expect(after.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n).toBe(before);
+    expect(after.query<{ tier: string | null }, []>("SELECT tier FROM review_findings").get()!.tier).toBeNull();
+    after.close();
+  });
 });

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkDispatch } from "../goal/dispatch.ts";
 import { project, sh, ws } from "../testkit.ts";
-import { agenda, agendaJson, type Readings } from "./agenda.ts";
+import { agenda, agendaJson, dueList, type Readings } from "./agenda.ts";
 import type { Slots } from "./heavy.ts";
 
 // reason: each case spawns canon or git several times; a loaded machine took longer than bun's 5 s default
@@ -78,4 +78,13 @@ test("C-802 BR-2505: with no release active, the lowest planned one is in progre
   const a = must(agenda(ws(root), { read: CALM, slots: NONE() }));
   expect(a.delegate?.ready.map((r) => r.id)).toEqual(["C-2", "C-3"]);
   expect(cli(root, ["change", "list"]).out.split("\n").find((l) => l.startsWith("C-1 "))).toContain("release R-13 not started");
+});
+
+test("BR-2606 BR-2607 BR-2571: a P0 or P1 change that only belongs to a release whose turn has not come is no interrupt item, though it could start; one in the release in progress or in none is", () => {
+  const root = fixture();
+  for (const c of ["C-1", "C-2", "C-3"]) expect(cli(root, ["priority", "set", c, "P1", "--reason", "soon"]).code).toBe(0);
+  expect(cli(root, ["priority", "set", "C-2", "P0", "--relayed", "这个最急"]).code).toBe(0);
+  const keys = dueList(must(agenda(ws(root), { read: CALM, slots: NONE() }))).map((i) => i.key).filter((k) => k.startsWith("interrupt:")).sort();
+  expect(keys).toEqual(["interrupt:C-1", "interrupt:C-3"]);
+  expect(cli(root, ["change", "list"]).out).toContain("Work 2  (ready-delegatable; release R-6 not started)");
 });

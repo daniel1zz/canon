@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { project, sh, ws } from "../../../work/testkit.ts";
 import { recordFindings } from "./findings.ts";
+import { checkCommand } from "../../../work/claims/as-check.ts";
 
 // Ids are built at run time so this file names no real document (canon check reads ids in test files).
 const id = (prefix: string, n: number) => [prefix, n].join("-");
@@ -36,7 +37,7 @@ function opened() {
 }
 
 describe("canon finding show (#346)", () => {
-  test("BR-2687: prints the full text, the named ids, each attached document with its file on main, the change and event it came from, and open", () => {
+  test("BR-2687: prints the full text, the named ids, each attached document with its file on main, the change and event it came from, and open; a number written with a leading # gives the same output", () => {
     const { root, n, event, sha } = opened();
     const r = canon(root, "finding", "show", String(n));
     expect([r.code, r.err]).toEqual([0, ""]);
@@ -88,11 +89,33 @@ describe("canon finding show (#346)", () => {
     expect(text.out).toContain("tier: A (the session settles it)\n");
   });
 
-  test("BR-2687: an unknown number exits 3; a number that is not a positive whole number exits 2", () => {
+  test("BR-2687: an unknown number exits 3; a number that is not a positive whole number, or no number at all, exits 2", () => {
     const { root, n } = opened();
     const missing = canon(root, "finding", "show", String(n + 99));
     expect([missing.code, missing.err.includes(`#${n + 99} does not exist`), missing.out]).toEqual([3, true, ""]);
     for (const bad of ["abc", "0", "-1", "1.5"]) expect([bad, canon(root, "finding", "show", bad).code]).toEqual([bad, 2]);
     expect(canon(root, "finding", "show").code).toBe(2);
+  });
+
+  test("BR-2687: show is read-only and a worker can use it: a delegated worker gets the same output, the hook lets it through, no event is written, and it works when the state directory cannot be written", () => {
+    const { root, n } = opened();
+    const plain = canon(root, "finding", "show", String(n));
+    expect(plain.code).toBe(0);
+    const count = () => ws(root).db.db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM events").get()!.c;
+    const before = count();
+    const worker = Bun.spawnSync(["bun", MAIN, "finding", "show", String(n)], { cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, CANON_ACTOR: "agent:test", CLAUDE_DELEGATE_CHILD: "1" } });
+    expect([worker.exitCode, worker.stdout.toString()]).toEqual([0, plain.out]);
+    expect(checkCommand(`canon finding show ${n}`, undefined, () => true)).toEqual({ kind: "allow" });
+    expect(count()).toBe(before);
+    const state = join(root, ".git", "canon");
+    const files = readdirSync(state).map((f) => join(state, f));
+    for (const p of [...files, state]) chmodSync(p, 0o555);
+    try {
+      const locked = canon(root, "finding", "show", String(n));
+      expect([locked.code, locked.out]).toEqual([0, plain.out]);
+    } finally {
+      for (const p of [state, ...files]) chmodSync(p, 0o755);
+    }
+    expect(count()).toBe(before);
   });
 });

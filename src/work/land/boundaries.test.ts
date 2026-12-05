@@ -36,6 +36,38 @@ describe("boundaries record and clean up", () => {
     }
   }, TIMED);
 
+  test("BR-2685: a claim tied to another id is refused as claimed, an ended delegation hints only start, and a matching claim lands", async () => {
+    const root = project();
+    writeFileSync(join(root, "canon/config.yaml"), "floor: 'true'\ntests: []\nhooks:\n  before_land: touch \"$(git rev-parse --git-common-dir)/hook-ran\"\n");
+    sh(root, "commit", "-qam", "hook marker");
+    const c = startNew(root, "Wrong claim");
+    const other = startNew(root, "Other change");
+    const at = ws(c.worktree);
+    releaseOwnClaim(at.db, c.change, c.worktree, at.actor);
+    releaseOwnClaim(ws(other.worktree).db, other.change, other.worktree, at.actor);
+    expect(takeClaim(at.db, other.change, c.worktree, at.actor).ok).toBe(true);
+    const wrong = await land(at, FAST, quiet);
+    expect(wrong).toMatchObject({ kind: "refused", reason: "claimed" });
+    expect(existsSync(join(root, ".git/hook-ran"))).toBe(false);
+    expect(events(root, "land.refuse").at(-1)?.subject).toBe(c.change);
+    expect(JSON.parse(events(root, "land.refuse").at(-1)?.detail ?? "{}").reason).toBe("claimed");
+
+    releaseOwnClaim(at.db, other.change, c.worktree, at.actor);
+    at.db.db.query("INSERT INTO delegations(subject, worker, owner, revision, epoch, manifest, task_hash, ended) VALUES (?, 'w1', ?, 'revision', 1, '[]', 'task', '2026-01-01T00:00:00.000Z')").run(c.change, at.actor);
+    const ended = await land(at, FAST, quiet);
+    expect(ended).toMatchObject({ kind: "refused", reason: "no-claim" });
+    if (ended.kind !== "refused") throw new Error("expected refusal");
+    expect(ended.message).toContain(`run canon work start ${c.change}`);
+    expect(ended.message).not.toContain("canon work take");
+
+    expect(takeClaim(at.db, c.change, c.worktree, at.actor).ok).toBe(true);
+    writeFileSync(join(c.worktree, "m.txt"), "m\n");
+    sh(c.worktree, "add", "m.txt");
+    sh(c.worktree, "commit", "-qm", "m");
+    expect(await land(at, FAST, quiet)).toMatchObject({ kind: "landed" });
+    expect(existsSync(join(root, ".git/hook-ran"))).toBe(true);
+  }, TIMED);
+
   test("BR-2026: early land refusals and a refused claim are recorded with their reason", async () => {
     const root = project();
     const s = startNew(root, "Dirty");

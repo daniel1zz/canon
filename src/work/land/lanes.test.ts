@@ -155,6 +155,19 @@ describe("lanes configuration (BR-2672)", () => {
     expect(refusal(`${AFTER}${SELECT_LINE}lanes: game\n`)).toContain("`lanes` must be a list");
   });
 
+  test("BR-2672: a lane path or shared path that is not relative to the repository is a config error naming the entry and key; canon config exits 2", async () => {
+    for (const bad of ["/abs/game", "../game", "./game", "game/../tools"]) {
+      expect(refusal(lanesOf(`  - {name: game, paths: ["${bad}"], command: "true"}\n`))).toContain(`\`lanes\` entry 1 (\`game\`): \`paths\` entry ${JSON.stringify(bad)} is not a path relative to the repository root`);
+      expect(refusal(`${lanesOf('  - {name: game, paths: [game], command: "true"}\n')}lane_shared_paths: ["${bad}"]\n`)).toContain(`\`lane_shared_paths\` entry ${JSON.stringify(bad)} is not a path relative to the repository root`);
+    }
+    expect(refusal(lanesOf('  - {name: game, paths: ["game/sub/"], command: "true"}\n'))).toBe("accepted");
+    const root = project();
+    writeFileSync(join(root, "canon/config.yaml"), `floor: "true"\ntests: []\n${lanesOf('  - {name: game, paths: ["/abs/game"], command: "true"}\n')}`);
+    const r = await canonIn(root, "config");
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('`paths` entry "/abs/game" is not a path relative to the repository root');
+  });
+
   test("BR-2672: a lane whose paths cover canon/config.yaml or canon/templates is a config error", () => {
     expect(refusal(lanesOf('  - {name: docs, paths: ["canon/"], command: "true"}\n'))).toContain("covers canon/config.yaml or canon/templates");
     expect(refusal(lanesOf('  - {name: docs, paths: [canon/templates/rule.md], command: "true"}\n'))).toContain("covers canon/config.yaml or canon/templates");

@@ -229,7 +229,7 @@ function gatedIn(root: string, title: string, actor: string, file: string) {
   return s;
 }
 
-test("BR-2616 BR-2172 BR-2173: in a batch each gated change's approval is checked again on its own: the one revoked while waiting is refused, the other lands", async () => {
+test("BR-2616 BR-2172 BR-2173: a batch landing checks again, at its turn, each gated change it newly closes on that change's own current answer: the one revoked while waiting is refused, the other lands", async () => {
   for (const revoked of ["leader", "member"] as const) {
     const root = project(); roots.push(root);
     writeFileSync(join(root, "canon/product.md"), "# Product\n\nShared work.\n");

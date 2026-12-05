@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { project, sh, startNew, ws } from "../testkit.ts";
 
@@ -110,4 +110,23 @@ test("BR-2669: a gate question recorded outside its change explains --change wit
   const r = ask(f.root, `approve ${f.change}: 设计稿?`);
   expect(r.code).toBe(0);
   expect(r.out).toContain(`can be answered as recorded; use --change ${f.change}`);
+});
+
+test("BR-2669: the owner_gate is read from the change branch when there is one, else from main: a gate only on main gives no line while the branch says none, and gives the line once the branch is gone", () => {
+  const f = fixture('owner_gate: "none: 分支上不需要批准"\n');
+  const c = f.change;
+  // reason: a started change's file lives on its branch only; main gets its own copy, differing in owner_gate alone
+  const dir = join(f.worktree, "canon/changes");
+  const name = readdirSync(dir).find((p) => p.startsWith(`${c}-`) || p === `${c}.md`)!;
+  mkdirSync(join(f.root, "canon/changes"), { recursive: true });
+  writeFileSync(join(f.root, "canon/changes", name), readFileSync(join(dir, name), "utf8").replace(/owner_gate: .*\n/, 'owner_gate: "设计稿"\n'));
+  sh(f.root, "add", "-A"); sh(f.root, "commit", "-qm", "gate on main");
+  const branchSaysNone = ask(f.root, `${c} 可以合入吗？`, "--change", c);
+  expect([branchSaysNone.code, hints(branchSaysNone.out)]).toEqual([0, []]);
+  const branch = sh(f.worktree, "rev-parse", "--abbrev-ref", "HEAD").trim();
+  sh(f.root, "worktree", "remove", "--force", f.worktree);
+  sh(f.root, "branch", "-D", branch);
+  const mainOnly = ask(f.root, `${c} 行吗？`, "--change", c);
+  expect(mainOnly.code).toBe(0);
+  expect(hints(mainOnly.out)).toEqual([line(c, 2, fresh(c))]);
 });

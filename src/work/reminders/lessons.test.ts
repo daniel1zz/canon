@@ -54,8 +54,11 @@ describe("lessons awaiting the owner on the agenda", () => {
       { key: `lesson:${C(901)}`, kind: "lesson", since: null, summary: "1 lesson(s) await the owner: 评审要先看哈希", next: NEXT(901), holds: [] },
       { key: `lesson:${C(902)}`, kind: "lesson", since: null, summary: "2 lesson(s) await the owner: 派活要先列依赖", next: NEXT(902), holds: [] },
     ]);
+    const groups = JSON.parse(cli(root, "agent:s1", "work", "due", "--json").out) as { owner: Item[]; yours: Item[] };
+    expect(groups.owner.filter((i) => i.key.startsWith("lesson:")).map((i) => i.key)).toEqual([`lesson:${C(901)}`, `lesson:${C(902)}`]);
+    expect(groups.yours.filter((i) => i.key.startsWith("lesson:"))).toEqual([]);
     const due = cli(root, "agent:s1", "work", "due");
-    expect(due.out).toContain(`  lesson ×2 oldest -: lesson:${C(901)}, lesson:${C(902)} → `);
+    expect(due.out).toContain(`\nowner: 2\n  lesson ×2 oldest -: lesson:${C(901)}, lesson:${C(902)} → `);
     const overview = cli(root, "agent:s1", "overview");
     expect(overview.code).toBe(0);
     expect(overview.out).toContain("owner: 2: lesson ×2");

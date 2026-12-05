@@ -5,6 +5,7 @@ import { land } from "../../work/land/land.ts";
 import { enqueue, finishEntry } from "../../work/land/queue/queue.ts";
 import { selfProcess } from "../../work/claims/liveness.ts";
 import { FAST, project, quiet, sh, startNew, ws } from "../../work/testkit.ts";
+import { dueItems } from "../../work/reminders/agenda.ts";
 import { NO_START_ENV, ensureLandedReviewer, landedReview, queueLandedReview, requeueLandedReview, runLandedReviews } from "./landed-queue.ts";
 
 const CLI = join(import.meta.dir, "../../invocation/main.ts");
@@ -388,4 +389,46 @@ describe("canon work review-landed --again (BR-2449)", () => {
     expect(r.out).toContain("records no base commit");
     for (const bad of ["5", "foo"]) expect(cli(root, "--again", bad).code).toBe(2);
   });
+});
+
+describe("failed reviews after landing in status and the to-do list (BR-2441, BR-2449)", () => {
+  test("BR-2441 BR-2449: canon work status and the to-do list name each landing whose latest review attempt failed, once, with a rerun command naming the change and the land.ok event", async () => {
+    const { root, fail } = queueProject();
+    const status = () => Bun.spawnSync(["bun", CLI, "work", "status"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:a" } }).stdout.toString();
+    const again = (...args: string[]) => Bun.spawnSync(["bun", CLI, "work", "review-landed", "--again", ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:a", [NO_START_ENV]: "0" } }).exitCode;
+    const failedLines = () => status().split("\n").filter((l) => l.includes("failed (log:"));
+    const failedDue = () => {
+      const due = dueItems(ws(root));
+      if (!due.ok) throw new Error(due.error.message);
+      return due.value.filter((i) => i.kind === "review-failed").map((i) => i.next);
+    };
+    writeFileSync(fail, "");
+    const a = ruleChange(root, 1);
+    expect((await land(ws(a.worktree), FAST, quiet)).kind).toBe("landed");
+    expect((await runLandedReviews(ws(root), quiet, undefined)).ok).toBe(true);
+    const firstTry = jobs(root)[0]!;
+    // the same landing fails again: its newest attempt is what is listed, once
+    writeFileSync(fail, "");
+    expect(again(a.change)).toBe(0);
+    expect((await runLandedReviews(ws(root), quiet, undefined)).ok).toBe(true);
+    const secondTry = jobs(root)[1]!;
+    expect([firstTry.state, secondTry.state, secondTry.landed]).toEqual(["failed", "failed", firstTry.landed]);
+    const rerunA = `canon work review-landed --again ${a.change} --event ${firstTry.landed}`;
+    expect(failedLines()).toEqual([`main: the review after the landing of ${a.change} failed (log: ${secondTry.log}): ${rerunA}`]);
+    expect(failedDue()).toEqual([rerunA]);
+    // a second landing whose review fails is a line of its own
+    writeFileSync(fail, "");
+    const b = ruleChange(root, 2);
+    expect((await land(ws(b.worktree), FAST, quiet)).kind).toBe("landed");
+    expect((await runLandedReviews(ws(root), quiet, undefined)).ok).toBe(true);
+    const bJob = jobs(root).at(-1)!;
+    const rerunB = `canon work review-landed --again ${b.change} --event ${bJob.landed}`;
+    expect(failedLines()).toEqual([`main: the review after the landing of ${a.change} failed (log: ${secondTry.log}): ${rerunA}`, `main: the review after the landing of ${b.change} failed (log: ${bJob.log}): ${rerunB}`]);
+    expect(failedDue()).toEqual([rerunA, rerunB]);
+    // a newest attempt that is done takes the landing off both
+    expect(again(a.change, "--event", String(firstTry.landed))).toBe(0);
+    expect((await runLandedReviews(ws(root), quiet, undefined)).ok).toBe(true);
+    expect(failedLines()).toEqual([`main: the review after the landing of ${b.change} failed (log: ${bJob.log}): ${rerunB}`]);
+    expect(failedDue()).toEqual([rerunB]);
+  }, 90_000);
 });

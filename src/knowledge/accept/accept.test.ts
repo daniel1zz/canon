@@ -7,6 +7,7 @@ import { readCorpus } from "../documents/read.ts";
 import { recordFindings, type Finding } from "../review/findings/findings.ts";
 import { accept, acceptAfterFloor, ACCEPTED_REF } from "./accept.ts";
 import { watch } from "../../work/watch/watch.ts";
+import { fingerprintOf } from "../links/links.ts";
 
 const quiet = () => {};
 const f = (criterion: string, text: string): Finding => ({ criterion, text });
@@ -129,6 +130,60 @@ describe("canon accept (BR-2462)", () => {
     expect(after.value.reasons.filter((x) => x.includes("no review after its landing"))).toEqual([]);
   });
 
+  test("BR-2462: refs/canon/accepted only moves to a descendant: on a forked history canon accept exits 1 and leaves the ref", async () => {
+    const root = fixture();
+    await landRule(root, "narrow", rule(1, " Only overseas."));
+    await reviewLandings(root);
+    const first = await run(root);
+    expect(first.ok && first.value.reasons).toEqual([]);
+    const tip = sh(root, "rev-parse", "main");
+    const fork = sh(root, "commit-tree", `${tip}^{tree}`, "-p", `${tip}~1`, "-m", "fork");
+    sh(root, "update-ref", ACCEPTED_REF, fork);
+    const MAIN = join(import.meta.dir, "..", "..", "invocation", "main.ts");
+    const r = Bun.spawnSync(["bun", MAIN, "accept"], { cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, CANON_ACTOR: "agent:test" } });
+    const out = r.stdout.toString() + r.stderr.toString();
+    expect(r.exitCode).toBe(1);
+    expect(out).toContain(`not accepted: ${ACCEPTED_REF} is at ${fork.slice(0, 9)}, which is not an ancestor of ${tip.slice(0, 9)}; acceptance only moves forward`);
+    expect(out).not.toContain("accepted " + tip);
+    expect(sh(root, "rev-parse", ACCEPTED_REF)).toBe(fork);
+  });
+
+  test("BR-2462: when a concurrent acceptance moves refs/canon/accepted to this very commit first, this acceptance still succeeds; to another commit it fails", async () => {
+    for (const sameCommit of [true, false]) {
+      const root = fixture();
+      await landRule(root, "narrow", rule(1, " Only overseas."));
+      await reviewLandings(root);
+      const first = await run(root);
+      expect(first.ok && first.value.reasons).toEqual([]);
+      const old = sh(root, "rev-parse", ACCEPTED_REF);
+      await landRule(root, "wider", rule(1, " Everywhere."));
+      await reviewLandings(root);
+      const tip = sh(root, "rev-parse", "main");
+      const elsewhere = sh(root, "commit-tree", `${tip}^{tree}`, "-p", tip, "-m", "elsewhere");
+      // reason: the other acceptance writes the ref while this one's compare-and-swap holds the lock, then this one's update aborts, as a lost race does
+      const common = sh(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+      mkdirSync(join(common, "hooks"), { recursive: true });
+      writeFileSync(
+        join(common, "hooks", "reference-transaction"),
+        `#!/bin/sh\n[ "$1" = prepared ] || exit 0\ngrep -q " ${ACCEPTED_REF}$" || exit 0\nprintf '%s\\n' ${sameCommit ? tip : elsewhere} > ${join(common, ACCEPTED_REF)}\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      const r = await run(root);
+      if (sameCommit) {
+        if (!r.ok) throw new Error(r.error.message);
+        expect(r.value.reasons).toEqual([]);
+        expect(sh(root, "rev-parse", ACCEPTED_REF)).toBe(tip);
+        const oks = ws(root).db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'accept.ok' ORDER BY id").all();
+        expect(oks.map((e) => JSON.parse(e.detail).commit)).toEqual([old, tip]);
+      } else {
+        expect(r.ok).toBe(false);
+        if (r.ok) throw new Error("expected a conflict");
+        expect(r.error.code).toBe("conflict");
+        expect(r.error.message).toContain(`another acceptance moved ${ACCEPTED_REF} while this one ran`);
+      }
+    }
+  });
+
   test("BR-2462: with floor_timing after, an untested tip runs the floor at once and is accepted when it passes", async () => {
     const root = fixture();
     const first = sh(root, "rev-parse", "HEAD~1");
@@ -187,6 +242,54 @@ describe("canon accept (BR-2462)", () => {
     const third = await run(root);
     if (!third.ok) throw new Error(third.error.message);
     expect(third.value.reasons).toEqual([`BR-1 changed since the last acceptance and is not accepted: open finding(s) #${now.value.opened[0]} (canon finding close)`]);
+  });
+
+  test("BR-2537: a document stays accepted while its text is unchanged, even after a document it names changes; a links-only update by canon links confirm is no text change", async () => {
+    const root = fixture();
+    await landRule(root, "narrow", rule(1, " Only overseas."));
+    await reviewLandings(root);
+    const fpOf = (at: string, id: string) => fingerprintOf(readCorpus(at).corpus.docs.find((d) => d.id === id) as Parameters<typeof fingerprintOf>[0]);
+    const withLinks = (fp: string) => rule(2, " 退款按 BR-1 处理。").replace("business: x\n", `business: x\nlinks:\n  BR-1: ${fp}\n`);
+    const s = startNew(root, "add BR-2");
+    writeFileSync(join(s.worktree, "canon/rules/billing/BR-2.md"), withLinks(fpOf(root, "BR-1")));
+    sh(s.worktree, "add", "-A");
+    sh(s.worktree, "commit", "-qm", "BR-2");
+    expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    await reviewLandings(root);
+    const first = await run(root);
+    expect(first.ok && first.value.reasons).toEqual([]);
+    const db = ws(root).db;
+    const accepts = (id: string) => db.db.query<{ detail: string }, [string]>("SELECT detail FROM events WHERE kind = 'doc.accept' AND subject = ? ORDER BY id").all(id).map((e) => JSON.parse(e.detail).fingerprint as string);
+    const fp2 = fpOf(root, "BR-2");
+    expect(accepts("BR-2")).toEqual([fp2]);
+
+    // BR-1, which BR-2 names, changes: BR-2's reference turns suspect, yet BR-2 is still accepted and does not block
+    await landRule(root, "wider", rule(1, " Everywhere."));
+    await reviewLandings(root);
+    // reason: else the finished review counts as having re-read BR-2's reference (BR-2539); here nobody re-read it
+    db.db.query("DELETE FROM events WHERE kind = 'link.reviewed'").run();
+    const second = await run(root);
+    if (!second.ok) throw new Error(second.error.message);
+    expect(second.value.reasons).toEqual([]);
+    expect(second.value.older).toContain("0 open finding(s), 1 suspect reference(s)");
+    expect(sh(root, "rev-parse", ACCEPTED_REF)).toBe(sh(root, "rev-parse", "main"));
+    expect(fpOf(root, "BR-2")).toBe(fp2);
+    expect(accepts("BR-2")).toEqual([fp2]);
+
+    // canon links confirm rewrites only BR-2's links record: same fingerprint, no new acceptance needed
+    const c = startNew(root, "confirm");
+    const confirm = Bun.spawnSync(["bun", join(import.meta.dir, "..", "..", "invocation", "main.ts"), "links", "confirm", "BR-2", "BR-1"], { cwd: c.worktree, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, CANON_ACTOR: ws(c.worktree).actor } });
+    expect([confirm.exitCode, confirm.stderr.toString()]).toEqual([0, ""]);
+    expect(readFileSync(join(c.worktree, "canon/rules/billing/BR-2.md"), "utf8")).toContain(`links:\n  BR-1: ${fpOf(root, "BR-1")}\n`);
+    sh(c.worktree, "commit", "-qam", "confirm");
+    expect((await land(ws(c.worktree), FAST, quiet)).kind).toBe("landed");
+    await reviewLandings(root);
+    const third = await run(root);
+    if (!third.ok) throw new Error(third.error.message);
+    expect(third.value.reasons).toEqual([]);
+    expect(third.value.older).toBeUndefined();
+    expect(fpOf(root, "BR-2")).toBe(fp2);
+    expect(accepts("BR-2")).toEqual([fp2]);
   });
 
   test("BR-2538: after the background floor passes, the passing commit is accepted and the point moves, marked as by the floor watch", async () => {

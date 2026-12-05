@@ -112,15 +112,27 @@ describe("finding and applying updates", () => {
     expect(existsSync(join(root, "canon/architecture.md"))).toBe(false); // discovery never writes it
   });
 
-  test("BR-2086: a missing local overview already present on main leaves no update chore or commit", () => {
+  test("BR-2086: when install and staging leave no difference (a missing local overview already on main), update releases its chore, worktree and branch, says there is nothing to land and exits 0, with no commit", () => {
     const { root, env } = project();
     const before = git(root, "rev-parse", "main");
     rmSync(join(root, "canon/architecture.md"));
     const r = canon(root, env, "update");
-    expect([r.code, r.out + r.err]).toEqual([0, expect.stringContaining("no project file changes to land")]);
+    expect(r.code).toBe(0);
+    expect((r.out + r.err).split("\n")).toContain("no project file changes to land");
+    // the chore was started, so there was something to release
+    expect(r.out + r.err).toMatch(/chore-[0-9a-f-]+/);
     expect(git(root, "rev-parse", "main")).toBe(before);
     expect(git(root, "branch", "--list", "chore/*")).toBe("");
     expect(git(root, "worktree", "list", "--porcelain")).not.toContain("/chore-");
+    const worktrees = `${root}.worktrees`;
+    expect(existsSync(worktrees) ? readdirSync(worktrees).filter((d) => d.startsWith("chore-")) : []).toEqual([]);
+    const db = CoordDb.open(join(root, ".git/canon/state.db"), root);
+    if (!db.ok) throw new Error(db.error.message);
+    expect(db.value.db.query("SELECT subject FROM claims WHERE subject LIKE 'chore-%'").all()).toEqual([]);
+    db.value.close();
+    const status = canon(root, env, "work", "status", "--json");
+    expect(status.code).toBe(0);
+    expect((JSON.parse(status.out) as { chores: unknown[] }).chores).toEqual([]);
   });
 
   test("BR-2086: update writes the headings-only template for a missing overview in a change and lands it; once there, a second update does nothing", () => {

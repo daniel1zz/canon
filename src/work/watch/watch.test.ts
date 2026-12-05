@@ -623,3 +623,22 @@ test("BR-2219: contention on the watcher claim returns a retryable conflict and 
   expect((await watch(contender, quiet, { now: true })).ok).toBe(true);
   contender.db.close();
 });
+
+test("BR-2219: canon floor watch claiming the watcher while another write transaction holds the coordination database past the busy timeout exits 5, says the database is busy and to retry, and records no floor result", () => {
+  const { root, tested } = watched();
+  const writer = ws(root);
+  writer.db.db.exec("BEGIN IMMEDIATE");
+  let r: ReturnType<typeof canon>;
+  try {
+    // reason: the command's own busy timeout (5 s) runs out while the transaction is held, so its claim fails busy
+    r = canon(root, "floor", "watch", "--now");
+  } finally {
+    writer.db.db.exec("ROLLBACK");
+    writer.db.close();
+  }
+  expect(r.code).toBe(5);
+  expect(r.err).toContain("the coordination database is busy; retry canon floor watch");
+  expect(tested()).toEqual([]);
+  expect(results(root)).toEqual([]);
+  expect(watcherRows(root)).toEqual([]);
+}, 30_000);

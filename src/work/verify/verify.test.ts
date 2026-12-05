@@ -9,6 +9,7 @@ import { commandFor } from "./command-for.ts";
 import { machineDeps, selectTests, timeoutReport, waitingReport, workTest, type WorkTestDeps, type WorkTestResult } from "./verify.ts";
 import type { CpuSample } from "./pool.ts";
 import { acquireSlot, machineSlots } from "./slot.ts";
+import { processOf } from "../claims/liveness.ts";
 import { machineLoad, type LoadDeps } from "./load-gate.ts";
 
 const MAIN = join(import.meta.dir, "..", "..", "invocation", "main.ts");
@@ -1530,4 +1531,27 @@ test("BR-2467: an unseen signal exit starts the requested files anew; a complete
   const replay = canon(wt, "work", "test", ...args);
   expect(replay.code).toBe(1);
   expect(replay.out).toContain("previous run");
+});
+
+test("BR-2467: a running request that differs, or an old running record without arguments to compare, exits 5 listing both requests and starts nothing", () => {
+  const { wt } = fixture();
+  const w = ws(wt);
+  const me = processOf(process.pid)!;
+  // reason: a run whose process is not written down yet counts as running while its starter lives (stateOf); this test process is that starter
+  function running(detail: Record<string, unknown>) {
+    const dir = mkdtempSync(join(tmpdir(), "canon-test-running-"));
+    w.db.event(w.actor, "test.spawn", null, { run: dir, pid: me.pid, pid_start: me.start, ...detail });
+  }
+  const spawns = () => (w.db.db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'test.spawn'").get() as { n: number }).n;
+  running({ args: ["--all"] });
+  const before = spawns();
+  const differs = canon(wt, "work", "test", "src/b.test.ts");
+  expect(differs.code).toBe(5);
+  expect(differs.err).toContain('another test request is running in this worktree: ["--all"]; requested ["src/b.test.ts"]');
+  running({});
+  const unknown = canon(wt, "work", "test", "src/b.test.ts");
+  expect(unknown.code).toBe(5);
+  expect(unknown.err).toContain('another test request is running in this worktree: unknown arguments; requested ["src/b.test.ts"]');
+  expect(spawns()).toBe(before + 1);
+  expect(runs(wt)).toEqual([]);
 });

@@ -5,6 +5,11 @@ import { dirname, join } from "node:path";
 import { releaseClaim } from "../claims/claims.ts";
 import { failedOnBranch } from "../land/checks/tested.ts";
 import { HANG_SECONDS, project, sh, startNew, waitFor, waitGone, ws } from "../testkit.ts";
+import { EventEmitter } from "node:events";
+import { combinedTest } from "./combined.ts";
+import { machineDeps, type WorkTestDeps } from "./verify.ts";
+import { acquireSlot, machineSlots } from "./slot.ts";
+import { machineLoad } from "./load-gate.ts";
 
 /**
  * `canon work test --changes` (BR-2679 to BR-2683), driven through the real command from the primary checkout. The fixture's
@@ -202,6 +207,34 @@ describe("canon work test --changes", () => {
     expect(combinedLeft(root)).toBe(0);
   }, 60_000);
 
+  test("BR-2679: a change whose file is not status: open, whose claimed worktree is gone or holds an untracked file is refused with exit 2; an empty list, a change named twice, or --changes with a test file, --all or --stop is a usage error", () => {
+    const { root, log } = fixture();
+    const a = change(root, "A", { "src/a.ts": "export const a = 2;\n" });
+    const b = change(root, "B", { "src/x.ts": "export const x = 2;\n" });
+    const c = change(root, "C", { "src/m.ts": "export const m = 2;\n" });
+    const d = change(root, "D", { "src/a.ts": "export const a = 3;\n" });
+    const dir = join(b.worktree, "canon/changes");
+    const file = join(dir, readdirSync(dir).find((f) => f.startsWith(`${b.change}-`) || f === `${b.change}.md`)!);
+    writeFileSync(file, readFileSync(file, "utf8").replace(/^status: open$/m, "status: done"));
+    sh(b.worktree, "commit", "-qam", "done");
+    sh(root, "worktree", "remove", "--force", c.worktree);
+    write(d.worktree, { "notes.txt": "untracked\n" });
+    const refused = canon(root, "work", "test", "--changes", `${a.change},${b.change},${c.change},${d.change}`);
+    expect(refused.code).toBe(2);
+    expect(refused.err).toContain(`${b.change} is not open (status done)`);
+    expect(refused.err).toContain(`${c.change}: its worktree ${c.worktree} is gone`);
+    expect(refused.err).toContain(`${d.change}: its worktree ${d.worktree} has uncommitted changes; commit them first`);
+    expect(refused.err).not.toContain(`${a.change}:`);
+    for (const args of [["--changes", ""], ["--changes", `${a.change},${a.change}`], ["--changes", a.change, "src/b.test.ts"], ["--changes", a.change, "--all"], ["--changes", a.change, "--stop"]]) {
+      const r = canon(root, "work", "test", ...args);
+      expect({ args, code: r.code }).toEqual({ args, code: 2 });
+    }
+    expect(canon(root, "work", "test", "--changes", `${a.change},${a.change}`).err).toContain(`--changes names ${a.change} more than once`);
+    expect(runsOf(log)).toEqual([]);
+    expect(testEvents(root, a.worktree)).toEqual([]);
+    expect(combinedLeft(root)).toBe(0);
+  }, 90_000);
+
   test("BR-2680: a combined run stopped by --stop stops its files, records each change's run as stopped and removes the tree", async () => {
     const { root } = fixture();
     const a = change(root, "A", { "src/a.ts": "export const a = 2;\n" });
@@ -218,4 +251,131 @@ describe("canon work test --changes", () => {
     expect(testEvents(root, b.worktree)[0]!.signal).toBe("SIGTERM");
     expect(combinedLeft(root)).toBe(0);
   }, 90_000);
+});
+
+describe("canon work test --changes: setup, rebase failures and what runs once", () => {
+  test("BR-2680: a setup failing in the combined tree runs no test and exits 1", () => {
+    const { root, log } = fixture();
+    // reason: setup also runs when a change's worktree is made (BR-2172); only the combined tree's fails here
+    write(root, { "canon/config.yaml": readFileSync(join(root, "canon/config.yaml"), "utf8") + 'setup: "case $(pwd) in */combined-test/*) exit 3;; esac"\n' });
+    sh(root, "commit", "-qam", "setup");
+    const a = change(root, "A", { "src/a.ts": "export const a = 2;\n" });
+    const r = canon(root, "work", "test", "--changes", a.change);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/FAIL\s+\S+\s+setup \(exit 3\)/);
+    expect(r.err).toContain("setup exited 3 in the combined worktree; no test ran");
+    expect(runsOf(log)).toEqual([]);
+    expect(combinedLeft(root)).toBe(0);
+  }, 60_000);
+
+  test("BR-2680: a rebase failing for a reason other than a conflict fails the whole run with exit 4", () => {
+    const { root, log } = fixture();
+    const a = change(root, "A", { "src/a.ts": "export const a = 2;\n" });
+    const b = change(root, "B", { "src/x.ts": "export const x = 2;\n" });
+    // B's rebase onto A's commit is a real one (A's onto main is already up to date); a pre-rebase hook refusing makes the rebase fail before it starts: no conflict, no rebase in progress
+    const hooks = join(root, ".git", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, "pre-rebase"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const r = canon(root, "work", "test", "--changes", `${a.change},${b.change}`);
+    expect(r.code).toBe(4);
+    expect(r.err).toContain(`${b.change}: cannot put its commits on the combined tree`);
+    expect(r.out).not.toContain("does not apply");
+    expect(runsOf(log)).toEqual([]);
+    expect(combinedLeft(root)).toBe(0);
+  }, 60_000);
+
+  test("BR-2681: the type check and canon check run once in the combined tree, also when no change selected any file", () => {
+    const { root, log } = fixture();
+    write(root, { "canon/config.yaml": readFileSync(join(root, "canon/config.yaml"), "utf8") + `typecheck_command: "echo \\"$(pwd) TYPECHECK\\" >> ${log}"\n` });
+    sh(root, "commit", "-qam", "typecheck");
+    const a = change(root, "A", { "src/a.ts": "export const a = 2;\n" });
+    const b = change(root, "B", { "src/x.ts": "export const x = 2;\n" });
+    const r = canon(root, "work", "test", "--changes", `${a.change},${b.change}`);
+    expect(r.code).toBe(0);
+    const typechecks = runsOf(log).filter((x) => x.file === "TYPECHECK");
+    expect(typechecks).toHaveLength(1);
+    expect([a.worktree, b.worktree, root]).not.toContain(typechecks[0]!.dir);
+    expect(r.out.match(/canon check: ok/g)).toHaveLength(1);
+
+    // neither change selects a file: nothing to run, the type check and canon check still run once each
+    const { root: root2, log: log2 } = fixture();
+    write(root2, { "canon/config.yaml": readFileSync(join(root2, "canon/config.yaml"), "utf8") + `typecheck_command: "echo \\"$(pwd) TYPECHECK\\" >> ${log2}"\n` });
+    sh(root2, "commit", "-qam", "typecheck");
+    const c = change(root2, "C", { "notes.txt": "one\n" });
+    const d = change(root2, "D", { "other.txt": "two\n" });
+    const r2 = canon(root2, "work", "test", "--changes", `${c.change},${d.change}`);
+    expect(r2.code).toBe(0);
+    expect(r2.out).toContain("nothing to run");
+    expect(runsOf(log2).map((x) => x.file)).toEqual(["TYPECHECK"]);
+    expect(r2.out.match(/canon check: ok/g)).toHaveLength(1);
+  }, 90_000);
+
+  test("BR-2681: a change whose selection fails fails the whole run by that rule, the message starting with its id, before any test runs", () => {
+    const { root, log } = fixture({ "select.sh": 'paths=$(cat)\ncase "$paths" in *src/x.ts*) echo "selector broke" >&2; exit 7;; esac\ncase "$paths" in *src/a.ts*) printf "src/b.test.ts\\timports src/a.ts\\n";; esac\n' });
+    const a = change(root, "A", { "src/a.ts": "export const a = 2;\n" });
+    const b = change(root, "B", { "src/x.ts": "export const x = 2;\n" });
+    const r = canon(root, "work", "test", "--changes", `${a.change},${b.change}`);
+    expect(r.code).toBe(4);
+    expect(r.err).toMatch(new RegExp(`^canon: ${b.change}: test_select_command exited 7.*selector broke`, "ms"));
+    expect(runsOf(log)).toEqual([]);
+    expect(combinedLeft(root)).toBe(0);
+  }, 60_000);
+
+  test("BR-2681: a selected file a later change deleted is not run in the combined tree but alone in the worktree of the change that chose it, as its result", () => {
+    const { root, log } = fixture();
+    const a = change(root, "A", { "src/a.ts": "export const a = 2;\n" });
+    const b = startNew(root, "B");
+    write(b.worktree, { "notes.txt": "B\n" });
+    sh(b.worktree, "rm", "-q", "src/c.test.ts");
+    sh(b.worktree, "add", "-A");
+    sh(b.worktree, "commit", "-qm", "B");
+    const r = canon(root, "work", "test", "--changes", `${a.change},${b.change}`);
+    expect(r.out).toContain("not in the combined tree, so run in the worktree of each change that selected it: src/c.test.ts");
+    const runs = runsOf(log);
+    const cRuns = runs.filter((x) => x.file === "src/c.test.ts");
+    expect(cRuns).toEqual([{ dir: a.worktree, file: "src/c.test.ts" }]);
+    expect(runs.filter((x) => x.file === "src/b.test.ts").map((x) => x.dir)).not.toContain(a.worktree);
+    expect(r.out).toMatch(new RegExp(`pass\\s+\\S+\\s+src/c\\.test\\.ts \\(alone in ${a.change}\\)`));
+    expect(testEvents(root, a.worktree)[0]!.ranFiles).toEqual(["src/b.test.ts", "src/c.test.ts"]);
+    expect(testEvents(root, a.worktree)[0]!.rerunFiles).toEqual(["src/c.test.ts"]);
+    expect(r.code).toBe(0);
+  }, 60_000);
+});
+
+describe("canon work test --changes is one full run", () => {
+  test("BR-2576: --changes is a full run: it waits behind another full run, takes one slot for the whole run however many changes it names, and starts when the other ends", async () => {
+    const { root, log } = fixture();
+    const a = change(root, "A", { "src/a.ts": "export const a = 2;\n" });
+    const b = change(root, "B", { "src/x.ts": "export const x = 2;\n" });
+    const signals = new EventEmitter();
+    const slotDir = mkdtempSync(join(tmpdir(), "canon-slots-"));
+    // reason: a test never queues in the real machine-wide directory nor waits on the real machine's load (BR-2577, BR-2630)
+    const d: WorkTestDeps = {
+      ...machineDeps,
+      signals: { on: (s, f) => signals.on(s, f), off: (s, f) => signals.off(s, f) },
+      exit: () => {},
+      slots: { ...machineSlots, dir: slotDir, pollMs: 30, gone: () => false },
+      load: { ...machineLoad, dir: mkdtempSync(join(tmpdir(), "canon-load-")), pollMs: 30, gone: () => false, read: () => ({ load5: 1, cpus: 8 }) },
+    };
+    const other = await acquireSlot({ ...d.slots, self: () => ({ pid: 4242, start: "other" }) }, { subject: "C-77", worktree: "/other/wt", kind: "work-test", max: 1, say: () => {}, aborted: () => false, record: () => {} });
+    if (!other.ok || other.value === "aborted") throw new Error("no slot");
+    const lines: string[] = [];
+    const run = combinedTest(ws(root), [a.change, b.change], (l) => lines.push(l), d);
+    await waitFor("the combined run to queue", () => lines.some((l) => l.startsWith("canon: waiting for a full test run slot")), 20_000);
+    expect(lines.filter((l) => l.startsWith("canon: waiting for a full test run slot"))).toEqual([expect.stringContaining("1 full run(s) ahead on this machine: C-77 (/other/wt, running 0 min)")]);
+    // the queue holds the other run and one entry for the whole combined run, named by both changes
+    const entries = readdirSync(slotDir).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(slotDir, f), "utf8")) as { pid: number; subject: string | null });
+    expect(entries.filter((e) => e.pid === process.pid).map((e) => e.subject)).toEqual([`${a.change}+${b.change}`]);
+    expect(runsOf(log)).toEqual([]);
+    other.value.release("passed");
+    const r = await run;
+    expect(r.ok && r.value.failed).toBe(0);
+    expect(runsOf(log).map((x) => x.file).sort()).toEqual(["src/b.test.ts", "src/c.test.ts"]);
+    // each change records the one run's wait, start and end
+    for (const m of [a, b]) {
+      const kinds = ws(root).db.db.query<{ kind: string }, [string]>("SELECT kind FROM events WHERE kind LIKE 'test.full.%' AND subject = ? ORDER BY id").all(m.change).map((e) => e.kind);
+      expect(kinds).toEqual(["test.full.wait", "test.full.start", "test.full.end"]);
+    }
+    expect(readdirSync(slotDir).filter((f) => f.endsWith(".json"))).toEqual([]);
+  }, 60_000);
 });

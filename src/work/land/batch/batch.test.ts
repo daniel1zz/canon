@@ -68,7 +68,7 @@ describe("batched landings", () => {
     ws(root).db.db.query<{ subject: string; detail: string }, []>("SELECT subject, detail FROM events WHERE kind = 'land.ok' ORDER BY id").all().map((r) => ({ ...(JSON.parse(r.detail) as Record<string, unknown>), subject: r.subject }) as Record<string, unknown>);
 
   for (const clash of [false, true]) {
-    test(`BR-2218 BR-2172 BR-2645: shared cross tests on two queued changes run once on the tip; combination failure ${clash} admits only a verified prefix`, async () => {
+    test(`BR-2218 BR-2172 BR-2645 BR-2678: with floor_timing after and no lanes, two queued changes in the one queue share cross tests run once on the tip; combination failure ${clash} admits only a verified prefix`, async () => {
       const { root } = batchProject("floor_timing: after\nfloor_quiet_minutes: 0\nland_batch_max: 2\n");
       const counter = join(dirname(root), basename(root) + "-cross-runs");
       writeFileSync(join(root, "canon/config.yaml"), [
@@ -94,6 +94,9 @@ describe("batched landings", () => {
       expect(existsSync(join(root, "a.txt"))).toBe(true);
       expect(existsSync(join(root, "b.txt"))).toBe(!clash);
       expect(landOks(root).every((e) => e.floor_deferred === true)).toBe(true);
+      // reason: no lanes are configured, so this is the one queue's batch (BR-2678): one batch.start, no lane fields
+      expect(evs(root, "batch.start").map((e) => e.subject)).toEqual([a.change]);
+      expect(landOks(root).map((e) => [e.lanes, e.lane_runs])).toEqual(landOks(root).map(() => [undefined, undefined]));
       const head = sh(root, "rev-parse", "main");
       await until(() => evs(root, "floor.pass").some((event) => event.sha === head) && !liveWatcher(ws(root).db));
     }, TIMED);

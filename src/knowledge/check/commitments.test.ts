@@ -61,6 +61,25 @@ describe("a decision's commitments reach the rules that hold them", () => {
     expect(canon(wt, "check").all).toContain("D-2's 决定 names BR-11 in a line this work wrote, but BR-11 is retired");
   });
 
+  test("BR-2469: the reminder line names the decision, the rule and the reason, says to write a status: planned rule or move a background-only rule to 背景, and ends with (BR-2469); canon work test prints it too and does not fail", () => {
+    const root = fixture();
+    const wt = startNew(root, "提醒的内容").worktree;
+    put(wt, {
+      "canon/decisions/D-2.md": decision(2, "退款立即到账，按 BR-9。"),
+      "canon/config.yaml": "floor: test ! -e FAIL\ntests: []\nreview: none\ncode_root: src\ntest_command: \"true {file} {report}\"\n",
+    });
+    const advice = ": each rule 决定 names must be an active or planned rule that names the decision back (a behaviour not built yet gets a rule with status: planned); a rule cited only as background belongs in 背景 (BR-2469)";
+    const unnamed = "note: canon/decisions/D-2.md: D-2's 决定 names BR-9 in a line this work wrote, but BR-9 does not name D-2" + advice;
+    const checked = canon(wt, "check");
+    expect(checked.code).toBe(0);
+    expect(checked.err.split("\n")).toContain(unnamed);
+    const tested = canon(wt, "work", "test");
+    expect(tested.code).toBe(0);
+    expect(tested.all.split("\n")).toContain(unnamed);
+    put(wt, { "canon/rules/billing/BR-9.md": rule(9, "立即到账（D-2）。", "retired") });
+    expect(canon(wt, "check").err.split("\n")).toContain("note: canon/decisions/D-2.md: D-2's 决定 names BR-9 in a line this work wrote, but BR-9 is retired" + advice);
+  });
+
   test("BR-2469: only lines of 决定 this work wrote are checked, so an old decision touched elsewhere needs no migration and one this work writes is a note", () => {
     const root = fixture();
     put(root, { "canon/decisions/D-3.md": decision(3, "按 BR-9。") });

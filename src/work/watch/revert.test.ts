@@ -462,3 +462,23 @@ describe("when the background floor does not locate or revert", () => {
     expect(events(root, "land.revert")).toEqual([{ subject: bad, detail: expect.objectContaining({ branch: `change/${bad} already existed; not replaced` }) }]);
   });
 });
+
+test("BR-2534 BR-2220 BR-2535: a floor report whose failing test names no file canon can find runs nothing again: it is a failure, recorded as main failing, and the landing that caused it is located and reverted", async () => {
+  // the report names each test's file under lib/, which matches no `tests` glob: the failing test's file cannot be found
+  const root = await repo(undefined, CONFIG, FLOOR.replace('file=\\"$f\\"', 'file=\\"lib/$f\\"'));
+  const green = sh(root, "rev-parse", GREEN_REF);
+  expect(green).toBe(sh(root, "rev-parse", "main"));
+  const bad = await landing(root, "Break the value", { "value.txt": "bad\n" });
+  const failedOn = sh(root, "rev-parse", "main");
+  await watch(ws(root), quiet, { now: true });
+  const fail = events(root, "floor.fail");
+  expect(fail.map((e) => e.detail.sha)).toEqual([failedOn]);
+  expect(fail[0]!.detail.flaky).toBeUndefined();
+  expect(events(root, "floor.flaky")).toEqual([]);
+  const log = readFileSync(fail[0]!.detail.log, "utf8");
+  expect(log).toContain("file(s) in the report match no `tests` glob");
+  expect(log).not.toContain("canon: running the failing test files again");
+  // BR-2535: located by the whole floor and reverted
+  expect(events(root, "land.revert")).toEqual([{ subject: bad, detail: expect.objectContaining({ files: [] }) }]);
+  expect(sh(root, "show", "main:value.txt")).toBe("good");
+});
