@@ -485,7 +485,7 @@ describe("only the affected lanes pause while main is failing (BR-2677)", () => 
     expect(line).toBe("paused lanes: game, tools (game: C-9 (ababababa), which broke main, occupied it; tools: C-9 (ababababa), which broke main, occupied it)");
   });
 
-  test("BR-2677: an entry queued before main failed is refused when its turn comes if its lane is paused", async () => {
+  test("BR-2674 BR-2677: an entry queued before main failed is refused red-main when its turn comes if its lane is paused, before any rebase; a fix change queued the same way starts its segment and lands", async () => {
     const { root } = laned();
     const game = change(root, "Game", { "game/g.gd": "g\n" });
     const db = ws(root).db;
@@ -499,6 +499,20 @@ describe("only the affected lanes pause while main is failing (BR-2677)", () => 
     expect(r.out).toMatchObject({ kind: "refused", reason: "red-main" });
     if (r.out.kind === "refused") expect(r.out.message).toMatch(/^when its turn came: main is failing its background floor since 9564c3237/);
     if (r.out.kind === "refused") expect(r.out.message).toContain("this landing occupies game (BR-2677)");
+    expect(r.said.some((l) => l.startsWith("rebase onto "))).toBe(false);
+
+    // the fix change of the same paused lane, its turn coming the same way, is let through (BR-2644) and starts its segment
+    const fix = change(root, "Fix main", { "game/fix.gd": "f\n" });
+    db.db.query("DELETE FROM red_main").run();
+    const holder2 = enter(db, "/wt/holder2", null, "agent:x", selfProcess() ?? undefined, false, ["game"]).id;
+    expect(tryTurn(db, holder2).mine).toBe(true);
+    const fixing = landHere(fix.worktree);
+    await until(() => events(root, "queue.enter").some((e) => e.subject === fix.change));
+    red(root, ["game/tests/a_test.gd"], fix.change);
+    finishEntry(db, holder2, "landed", "x");
+    const f = await fixing;
+    expect(f.out.kind).toBe("landed");
+    expect(f.said.some((l) => l.startsWith("rebase onto "))).toBe(true);
   });
 
   test("BR-2677 BR-2644: main recorded failing in the landing's lane while its lane command runs: the gate refuses it red-main and main stays where it was (#348)", async () => {

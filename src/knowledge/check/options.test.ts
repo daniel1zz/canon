@@ -106,16 +106,25 @@ describe("decision options (BR-2109)", () => {
     expect(r.err).toContain(`note: ${path}: canon rewrite ${d(2)} adds the markers canon is sure of and lists the rest (BR-2664)`);
   });
 
-  test("BR-2109: a project that set decision-options to refuse gets a finding for a decision this work added", () => {
-    const root = project();
-    writeFileSync(join(root, "canon/config.yaml"), "floor: test ! -e FAIL\ntests: []\nreview: none\npolicies:\n  checks:\n    decision-options: refuse\n");
-    sh(root, "commit", "-qam", "refuse options");
-    const change = startNew(root, "weak options");
-    mkdirSync(join(change.worktree, "canon/decisions"), { recursive: true });
-    writeFileSync(join(change.worktree, `canon/decisions/${d(1)}.md`), decisionText(1, "accepted", "1. [采用] A"));
-    const r = canon(change.worktree, "check");
-    expect(r.code).toBe(1);
-    expect(r.out).toContain("decision-options");
+  test("BR-2109: a project that set decision-options to refuse gets a finding for a decision this work added; off says nothing", () => {
+    const weak = (level: string) => {
+      const root = project();
+      writeFileSync(join(root, "canon/config.yaml"), `floor: test ! -e FAIL\ntests: []\nreview: none\npolicies:\n  checks:\n    decision-options: ${level}\n`);
+      sh(root, "commit", "-qam", `${level} options`);
+      const change = startNew(root, "weak options");
+      mkdirSync(join(change.worktree, "canon/decisions"), { recursive: true });
+      writeFileSync(join(change.worktree, `canon/decisions/${d(1)}.md`), decisionText(1, "accepted", "1. [采用] A"));
+      return canon(change.worktree, "check");
+    };
+    const message = `${d(1)} has 1 option(s) under ## 方案; a choice needs at least two`;
+    const refused = weak("refuse");
+    expect(refused.code).toBe(1);
+    expect(refused.out).toContain("decision-options");
+    expect(refused.out).toContain(message);
+    expect(refused.err).not.toContain(`note: canon/decisions/${d(1)}.md: ${message}`);
+    const off = weak("off");
+    expect(off.code).toBe(0);
+    expect(off.out + off.err).not.toContain(message);
   });
 
   test("BR-2109: a decision without a 方案 section is not checked", () => {

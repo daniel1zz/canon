@@ -269,7 +269,7 @@ describe("post-land code review", () => {
     expect(lines.filter((l) => l.startsWith("- `src/queue.ts:"))).toEqual(["- `src/queue.ts:1` (in range): two landers call tryTurn at the same moment → both land", "- `src/queue.ts:2` (in range): a retry interleaves → lost update"]);
   });
 
-  test("BR-2211: gh failing to list, create or comment is an error with exit 1, never no findings", () => {
+  test("BR-2211: gh failing to list, create or comment is an error with exit 1, never no findings; a create retried after making the missing label is no failure", () => {
     const listing = setup({ findings: [finding()] });
     const failing = `sh -c 'echo nope >&2; exit 1'`;
     const r = codeReview({ ...listing.env, gh: failing });
@@ -288,6 +288,22 @@ describe("post-land code review", () => {
     expect(run.exitCode).toBe(1);
     expect(run.stderr.toString()).toMatch(/^code-review: [^\n]*issue create[\s\S]*exited 1: denied/);
     expect(run.stdout.toString()).not.toContain("no findings");
+
+    // A create refused only because the label is missing: the label is made, the retry files it, and that is no gh failure.
+    const unlabelled = setup({ findings: [finding()] });
+    const noLabel = join(unlabelled.tools, "gh-no-label.sh");
+    const marker = join(unlabelled.tools, "label-made");
+    writeFileSync(noLabel, [
+      `echo "$*" >> ${JSON.stringify(join(unlabelled.tools, "calls.log"))}`,
+      `case "$1 $2" in "label create") touch ${JSON.stringify(marker)}; exit 0;; esac`,
+      `if [ "$2" = "create" ]; then if [ -e ${JSON.stringify(marker)} ]; then echo https://github.com/o/r/issues/77; exit 0; fi; echo "could not add label: 'canon-review' not found" >&2; exit 1; fi`,
+      "echo '[]'",
+      "",
+    ].join("\n"));
+    const retried = Bun.spawnSync(["bun", script], { cwd: unlabelled.root, env: { ...env, CANON_BASE: unlabelled.env.base, CANON_HEAD: unlabelled.env.head, CANON_CODE_REVIEW_AI: unlabelled.env.ai, CANON_GH: `sh ${noLabel}` }, stdout: "pipe", stderr: "pipe" });
+    expect(retried.stderr.toString()).not.toContain("code-review:");
+    expect(retried.exitCode).toBe(0);
+    expect(readFileSync(join(unlabelled.tools, "calls.log"), "utf8").split("\n").filter((l) => l.startsWith("issue create") || l.startsWith("label create")).map((l) => l.split(" ").slice(0, 2).join(" "))).toEqual(["issue create", "label create", "issue create"]);
 
     const fine = setup({ findings: [] });
     const ok = Bun.spawnSync(["bun", script], { cwd: fine.root, env: { ...env, CANON_CODE_REVIEW_FORCE: "1", CANON_BASE: fine.env.base, CANON_HEAD: fine.env.head, CANON_CODE_REVIEW_AI: fine.env.ai, CANON_GH: fine.env.gh }, stdout: "pipe", stderr: "pipe" });

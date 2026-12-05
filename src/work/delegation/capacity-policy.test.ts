@@ -31,6 +31,17 @@ test("BR-2640: memory_psi_percent sets the Linux PSI limit and is said in the re
 });
 
 test("BR-2640 BR-2581 BR-2526: full_run_load_share lowers the agenda's load limit while a full test run is running; canon work delegate keeps the full limit", () => {
+  // by default the share is 0.9: 8 CPUs at 15.0 is room with no full run, busy under 14.4 with one, and no delegate refusal
+  const plain = project(); roots.push(plain);
+  const at15 = { memory: { tight: false, text: "memory pressure normal" }, machine: { load5: 15, cpus: 8 } };
+  const p = ws(plain, "agent:s1");
+  try {
+    expect(roomOf(p, at15, 0, 0)).toMatchObject({ room: true, limit: 16 });
+    const lowered = roomOf(p, at15, 0, 1);
+    expect(lowered.room).toBe(false);
+    expect(lowered.reasons).toEqual(["5-minute load 15.0 on 8 CPUs (limit 14.4 while a full test run is running)"]);
+    expect(pressure(p, at15)).toEqual([]);
+  } finally { p.db.close(); }
   const root = project(); roots.push(root);
   appendFileSync(join(root, "canon/config.yaml"), "policies:\n  capacity:\n    full_run_load_share: 0.5\n");
   sh(root, "add", "-A"); sh(root, "commit", "-qm", "policy");

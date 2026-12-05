@@ -220,6 +220,35 @@ describe("canon work review", () => {
     expect(guided.out).toContain("do not run canon work review; the rule review after landing runs as usual");
   }, 60_000);
 
+  test("BR-2387 BR-2358: with review: none canon work review lists the related rules; review_preview: false on main leaves only the one line, no Related section", () => {
+    const t = billing("none");
+    const other = ["BR", 7].join("-");
+    mkdirSync(join(t.root, "canon/rules/shipping"), { recursive: true });
+    writeFileSync(join(t.root, "canon/rules/shipping/README.md"), "---\ncode: [src/shipping]\n---\n# shipping\n\n## 术语\n\n- **发货**：寄出\n");
+    writeFileSync(join(t.root, `canon/rules/shipping/${other}.md`), `---\nid: ${other}\ntitle: Ship after refund check\nuntested: demo\n---\n## 规则\n\n看 \`refund.issued\`。\n\n## 例子\n\n- a → b\n`);
+    sh(t.root, "add", "-A");
+    sh(t.root, "commit", "-qm", "shipping");
+    const cli = (cwd: string) => {
+      const r = Bun.spawnSync(["bun", CLI, "work", "review"], { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:a" } });
+      return { code: r.exitCode, out: r.stdout.toString() };
+    };
+    const reviewed = startNew(t.root, "Not reviewed");
+    writeFileSync(join(reviewed.worktree, `canon/rules/billing/${id}.md`), ruleText("退款时写 `refund.issued`。"));
+    const listed = cli(reviewed.worktree);
+    expect(listed.code).toBe(0);
+    expect(listed.out).toContain(`Related to ${id} (references both ways, shared text and names; check they do not contradict it):\n  ${other} Ship after refund check`);
+
+    writeFileSync(join(t.root, "canon/config.yaml"), `${readFileSync(join(t.root, "canon/config.yaml"), "utf8")}review_preview: false\n`);
+    sh(t.root, "add", "-A");
+    sh(t.root, "commit", "-qm", "previews off");
+    const off = startNew(t.root, "Previews off");
+    writeFileSync(join(off.worktree, `canon/rules/billing/${id}.md`), ruleText("退款时写 `refund.issued`。"));
+    const r = cli(off.worktree);
+    expect(r.code).toBe(0);
+    expect(r.out.trim()).toBe("review: review_preview: false: canon/config.yaml on main turns preview reviews off; nothing was run; the review after landing runs as usual");
+    expect(r.out).not.toContain("Related to");
+  }, 60_000);
+
   test("BR-2358: the command exits 1 on block and 0 on ok, 4 on a failing reviewer, 2 outside a change, and prints the behind line", () => {
     const t = billing("on");
     const s = startNew(t.root, "New rule");

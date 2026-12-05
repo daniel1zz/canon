@@ -416,6 +416,20 @@ test("BR-2528: the machine is read every second and said once when it crosses th
   expect(capacity).toEqual(["capacity busy: 5-minute load 16.1 on 8 CPUs (limit 16); delegate no new worker", "capacity room: room for 10 more; delegatable: C-9"]);
 });
 
+test("BR-2528: free disk falling under the limit is said once as busy; room is said only once the disk is enough again, whatever the load does meanwhile", async () => {
+  const root = fresh();
+  onMain(root, { 9: changeDoc(9) });
+  const w = ws(root, "agent:s1");
+  const steps: [number, number][] = [[1, 6], [1, 4], [1, 4], [16.3, 4], [1, 4], [1, 6], [1, 6]];
+  let i = 0;
+  const read: Readings = () => ({ ...machine(steps[i]![0])(), disk: steps[i]![1] });
+  const { out } = await scripted(w, { ticks: steps.length - 1, at: Object.fromEntries(steps.map((_, n) => [n, () => { i = n; }])), read });
+  expect(out.filter((l) => l.startsWith("capacity "))).toEqual([
+    "capacity busy: free disk 4.0 GB (limit 5 GB, policies.capacity.min_free_disk_gb); delegate no new worker",
+    "capacity room: room for 10 more; delegatable: C-9",
+  ]);
+});
+
 test("BR-2528: a full test run starting or ending is said in one heavy line; its growing age is not", async () => {
   const root = fresh();
   const w = ws(root, "agent:s1");
