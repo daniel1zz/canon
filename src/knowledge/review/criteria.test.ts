@@ -79,7 +79,7 @@ describe("review_criteria configuration errors (C-814)", () => {
     });
   }
 
-  test("BR-2045: a valid criteria file, review_criteria: null and no review_criteria are not configuration errors", () => {
+  test("BR-2690 BR-2045: a valid criteria file, review_criteria: null and no review_criteria are not configuration errors", () => {
     for (const files of [{ ...config, [CRITERIA]: `intro\n\n${DESIGN}\n## second-key\n\n别的。\n只给建议\n` }, { "canon/config.yaml": "review_criteria: null\n" }, { "canon/config.yaml": "floor: x\n" }]) {
       const r = cli(repo(files), "show", ["C", 1].join("-"));
       expect([r.code, r.err.includes("review_criteria")]).toEqual([3, false]);
@@ -88,7 +88,7 @@ describe("review_criteria configuration errors (C-814)", () => {
 });
 
 describe("project criteria in the rule review (C-814, BR-2367, BR-2009)", () => {
-  test("BR-2367 BR-2009: the rule review's prompt lists project:design-reference with its text, and a finding under it blocks as [project:design-reference]", async () => {
+  test("BR-2690 BR-2367 BR-2009: the rule review's prompt lists project:design-reference with its text, and a finding under it blocks as [project:design-reference]", async () => {
     const t = reviewed(DESIGN);
     t.reviewer(blocking(QUOTED));
     const s = startNew(t.root, "New rule");
@@ -102,7 +102,7 @@ describe("project criteria in the rule review (C-814, BR-2367, BR-2009)", () => 
     expect(prompt).not.toContain("项目的评审标准"); // the text before the first ## is no criterion
   });
 
-  test("BR-2367: a criterion marked 只给建议 makes its findings notes saying why; the prompt says it only gives advice", async () => {
+  test("BR-2690 BR-2367: a criterion marked 只给建议 makes its findings notes saying why; the prompt says it only gives advice", async () => {
     const t = reviewed(ADVISORY);
     t.reviewer(blocking(QUOTED));
     const s = startNew(t.root, "New rule");
@@ -113,7 +113,7 @@ describe("project criteria in the rule review (C-814, BR-2367, BR-2009)", () => 
     expect(t.lastPrompt()).not.toContain("只给建议");
   });
 
-  test("BR-2481 BR-2485: a project finding that quotes no text, or names only a document this change did not touch, is a note saying why; one that quotes a changed document blocks", async () => {
+  test("BR-2690 BR-2481 BR-2485: a project finding that quotes no text, or names only a document this change did not touch, is a note saying why; one that quotes a changed document blocks", async () => {
     const t = reviewed(DESIGN);
     t.reviewer(JSON.stringify({ findings: [
       { criterion: "project:design-reference", text: `${id} has no reference` },
@@ -130,7 +130,7 @@ describe("project criteria in the rule review (C-814, BR-2367, BR-2009)", () => 
     ] });
   });
 
-  test("BR-2367: project:<key> not declared in the file, or with no review_criteria at all, is an invalid answer naming the usable criteria; without review_criteria the prompt has no project criterion", async () => {
+  test("BR-2690 BR-2367: project:<key> not declared in the file, or with no review_criteria at all, is an invalid answer naming the usable criteria; without review_criteria the prompt has no project criterion", async () => {
     const t = reviewed(DESIGN);
     t.reviewer(JSON.stringify({ findings: [{ criterion: "project:other", text: QUOTED }] }));
     const s = startNew(t.root, "New rule");
@@ -150,7 +150,7 @@ describe("project criteria in the rule review (C-814, BR-2367, BR-2009)", () => 
     expect(none.lastPrompt()).not.toContain("project:");
   });
 
-  test("D-180: a change that loosens the criteria file in its own tree is still reviewed with main's version", async () => {
+  test("BR-2690 D-180: a change that loosens the criteria file in its own tree is still reviewed with main's version", async () => {
     const t = reviewed(DESIGN);
     t.reviewer(blocking(QUOTED));
     const s = startNew(t.root, "Loosen");
@@ -173,7 +173,7 @@ describe("project criteria in the rule review (C-814, BR-2367, BR-2009)", () => 
     expect(t.lastPrompt()).not.toContain("随便什么参考上");
   }, 60_000);
 
-  test("BR-2442 BR-2433: after landing, a project finding is recorded as an open finding on the document it names under its project:<key> criterion", async () => {
+  test("BR-2690 BR-2442 BR-2433: after landing, a project finding is recorded as an open finding on the document it names under its project:<key> criterion", async () => {
     const t = reviewed(DESIGN);
     t.reviewer(blocking(QUOTED));
     const s = startNew(t.root, "New rule");
@@ -188,7 +188,7 @@ describe("project criteria in the rule review (C-814, BR-2367, BR-2009)", () => 
     expect(open.map((f) => [f.criterion, f.docs, f.text])).toEqual([["project:design-reference", [id], QUOTED]]);
   }, 60_000);
 
-  test("BR-2022: canon work review exits 2 without running the reviewer when the criteria file named on main is missing there", () => {
+  test("BR-2690 BR-2022: canon work review exits 2 without running the reviewer when the criteria file named on main is missing there", () => {
     const t = reviewed(undefined);
     const s = startNew(t.root, "A rule");
     // reason: canon's own commands refuse a config naming a missing file; main gets one through plain git, as a hand edit would
@@ -205,7 +205,7 @@ describe("project criteria in the rule review (C-814, BR-2367, BR-2009)", () => 
 });
 
 describe("project criteria in the duplicate review (C-814, BR-2143)", () => {
-  test("BR-2143 BR-2367: the duplicate review's prompt lists project:design-reference among the usable criteria, and a quoting finding under it blocks", async () => {
+  test("BR-2690 BR-2143 BR-2367: the duplicate review's prompt lists project:design-reference among the usable criteria, and a quoting finding under it blocks", async () => {
     const t = reviewed(DESIGN);
     const text = "CLAUDE.md 「Always ask first.」 没有参考成熟产品";
     t.reviewer(blocking(text));
