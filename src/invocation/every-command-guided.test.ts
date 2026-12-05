@@ -17,6 +17,7 @@ const EXEMPT: Record<string, string> = {
   "work check-as": "run by the PreToolUse hook before each Bash call (BR-2343)",
   "work model": "run by the SessionStart and PostModelSwitch hooks (BR-2533)",
   "human record": "run by the PostToolUse hook of the question tool (BR-2274)",
+  "owner record": "run with --hook by the UserPromptSubmit hook when the owner sends a message (BR-OWNER-INSTALL)",
   "snapshot take": "run with --hook by the PreToolUse hook before each Bash call",
   sync: "run by canon's git hook and after each landing",
   init: "a person sets canon up in a repository; the README says how",
@@ -96,7 +97,7 @@ describe("every command is led to", () => {
   test("BR-2648: an exemption names a command that exists, and is dropped once the command is led to anyway", () => {
     expect(Object.keys(EXEMPT).filter((p) => !all.includes(p))).toEqual([]);
     // reason: hook commands are named by the installer that writes the hook; that is configuration, not guidance
-    const hooked = new Set(["goal check", "restatements", "work check-as", "work model", "human record", "snapshot take", "sync", "init", "install", "uninstall"]);
+    const hooked = new Set(["goal check", "restatements", "work check-as", "work model", "human record", "owner record", "snapshot take", "sync", "init", "install", "uninstall"]);
     expect(Object.keys(EXEMPT).filter((p) => !hooked.has(p) && guidance(p).length > 0)).toEqual([]);
   });
 });

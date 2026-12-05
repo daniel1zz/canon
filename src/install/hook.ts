@@ -54,6 +54,12 @@ export const GOAL_COMMAND =
  */
 export const MODEL_COMMAND =
   `canon work model --hook || echo '{"systemMessage":"canon work model failed or canon is not on PATH: the model of this session was not recorded"}'`;
+/**
+ * When the owner sends a message in the main session, its record in the owner inbox (BR-OWNER-INSTALL, BR-OWNER-RECORD, D-178).
+ * Claude Code adds this event's stdout on exit 0 to the model's context, so the fallback writes to stderr and the message goes on.
+ */
+export const OWNER_RECORD_COMMAND =
+  "canon owner record --hook || echo 'canon owner record failed or canon is not on PATH: this message was not recorded in the owner inbox' >&2";
 /** The tools whose edits the restatement hook checks (BR-2404). */
 export const RESTATEMENT_MATCHER = "Write|Edit|MultiEdit";
 /** The form canon installed before BR-2087 required the fallback; found once and replaced in place. */
@@ -117,6 +123,10 @@ const stopHooks = (settings: Settings | undefined): HookEntry[] => {
 
 /** Whether the Stop entry with canon's goal check is there (BR-2520). */
 const hasGoal = (settings: Settings | undefined) => stopHooks(settings).some((e) => isObject(e) && Array.isArray(e.hooks) && e.hooks.some((h) => h.command?.trim() === GOAL_COMMAND));
+
+/** Whether the UserPromptSubmit entry with canon's owner inbox record is there (BR-OWNER-INSTALL). */
+const hasOwner = (settings: Settings | undefined) =>
+  eventHooks(settings, "UserPromptSubmit").some((e) => isObject(e) && Array.isArray(e.hooks) && e.hooks.some((h) => h.command?.trim() === OWNER_RECORD_COMMAND));
 
 /** Whether the AskUserQuestion PostToolUse entry with canon's record command is there (BR-2274). */
 const hasRecord = (settings: Settings | undefined) =>
@@ -221,6 +231,8 @@ export interface SettingsState {
   /** Whether the model record runs at session start and when the model changes (BR-2533). */
   readonly modelStart: boolean;
   readonly modelSwitch: boolean;
+  /** Whether the owner inbox record runs when the owner sends a message (BR-OWNER-INSTALL). */
+  readonly owner: boolean;
 }
 
 /** Which of canon's entries the project's settings have: `canon brief` in the current form, an older one or none, and any withdrawn ones. Reads only. */
@@ -229,7 +241,7 @@ export function hookStatus(root: string): Result<SettingsState> {
   if (!s.ok) return s;
   const base = baseRefState(s.value);
   if (base === "invalid") return NOT_OBJECT;
-  return ok({ brief: briefState(s.value), snapshot: hasSnapshot(s.value), checkAs: hasCheckAs(s.value), retired: retiredIn(s.value), baseRef: base === "head", record: hasRecord(s.value), restatement: hasRestatement(s.value), goal: hasGoal(s.value), modelStart: hasModel(s.value, "SessionStart"), modelSwitch: hasModel(s.value, "PostModelSwitch") });
+  return ok({ brief: briefState(s.value), snapshot: hasSnapshot(s.value), checkAs: hasCheckAs(s.value), retired: retiredIn(s.value), baseRef: base === "head", record: hasRecord(s.value), restatement: hasRestatement(s.value), goal: hasGoal(s.value), modelStart: hasModel(s.value, "SessionStart"), modelSwitch: hasModel(s.value, "PostModelSwitch"), owner: hasOwner(s.value) });
 }
 
 /**
@@ -251,7 +263,8 @@ export function planHook(root: string): Result<Settings | undefined> {
   const goal = hasGoal(s.value);
   const modelStart = hasModel(s.value, "SessionStart");
   const modelSwitch = hasModel(s.value, "PostModelSwitch");
-  if (state === "present" && snapshot && checkAs && record && restatement && goal && modelStart && modelSwitch && retired.length === 0 && base === "head") return ok(undefined);
+  const owner = hasOwner(s.value);
+  if (state === "present" && snapshot && checkAs && record && restatement && goal && modelStart && modelSwitch && owner && retired.length === 0 && base === "head") return ok(undefined);
   const settings = retired.length > 0 ? withoutRetired(s.value ?? {}) : { ...(s.value ?? {}) };
   if (state !== "present") {
     const hooks = { ...((settings["hooks"] as Record<string, unknown> | undefined) ?? {}) };
@@ -287,6 +300,11 @@ export function planHook(root: string): Result<Settings | undefined> {
     hooks["Stop"] = [...stopHooks(settings), { hooks: [{ type: "command", command: GOAL_COMMAND }] }];
     settings["hooks"] = hooks;
   }
+  if (!owner) {
+    const hooks = { ...((settings["hooks"] as Record<string, unknown> | undefined) ?? {}) };
+    hooks["UserPromptSubmit"] = [...eventHooks(settings, "UserPromptSubmit"), { hooks: [{ type: "command", command: OWNER_RECORD_COMMAND }] }];
+    settings["hooks"] = hooks;
+  }
   for (const [event, present] of [["SessionStart", modelStart], ["PostModelSwitch", modelSwitch]] as const) {
     if (present) continue;
     const hooks = { ...((settings["hooks"] as Record<string, unknown> | undefined) ?? {}) };
@@ -301,7 +319,7 @@ export function planHook(root: string): Result<Settings | undefined> {
 const isCanonCommand = (c: unknown) => {
   if (typeof c !== "string") return false;
   const t = c.trim();
-  return t === BRIEF_COMMAND || t === OLD_BRIEF_COMMAND || t === SNAPSHOT_COMMAND || t === CHECK_AS_COMMAND || t === RECORD_COMMAND || t === RESTATEMENT_COMMAND || t === GOAL_COMMAND || t === MODEL_COMMAND || t.startsWith(RETIRED_HOOK_PREFIX);
+  return t === BRIEF_COMMAND || t === OLD_BRIEF_COMMAND || t === SNAPSHOT_COMMAND || t === CHECK_AS_COMMAND || t === RECORD_COMMAND || t === RESTATEMENT_COMMAND || t === GOAL_COMMAND || t === MODEL_COMMAND || t === OWNER_RECORD_COMMAND || t.startsWith(RETIRED_HOOK_PREFIX);
 };
 
 /** `list` without canon's hooks; an entry left with no hooks goes. Undefined when nothing of canon's was in it. */

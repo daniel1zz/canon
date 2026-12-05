@@ -11,6 +11,7 @@ import { changeOffMain, mainCorpus } from "../session/session.ts";
 import type { Workspace } from "../workspace.ts";
 import { hookStatus } from "../../install/hook.ts";
 import { approvalOf, askLine, askedGate } from "../land/owner-gate.ts";
+import { owner } from "./inbox-commands.ts";
 import { answer, answeredBy, ask, isFreeAnswer, parseAsked, provisional, questions, recordActor, recordAsked, refuseRecord, withdraw, witnessMark } from "./questions.ts";
 
 /**
@@ -165,4 +166,4 @@ const human = defineCommand({
   },
 });
 
-export const humanCommands: DomainCommands = { commands: [entry("human", 130, human)] };
+export const humanCommands: DomainCommands = { commands: [entry("human", 130, human), entry("owner", 131, owner)] };

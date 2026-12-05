@@ -245,6 +245,16 @@ CREATE TABLE IF NOT EXISTS goals (
   marker      TEXT,                    -- main, the worktree's HEAD and its status when last held (BR-2519)
   stalls      INTEGER NOT NULL DEFAULT 0
 );
+-- The owner inbox (BR-OWNER-RECORD, BR-OWNER-RESOLVE, D-178): each message the owner sent in a main session, kept only here, and where it was pointed.
+CREATE TABLE IF NOT EXISTS owner_messages (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  at          TEXT NOT NULL,
+  session     TEXT NOT NULL,           -- the host's session id, as the hook input names it
+  text        TEXT NOT NULL,           -- the message exactly as sent
+  target      TEXT,                    -- C-n, D-n, BR-n, #n or none: <reason>; null while unresolved
+  resolved_at TEXT,
+  resolved_by TEXT
+);
 -- A session's dispatch check at its stops (BR-2655, BR-2660, D-170): turned off, and what the check saw when it last held the session.
 CREATE TABLE IF NOT EXISTS dispatch_state (
   actor   TEXT PRIMARY KEY,

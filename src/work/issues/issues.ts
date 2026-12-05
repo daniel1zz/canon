@@ -57,6 +57,18 @@ function gh(cwd: string, ...args: string[]): Result<string> {
   return ok(r.stdout?.toString() ?? "");
 }
 
+/**
+ * Whether issue `n` exists, open or closed, in the repository gh resolves from `cwd` (BR-OWNER-RESOLVE). Not found only when gh
+ * answers that it cannot resolve the number; a missing gh or any other failure is an environment error with gh's message.
+ */
+export function issueExists(cwd: string, n: number): Result<void> {
+  const r = gh(cwd, "issue", "view", String(n), "--json", "number");
+  if (r.ok) return ok(undefined);
+  if (r.error.message.startsWith("gh (the GitHub CLI)")) return r;
+  if (/could not resolve to an issue/i.test(r.error.message)) return err("not_found", `#${n} is not an issue gh can find: ${r.error.message}`);
+  return err("io", `gh issue view ${n} failed: ${r.error.message}`);
+}
+
 /** The most open issues `gh issue list` is asked for; reading exactly this many means more may be open (BR-2225). */
 export const ISSUE_LIMIT = 1000;
 

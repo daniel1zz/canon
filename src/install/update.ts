@@ -116,7 +116,8 @@ function claudeAssetsStatus(root: string, source: string): Result<AssetsStatus> 
   const restatement = h.value.restatement ? [] : ["hook: canon restatements --hook after each Write or Edit (.claude/settings.json)"];
   const goal = h.value.goal ? [] : ["hook: canon goal check --hook when a session stops (.claude/settings.json)"];
   const model = [...(h.value.modelStart ? [] : ["hook: canon work model --hook at session start (.claude/settings.json)"]), ...(h.value.modelSwitch ? [] : ["hook: canon work model --hook when the model changes (.claude/settings.json)"])];
-  const hook = [...brief, ...snapshot, ...checkAs, ...record, ...restatement, ...goal, ...model, ...h.value.retired.map((r) => withdrawn[r]), ...baseRef];
+  const owner = h.value.owner ? [] : ["hook: canon owner record --hook when the owner sends a message (.claude/settings.json)"];
+  const hook = [...brief, ...snapshot, ...checkAs, ...record, ...restatement, ...goal, ...model, ...owner, ...h.value.retired.map((r) => withdrawn[r]), ...baseRef];
   const g = guardLine(root);
   if (!g.ok) return g;
   const x = excludeMissing(root, WORKTREES_EXCLUDE);
