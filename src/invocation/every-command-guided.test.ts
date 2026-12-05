@@ -17,7 +17,7 @@ const EXEMPT: Record<string, string> = {
   "work check-as": "run by the PreToolUse hook before each Bash call (BR-2343)",
   "work model": "run by the SessionStart and PostModelSwitch hooks (BR-2533)",
   "human record": "run by the PostToolUse hook of the question tool (BR-2274)",
-  "owner record": "run with --hook by the UserPromptSubmit hook when the owner sends a message (BR-OWNER-INSTALL)",
+  "owner record": "run with --hook by the UserPromptSubmit hook when the owner sends a message (BR-2691)",
   "snapshot take": "run with --hook by the PreToolUse hook before each Bash call",
   sync: "run by canon's git hook and after each landing",
   init: "a person sets canon up in a repository; the README says how",

@@ -7,7 +7,7 @@ import { project, sh, ws } from "../testkit.ts";
 // reason: each case spawns canon several times; a loaded machine took longer than bun's 5 s default
 setDefaultTimeout(60_000);
 
-// reason: driven the way Claude Code runs the hook: the CLI with the hook input as JSON on stdin (BR-OWNER-RECORD)
+// reason: driven the way Claude Code runs the hook: the CLI with the hook input as JSON on stdin (BR-2692)
 const MAIN = join(import.meta.dir, "..", "..", "invocation", "main.ts");
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
@@ -38,7 +38,7 @@ const prompt = (cwd: string, text: unknown, extra: Record<string, unknown> = {})
 const record = (root: string, input: string, env: Record<string, string | undefined> = {}) => canon(root, ["owner", "record", "--hook"], input, env);
 const list = (root: string, ...flags: string[]) => canon(root, ["owner", "list", ...flags]);
 
-test("BR-OWNER-RECORD: a message the owner sends in the main session is recorded with its number, session and exact text; stdout stays empty; the same words twice are two messages", () => {
+test("BR-2692: a message the owner sends in the main session is recorded with its number, session and exact text; stdout stays empty; the same words twice are two messages", () => {
   const root = repo();
   const first = record(root, prompt(root, "你还没设计火器"));
   expect([first.code, first.out, first.err]).toEqual([0, "", ""]);
@@ -56,7 +56,7 @@ test("BR-OWNER-RECORD: a message the owner sends in the main session is recorded
   expect(all).toContain("3 unresolved; point each at tracked work: canon owner resolve <n…> --to C-n|#n|D-n|BR-n|none:\"<reason>\"");
 });
 
-test("BR-OWNER-RECORD: the text stays in the local coordination database: nothing in the repository changes and no event carries it", () => {
+test("BR-2692: the text stays in the local coordination database: nothing in the repository changes and no event carries it", () => {
   const root = repo();
   expect(record(root, prompt(root, "秘密的需求 7f3a")).code).toBe(0);
   expect(sh(root, "status", "--porcelain")).toBe("");
@@ -68,7 +68,7 @@ test("BR-OWNER-RECORD: the text stays in the local coordination database: nothin
   expect(list(root).out).toContain("秘密的需求 7f3a");
 });
 
-test("BR-OWNER-RECORD: a delegated worker, a launcher-named worker, a subagent and a blank prompt are not recorded, and nothing is printed", () => {
+test("BR-2692: a delegated worker, a launcher-named worker, a subagent and a blank prompt are not recorded, and nothing is printed", () => {
   const root = repo();
   const cases: [string, Record<string, string | undefined>][] = [
     [prompt(root, "worker prompt"), { CLAUDE_DELEGATE_CHILD: "1" }],
@@ -83,7 +83,7 @@ test("BR-OWNER-RECORD: a delegated worker, a launcher-named worker, a subagent a
   expect(list(root).out).toContain("#1  ");
 });
 
-test("BR-OWNER-RECORD: input it cannot record never blocks the message: one stderr line saying why, empty stdout, exit 0, nothing recorded", () => {
+test("BR-2692: input it cannot record never blocks the message: one stderr line saying why, empty stdout, exit 0, nothing recorded", () => {
   const root = repo();
   const outside = mkdtempSync(join(tmpdir(), "canon-outside-"));
   roots.push(outside);
@@ -103,13 +103,13 @@ test("BR-OWNER-RECORD: input it cannot record never blocks the message: one stde
   expect(list(root).out).toBe("(no unresolved owner messages)\n");
 });
 
-test("BR-OWNER-RECORD: canon owner record without --hook is a usage error", () => {
+test("BR-2692: canon owner record without --hook is a usage error", () => {
   const root = repo();
   expect(canon(root, ["owner", "record"], prompt(root, "y")).code).toBe(2);
   expect(list(root).out).toBe("(no unresolved owner messages)\n");
 });
 
-test("BR-OWNER-LIST: unresolved messages oldest first, the text cut to 120 characters with …, --full prints it whole; empty says so", () => {
+test("BR-2694: unresolved messages oldest first, the text cut to 120 characters with …, --full prints it whole; empty says so", () => {
   const root = repo();
   expect(list(root)).toEqual({ code: 0, out: "(no unresolved owner messages)\n", err: "" });
   const long = "长".repeat(130) + "尾";
@@ -193,7 +193,7 @@ const resolveEvents = (root: string) => {
   try { return w.db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'owner.resolve' ORDER BY id").all().map((r) => JSON.parse(r.detail)); } finally { w.db.close(); }
 };
 
-test("BR-OWNER-RESOLVE: a message pointed at a change on main, a change only on its branch, a decision on another change's branch or a rule on main is resolved; several at once; --all shows the targets", () => {
+test("BR-2693: a message pointed at a change on main, a change only on its branch, a decision on another change's branch or a rule on main is resolved; several at once; --all shows the targets", () => {
   const root = inbox(5);
   const r = resolve(root, ["1", "--to", "C-12"]);
   expect([r.code, r.out]).toEqual([0, "#1 → C-12\n"]);
@@ -208,7 +208,7 @@ test("BR-OWNER-RESOLVE: a message pointed at a change on main, a change only on 
   expect(all.at(-1)).toBe("(no unresolved owner messages)");
 });
 
-test("BR-OWNER-RESOLVE BR-OWNER-LIST: none: with a reason resolves several messages; list --all shows the reason and counts only the unresolved", () => {
+test("BR-2693 BR-2694: none: with a reason resolves several messages; list --all shows the reason and counts only the unresolved", () => {
   const root = inbox(3);
   const r = resolve(root, ["2", "3", "--to", "none: 闲聊"]);
   expect([r.code, r.out]).toEqual([0, "#2 → none: 闲聊\n#3 → none: 闲聊\n"]);
@@ -220,7 +220,7 @@ test("BR-OWNER-RESOLVE BR-OWNER-LIST: none: with a reason resolves several messa
   expect(all.at(-1)).toMatch(/^1 unresolved; /);
 });
 
-test("BR-OWNER-RESOLVE BR-2022: a target found nowhere is refused with 3 naming it; usage errors are 2; an unknown message is 3; nothing changes", () => {
+test("BR-2693 BR-2022: a target found nowhere is refused with 3 naming it; usage errors are 2; an unknown message is 3; nothing changes", () => {
   const root = inbox(2);
   const missing = resolve(root, ["1", "--to", "C-99"]);
   expect(missing.code).toBe(3);
@@ -238,7 +238,7 @@ test("BR-OWNER-RESOLVE BR-2022: a target found nowhere is refused with 3 naming 
   expect(resolveEvents(root)).toEqual([]);
 });
 
-test("BR-OWNER-RESOLVE BR-2022: a message already resolved is refused with 5 naming its target, keeps it, and stops the others in the same call", () => {
+test("BR-2693 BR-2022: a message already resolved is refused with 5 naming its target, keeps it, and stops the others in the same call", () => {
   const root = inbox(3);
   expect(resolve(root, ["3", "--to", "C-12"]).code).toBe(0);
   const again = resolve(root, ["3", "--to", "C-40"]);
@@ -251,7 +251,7 @@ test("BR-OWNER-RESOLVE BR-2022: a message already resolved is refused with 5 nam
   expect(list(root).out).toContain("2 unresolved");
 });
 
-test("BR-OWNER-RESOLVE: an issue gh finds is a target; one gh cannot resolve is 3 with gh's answer; no gh or a failing gh is 4; nothing changes on a refusal", () => {
+test("BR-2693: an issue gh finds is a target; one gh cannot resolve is 3 with gh's answer; no gh or a failing gh is 4; nothing changes on a refusal", () => {
   const root = inbox(3);
   const ok = resolve(root, ["1", "--to", "#313"], { PATH: fakeGh([313]) });
   expect([ok.code, ok.out]).toEqual([0, "#1 → #313\n"]);

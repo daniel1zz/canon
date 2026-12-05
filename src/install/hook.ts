@@ -8,7 +8,7 @@ import { err, ok, type Result } from "../kernel/result.ts";
  * session learns what it is working on and whether canon's project assets are out of date; before each Bash call it
  * runs `canon snapshot take` (BR-2185, D-30), so uncommitted work can always be recovered, and `canon work check-as` (BR-2343, D-62).
  * After each Write or Edit it runs `canon restatements --hook` (BR-2404, D-84), which hints at a rule restated in the lines just written.
- * When the owner sends a message it runs `canon owner record --hook` (BR-OWNER-INSTALL, D-178), which records it in the owner inbox.
+ * When the owner sends a message it runs `canon owner record --hook` (BR-2691, D-178), which records it in the owner inbox.
  * It is a *merged* asset: canon owns only its own entry in `.claude/settings.json` and never touches
  * anything else in that file. It reports and records; the one thing it refuses is a canon claim command whose `--as` names the wrong agent (BR-2340, D-62), never how an agent works (D-1). The entries
  * canon withdrew (C-91's PreToolUse hook and allow rule, D-18) are removed by the same write.
@@ -56,7 +56,7 @@ export const GOAL_COMMAND =
 export const MODEL_COMMAND =
   `canon work model --hook || echo '{"systemMessage":"canon work model failed or canon is not on PATH: the model of this session was not recorded"}'`;
 /**
- * When the owner sends a message in the main session, its record in the owner inbox (BR-OWNER-INSTALL, BR-OWNER-RECORD, D-178).
+ * When the owner sends a message in the main session, its record in the owner inbox (BR-2691, BR-2692, D-178).
  * Claude Code adds this event's stdout on exit 0 to the model's context, so the fallback writes to stderr and the message goes on.
  */
 export const OWNER_RECORD_COMMAND =
@@ -125,7 +125,7 @@ const stopHooks = (settings: Settings | undefined): HookEntry[] => {
 /** Whether the Stop entry with canon's goal check is there (BR-2520). */
 const hasGoal = (settings: Settings | undefined) => stopHooks(settings).some((e) => isObject(e) && Array.isArray(e.hooks) && e.hooks.some((h) => h.command?.trim() === GOAL_COMMAND));
 
-/** Whether the UserPromptSubmit entry with canon's owner inbox record is there (BR-OWNER-INSTALL). */
+/** Whether the UserPromptSubmit entry with canon's owner inbox record is there (BR-2691). */
 const hasOwner = (settings: Settings | undefined) =>
   eventHooks(settings, "UserPromptSubmit").some((e) => isObject(e) && Array.isArray(e.hooks) && e.hooks.some((h) => h.command?.trim() === OWNER_RECORD_COMMAND));
 
@@ -232,7 +232,7 @@ export interface SettingsState {
   /** Whether the model record runs at session start and when the model changes (BR-2533). */
   readonly modelStart: boolean;
   readonly modelSwitch: boolean;
-  /** Whether the owner inbox record runs when the owner sends a message (BR-OWNER-INSTALL). */
+  /** Whether the owner inbox record runs when the owner sends a message (BR-2691). */
   readonly owner: boolean;
 }
 

@@ -4,7 +4,7 @@ import { fail, must, say, workspace } from "../../invocation/command.ts";
 import { takesMany } from "../../invocation/strict.ts";
 import { checkMessages, messages, parseNumbers, parsePrompt, parseTarget, recordMessage, renderInbox, resolveMessages, targetExists, targetText } from "./inbox.ts";
 
-/** One line on stderr and exit 0: the hook never blocks the owner's message (BR-OWNER-RECORD). */
+/** One line on stderr and exit 0: the hook never blocks the owner's message (BR-2692). */
 const notRecorded = (why: string): void => { process.stderr.write(`canon owner record: ${why}; this message was not recorded\n`); };
 
 const record = defineCommand({
@@ -17,7 +17,7 @@ const record = defineCommand({
     const parsed = parsePrompt(raw, process.env);
     if (!parsed.ok) return notRecorded(parsed.error.message);
     if (parsed.value.kind === "skip") return;
-    // reason: anything that goes wrong while writing is reported the same way, never as a failing exit that could block the message (BR-OWNER-RECORD)
+    // reason: anything that goes wrong while writing is reported the same way, never as a failing exit that could block the message (BR-2692)
     try {
       const r = recordMessage(parsed.value.cwd ?? process.cwd(), parsed.value.session, parsed.value.text);
       if (!r.ok) notRecorded(r.error.message);
@@ -44,7 +44,7 @@ const resolve = takesMany(defineCommand({
     to: { type: "string", description: "C-n, D-n, BR-n, #n or none:\"<reason>\"" },
   },
   run({ args, rawArgs }) {
-    // reason: the order of refusals is BR-OWNER-RESOLVE's: usage (2), unknown message (3), already resolved (5), then the target (3, 4)
+    // reason: the order of refusals is BR-2693's: usage (2), unknown message (3), already resolved (5), then the target (3, 4)
     const given = positionals(rawArgs);
     const ids = must(parseNumbers(given));
     if (typeof args.to !== "string") fail({ code: "invalid", message: `--to is required: C-n, D-n, BR-n, #n or none:"<reason>"` });

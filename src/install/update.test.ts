@@ -16,7 +16,7 @@ const RESTATEMENT_ENTRY = { matcher: RESTATEMENT_MATCHER, hooks: [{ type: "comma
 const GOAL_ENTRY = { hooks: [{ type: "command", command: GOAL_COMMAND }] };
 /** The model record canon adds to SessionStart and PostModelSwitch (BR-2533). */
 const MODEL_ENTRY = { hooks: [{ type: "command", command: MODEL_COMMAND }] };
-/** The owner inbox record canon adds to UserPromptSubmit (BR-OWNER-INSTALL). */
+/** The owner inbox record canon adds to UserPromptSubmit (BR-2691). */
 const OWNER_ENTRY = { hooks: [{ type: "command", command: OWNER_RECORD_COMMAND }] };
 /** The worktree setting canon installs (BR-2264); a project with canon's current settings has it. */
 const WORKTREE = { baseRef: "head" };
@@ -638,7 +638,7 @@ describe("finding and applying updates", () => {
     expect(JSON.parse(r.stdout.toString())).toEqual({ systemMessage: "canon work model failed or canon is not on PATH: the model of this session was not recorded" });
   });
 
-  test("BR-OWNER-INSTALL BR-2084: init adds the owner inbox record as a UserPromptSubmit hook beside the user's own; install leaves it alone once there; without it the project is out of date until install adds it; uninstall removes it", () => {
+  test("BR-2691 BR-2084: init adds the owner inbox record as a UserPromptSubmit hook beside the user's own; install leaves it alone once there; without it the project is out of date until install adds it; uninstall removes it", () => {
     expect(OWNER_RECORD_COMMAND).toBe("canon owner record --hook || echo 'canon owner record failed or canon is not on PATH: this message was not recorded in the owner inbox' >&2");
     const src = dir({ "canon-a/SKILL.md": "a\n" });
     const root = mkdtempSync(join(tmpdir(), "canon-update-repo-"));
@@ -666,7 +666,7 @@ describe("finding and applying updates", () => {
     expect(after.ok && JSON.stringify(after.value ?? {}).includes("canon owner record")).toBe(false);
   });
 
-  test("BR-OWNER-INSTALL: the owner inbox hook command never blocks the message: without canon on PATH it exits 0, prints nothing to stdout and says why on stderr", () => {
+  test("BR-2691: the owner inbox hook command never blocks the message: without canon on PATH it exits 0, prints nothing to stdout and says why on stderr", () => {
     const empty = mkdtempSync(join(tmpdir(), "canon-no-path-"));
     const r = Bun.spawnSync(["/bin/sh", "-c", OWNER_RECORD_COMMAND], { cwd: empty, stdout: "pipe", stderr: "pipe", env: { PATH: empty } });
     expect(r.exitCode).toBe(0);

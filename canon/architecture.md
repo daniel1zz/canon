@@ -9,7 +9,7 @@ title: 架构总览
 
 ## 上下文
 
-- **使用者**：在项目里干活的 AI 会话（Claude Code、Codex），常常几个同时在跑；负责方向的人，回答 `canon human` 里的问题；按 D-178，他在主会话里直接说的每条话都要指向一项被跟踪的工作，或写明不是要求（实现之前只靠会话自己记）。
+- **使用者**：在项目里干活的 AI 会话（Claude Code、Codex），常常几个同时在跑；负责方向的人，回答 `canon human` 里的问题；按 D-178，他在主会话里直接说的每条话都要指向一项被跟踪的工作，或写明不是要求，UserPromptSubmit hook 把它记进本机协调库的收件箱，`canon owner resolve` 处理（D-178）。
 - **git**：一切的底座。main 是一个分支，每个变更一个 worktree 和分支；canon 的协调数据放在 git 公共目录里。
 - **Claude Code、Codex**：会话运行在宿主中。按明确目标将同一份 skill 分发到 `.claude/skills` 或 `.agents/skills`，合并宿主的 hook 和 Codex 原生指令入口。运行时边界归一化会话、子线程和工具事件，共用协调与问答佐证流程；`canon usage` 仍只读 Claude 的会话记录（D-101）。
 - **项目配置的 reviewer**：新建项目按明确的安装目标选初始评审命令，已有配置不自动更换；用于合入后的规则评审、重复评审和措辞判断（BR-2239）、canon finding reconcile 的合并评审（BR-2461），命令由 `canon/config.yaml` 的 `review` 配置；合入后的代码评审也是项目自己配的；canon 仓库发布前的发布评审用同一个 `review` 命令（BR-2411）。
@@ -29,7 +29,7 @@ title: 架构总览
 **协调数据库 `state.db`**
 - 职责：多个会话同时工作时的共享状态：认领、派发快照（`delegations`，固定设计负责人、版本、契约和接受者，`take` 之后记下派发结束的时间；历史在事件表中）、设计请求（`design_requests`，属于变更，跟着设计负责人走）、合入队列、负责人标的优先合入（`canon backlog urgent`）、变更的档位（`priorities`，`canon priority set` 写）、交接记录、留给人的问题、编号、端口、事件表（每次写入和拒绝，每条记下写它的 canon 构建提交，源码运行记 `dev`，BR-2475）、后台部件的登记、排队的合入后评审（`landed_reviews`）、未处理的评审意见（`review_findings`，含 reconcile 互记的 `question` 列，见合入后的命令和评审）、挑选命令回答的缓存（`related_picks`，BR-2444）。
 - 数据：`<git 公共目录>/canon/state.db`（SQLite），本机所有 worktree 共用，不提交、不跨机器。知识（规则、决策）不放这里。
-- 代码：`src/work`（`db.ts`、`workspace.ts`），各子领域读写自己的表；`src/work/humans`（留给人的问题）、`src/work/stats`（从事件表算统计，`canon stats`、`canon events`、`canon usage`）。
+- 代码：`src/work`（`db.ts`、`workspace.ts`），各子领域读写自己的表；`src/work/humans`（留给人的问题；负责人消息的收件箱 `inbox.ts`，协调数据库的 `owner_messages` 表，D-178）、`src/work/stats`（从事件表算统计，`canon stats`、`canon events`、`canon usage`）。
 - 决策：D-6、D-11、D-18、D-33、D-41、D-45、D-47、D-73、D-116。
 
 **主 checkout 与工作 worktree**
@@ -55,7 +55,7 @@ title: 架构总览
 
 **装进项目的 hook、skill 和 git 守卫**
 
-- 职责：Claude Code 和 Codex 的原生 hook（会话开始跑 `canon brief`；每次 Bash 前快照、检查项目 `heavy_commands` 列出的重命令在负载超限时有没有走 `canon heavy run`（`canon work check-as` 同一个 hook，`src/work/verify/heavy-hook.ts`，只看命令文字，BR-2631）、检查 `canon work` 和 `canon chore` 的认领命令带不带 `--as`，子 agent 的 `take` 和 `unstall` 一律拒绝（`canon work check-as`，只拒绝、不改写，BR-2340；没有 `agent_id`、会话进程上面还有 `claude` 进程、或环境里有 `CLAUDE_DELEGATE_CHILD=1` 的 Claude Code worker 会话按子 agent 要求自己的 `--as`，BR-2468、D-111、D-114；派发方设了 `CANON_SUBAGENT=<worker 名>` 的 worker 按这个名字记成子 agent，不用自己带 `--as`，BR-2495、D-125）；提问工具之后记录回答；Claude 的 Write、Edit、MultiEdit 或 Codex 的 apply_patch 之后提示改动的规则或决策在新行里复述了别的规则，并列出和它最相关的几份文档，`canon restatements --hook`，不调模型，D-84、D-90）、两端的 canon 技能入口、git 的 `reference-transaction` hook（main 只能由共享合入流水线移动，`canon work land` 和 `canon chore land` 跟随的是同一个后台合入；新建文档的命令也问 `githook.ts` 当前签出是不是受守卫的 main，是就拒绝，BR-2409）。
+- 职责：Claude Code 和 Codex 的原生 hook（会话开始跑 `canon brief`；每次 Bash 前快照、检查项目 `heavy_commands` 列出的重命令在负载超限时有没有走 `canon heavy run`（`canon work check-as` 同一个 hook，`src/work/verify/heavy-hook.ts`，只看命令文字，BR-2631）、检查 `canon work` 和 `canon chore` 的认领命令带不带 `--as`，子 agent 的 `take` 和 `unstall` 一律拒绝（`canon work check-as`，只拒绝、不改写，BR-2340；没有 `agent_id`、会话进程上面还有 `claude` 进程、或环境里有 `CLAUDE_DELEGATE_CHILD=1` 的 Claude Code worker 会话按子 agent 要求自己的 `--as`，BR-2468、D-111、D-114；派发方设了 `CANON_SUBAGENT=<worker 名>` 的 worker 按这个名字记成子 agent，不用自己带 `--as`，BR-2495、D-125）；提问工具之后记录回答；负责人在主会话里每发一条消息时把它记进收件箱（`canon owner record --hook`，UserPromptSubmit，不挡消息，D-178）；Claude 的 Write、Edit、MultiEdit 或 Codex 的 apply_patch 之后提示改动的规则或决策在新行里复述了别的规则，并列出和它最相关的几份文档，`canon restatements --hook`，不调模型，D-84、D-90）、两端的 canon 技能入口、git 的 `reference-transaction` hook（main 只能由共享合入流水线移动，`canon work land` 和 `canon chore land` 跟随的是同一个后台合入；新建文档的命令也问 `githook.ts` 当前签出是不是受守卫的 main，是就拒绝，BR-2409）。
 - 数据：Claude 的 `.claude/settings.json`、`.claude/skills/`；Codex 的 `.codex/hooks.json`、`.agents/skills/` 及有效根 AGENTS 文件的管理段；git hook 目录里的守卫文件。canon 自己仓库的 .agents/skills 是随源码提交的源头链接，不由安装器创建；Codex 的线程亲缘存在共享事件表（D-101）。skill 的来源是 canon 自己仓库的 `.claude/skills`，canon 的常驻规则 `.claude/rules/canon-*.md` 随 Claude 目标一起装进项目的 `.claude/rules/`，单独一份清单（BR-2651、D-167）；编译好的 `dist/canon` 先用和它一起发布的 `dist/skills`，npm 包用包里的，`CANON_SKILLS_SOURCE` 可以另指（BR-2082、BR-2412）。`canon init` 和 `canon update` 还写只有标题的 `canon/architecture.md`（已有的不覆盖），以及 `canon/config.yaml` 里缺少的 `links_since`（main 当时的提交，已有的不改，BR-2032、BR-2452）。
 - 代码：`src/install`（`init`、`install`、`update`、`uninstall`、`githook.ts`）。
 - 决策：D-9、D-10、D-16、D-36、D-46、D-53、D-62、D-65、D-84、D-101、D-167。

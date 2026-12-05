@@ -58,7 +58,7 @@ function gh(cwd: string, ...args: string[]): Result<string> {
 }
 
 /**
- * Whether issue `n` exists, open or closed, in the repository gh resolves from `cwd` (BR-OWNER-RESOLVE). Not found only when gh
+ * Whether issue `n` exists, open or closed, in the repository gh resolves from `cwd` (BR-2693). Not found only when gh
  * answers that it cannot resolve the number; a missing gh or any other failure is an environment error with gh's message.
  */
 export function issueExists(cwd: string, n: number): Result<void> {

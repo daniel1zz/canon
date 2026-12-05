@@ -245,7 +245,7 @@ CREATE TABLE IF NOT EXISTS goals (
   marker      TEXT,                    -- main, the worktree's HEAD and its status when last held (BR-2519)
   stalls      INTEGER NOT NULL DEFAULT 0
 );
--- The owner inbox (BR-OWNER-RECORD, BR-OWNER-RESOLVE, D-178): each message the owner sent in a main session, kept only here, and where it was pointed.
+-- The owner inbox (BR-2692, BR-2693, D-178): each message the owner sent in a main session, kept only here, and where it was pointed.
 CREATE TABLE IF NOT EXISTS owner_messages (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   at          TEXT NOT NULL,
