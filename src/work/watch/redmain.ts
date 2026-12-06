@@ -102,6 +102,23 @@ export function fixLandedIn(ws: Workspace, sha: string): boolean {
   });
 }
 
+/**
+ * The commit the fix change on the record landed as, when it is on main and `sha` does not contain it: the fix came after
+ * the failure on `sha` (BR-2535, BR-2221); undefined otherwise.
+ */
+export function fixLandedAfter(ws: Workspace, sha: string): { change: string; landed: string } | undefined {
+  const change = redMain(ws.db)?.change;
+  if (!change) return undefined;
+  const rows = ws.db.db.query<{ detail: string }, [string]>("SELECT detail FROM events WHERE kind = 'land.ok' AND subject = ? ORDER BY id DESC").all(change);
+  for (const r of rows) {
+    const landed = (JSON.parse(r.detail) as { sha?: unknown }).sha;
+    if (typeof landed !== "string") continue;
+    if (git(ws.primary, "merge-base", "--is-ancestor", landed, sha).ok) continue;
+    if (git(ws.primary, "merge-base", "--is-ancestor", landed, `refs/heads/${ws.config.main}`).ok) return { change, landed };
+  }
+  return undefined;
+}
+
 /** A dropped fix change no longer fixes main, so another session may open one (BR-2221). */
 export function clearFixChange(db: CoordDb, change: string): void {
   db.db.query("UPDATE red_main SET change = NULL, fix_pid = NULL, fix_start = NULL WHERE change = ?").run(change);

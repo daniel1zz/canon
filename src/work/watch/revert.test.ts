@@ -120,6 +120,95 @@ test("BR-2535 BR-2536: a fix landing while the old failure is being probed prese
   expect(sh(root, "rev-parse", GREEN_REF)).toBe(fixed);
 });
 
+describe("BR-2535: the bisection reads main again before every probe and before reverting (C-854)", () => {
+  /** A repo whose test file holds the first probe (run in a revert-* worktree) until `go`, with three landings, the middle one breaking the value. */
+  async function holding() {
+    const control = mkdtempSync(join(tmpdir(), "canon-bisect-"));
+    roots.push(control);
+    const started = join(control, "started"), go = join(control, "go");
+    const root = await repo(`case "$PWD" in *revert-*) touch ${started}; while [ ! -e ${go} ]; do sleep 0.05; done;; esac\ngrep -q good value.txt\n`);
+    await landing(root, "Add notes", { "notes.txt": "n\n" });
+    const bad = await landing(root, "Break the value", { "value.txt": "bad\n" });
+    await landing(root, "Add more notes", { "more.txt": "m\n" });
+    const failing = sh(root, "rev-parse", "main");
+    const running = watch(ws(root), quiet, { now: true });
+    for (let i = 0; i < 2400 && !existsSync(started); i++) await Bun.sleep(25);
+    expect(existsSync(started)).toBe(true);
+    return { root, bad, failing, running, release: () => writeFileSync(go, "") };
+  }
+  const probes = (root: string) => readFileSync(events(root, "floor.fail")[0]!.detail.log, "utf8").split("\n").filter((l) => l.startsWith("canon: probing "));
+
+  test("BR-2535 BR-2221: a fix-main change landing while the first probe runs stops the bisection before the next probe: recorded as recovered, nothing reverted, no later landing probed", async () => {
+    const h = await holding();
+    try {
+      const fix = startFixMain(ws(h.root, "agent:fixer"), quiet);
+      if (!fix.ok) throw new Error(fix.error.message);
+      // reason: the fix change's body is filled as a session would, so the landing's document checks pass (BR-2624)
+      const dir = join(fix.value.worktree, "canon/changes");
+      const file = join(dir, readdirSync(dir).find((n) => n.startsWith(`${fix.value.change}-`) || n === `${fix.value.change}.md`)!);
+      const text = readFileSync(file, "utf8");
+      writeFileSync(file, `${text.slice(0, text.indexOf("---\n", 4) + 4)}\n## 为什么\n\nmain 没通过。\n\n## 要改什么\n\n修好 value。\n\n## 教训\n\n无。\n\n## 任务\n\n- [ ] 修好\n`);
+      writeFileSync(join(fix.value.worktree, "value.txt"), "good\n");
+      sh(fix.value.worktree, "commit", "-qam", "fix the value");
+      const out = await land(ws(fix.value.worktree, "agent:fixer"), { finish: true, timeoutMs: 60_000 }, quiet);
+      expect(out.kind === "landed" ? "landed" : JSON.stringify(out).slice(0, 1500)).toBe("landed");
+      const fixed = sh(h.root, "rev-parse", "main");
+      h.release();
+      expect((await h.running).ok).toBe(true);
+      expect(events(h.root, "revert.fixed").map((e) => [e.detail.failed_on, e.detail.sha, e.detail.why])).toEqual([[h.failing, fixed, expect.stringContaining(`the fix change ${fix.value.change} landed`)]]);
+      expect([events(h.root, "revert.locate"), events(h.root, "revert.start"), events(h.root, "land.revert"), events(h.root, "revert.skip")]).toEqual([[], [], [], []]);
+      // only the probe of the last green commit ran
+      expect(probes(h.root)).toEqual([expect.stringContaining("the last green commit")]);
+      expect(changeFile(h.root, "main", h.bad)).toMatch(/^status: done$/m);
+      // the watcher then tests main's latest commit, which passes
+      expect(sh(h.root, "rev-parse", GREEN_REF)).toBe(fixed);
+    } finally {
+      h.release();
+      await h.running;
+    }
+  });
+
+  test("BR-2535: main moving past the failure with a later commit's floor passed stops the bisection before the next probe, recorded as recovered with that commit", async () => {
+    const h = await holding();
+    try {
+      writeFileSync(join(h.root, "value.txt"), "good\n");
+      sh(h.root, "commit", "-qam", "fix on latest main");
+      const passed = sh(h.root, "rev-parse", "main");
+      // as a background floor that passed on it records
+      ws(h.root, "agent:other").db.event("agent:other", "floor.pass", null, { sha: passed, log: "elsewhere.log", exit: 0 });
+      h.release();
+      expect((await h.running).ok).toBe(true);
+      expect(events(h.root, "revert.fixed").map((e) => [e.detail.failed_on, e.detail.sha, e.detail.why])).toEqual([[h.failing, passed, expect.stringContaining("passed the background floor")]]);
+      expect([events(h.root, "revert.locate"), events(h.root, "revert.start"), events(h.root, "land.revert")]).toEqual([[], [], []]);
+      expect(probes(h.root)).toEqual([expect.stringContaining("the last green commit")]);
+      expect(sh(h.root, "rev-parse", "main")).toBe(passed);
+    } finally {
+      h.release();
+      await h.running;
+    }
+  });
+
+  test("BR-2535: main moving past the failure with no floor result yet keeps the bisection going, with no extra full run, and the landing is found and reverted", async () => {
+    const h = await holding();
+    try {
+      writeFileSync(join(h.root, "other.txt"), "o\n");
+      sh(h.root, "add", "-A");
+      sh(h.root, "commit", "-qm", "unrelated commit on main");
+      h.release();
+      expect((await h.running).ok).toBe(true);
+      expect(events(h.root, "revert.fixed")).toEqual([]);
+      expect(events(h.root, "land.revert").map((e) => e.subject)).toEqual([h.bad]);
+      expect(probes(h.root).length).toBeGreaterThan(1);
+      // the only floor result before the revert is the failure itself
+      expect(events(h.root, "floor.fail").map((e) => e.detail.sha)).toEqual([h.failing]);
+      expect(sh(h.root, "show", "main:value.txt")).toBe("good");
+    } finally {
+      h.release();
+      await h.running;
+    }
+  });
+});
+
 describe("the background floor after a failure", () => {
   test("BR-2534: a disk-full floor records one environment failure, leaves no flaky files and retests the commit after recovery", async () => {
     const dir = mkdtempSync(join(tmpdir(), "canon-disk-full-"));

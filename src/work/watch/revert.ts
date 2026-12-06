@@ -12,7 +12,7 @@ import { commandFor } from "../verify/command-for.ts";
 import { moveMain } from "../land/finish/finish.ts";
 import { pushMain } from "../remote/remote.ts";
 import type { Say, Workspace } from "../workspace.ts";
-import { redMain } from "./redmain.ts";
+import { fixLandedAfter, redMain } from "./redmain.ts";
 import { runLogged, shellQuote } from "./run.ts";
 import { canonCommand } from "./watch.ts";
 import { REVERT_TRAILER } from "../../kernel/revert-trailer.ts";
@@ -45,6 +45,34 @@ export interface Failure {
 type Outcome = { kind: "fixed"; sha: string } | { kind: "reverted"; subject: string; revert: string; branch: string | null } | { kind: "skipped"; reason: string };
 
 const skip = (reason: string): Outcome => ({ kind: "skipped", reason });
+
+/** Main recovered on its own while the failure was being located or reverted: the commit to record and why (BR-2535). */
+interface Recovery {
+  readonly recovered: string;
+  readonly why: string;
+}
+
+/**
+ * Whether main recovered from the failure on `f.sha` without the automatic revert (BR-2535): the fix change on the
+ * failing-main record (BR-2221) landed after `f.sha`, or a later commit on top of `f.sha` passed the background floor
+ * (`floor.pass`). Read again before every probe and before main is moved; main merely moving runs nothing extra.
+ */
+function recoveredSince(ws: Workspace, f: Pick<Failure, "sha">): Recovery | undefined {
+  const fix = fixLandedAfter(ws, f.sha);
+  if (fix) {
+    const tip = git(ws.primary, "rev-parse", `refs/heads/${ws.config.main}`);
+    return { recovered: tip.ok ? tip.value : fix.landed, why: `the fix change ${fix.change} landed (${fix.landed.slice(0, 9)}) after ${f.sha.slice(0, 9)} failed` };
+  }
+  // reason: only results recorded after this failure can be later commits; older passes are its ancestors
+  const failed = ws.db.db.query<{ id: number | null }, [string]>("SELECT MAX(id) AS id FROM events WHERE kind = 'floor.fail' AND json_extract(detail, '$.sha') = ?").get(f.sha)?.id ?? 0;
+  const passes = ws.db.db.query<{ detail: string }, [number]>("SELECT detail FROM events WHERE kind = 'floor.pass' AND id > ? ORDER BY id DESC").all(failed);
+  for (const p of passes) {
+    const sha = (JSON.parse(p.detail) as { sha?: unknown }).sha;
+    if (typeof sha !== "string" || sha === f.sha) continue;
+    if (git(ws.primary, "merge-base", "--is-ancestor", f.sha, sha).ok) return { recovered: sha, why: `${sha.slice(0, 9)}, after ${f.sha.slice(0, 9)} on ${ws.config.main}, passed the background floor` };
+  }
+  return undefined;
+}
 
 /** The landings on main's first-parent chain after `green` up to `tip`, oldest first, that recorded their base (BR-2535). */
 export function landingsBetween(ws: Workspace, green: string, tip: string): Landing[] {
@@ -143,7 +171,7 @@ async function probe(ws: Workspace, f: Failure, sha: string, what: string): Prom
 }
 
 /** A landing where the probe turns from passing (the one before it, or green) to failing, found by bisection that assumes it keeps failing after; or why there is none (BR-2535). */
-export async function locate(ws: Workspace, f: Failure): Promise<Landing | string> {
+export async function locate(ws: Workspace, f: Failure): Promise<Landing | string | Recovery> {
   const red = redMain(ws.db);
   const green = red?.green ?? null;
   if (!green) return "no commit has passed the background floor (no refs/canon/green)";
@@ -151,13 +179,21 @@ export async function locate(ws: Workspace, f: Failure): Promise<Landing | strin
   if (revertedSince(ws, red!.since)) return "a landing was already reverted since main began failing";
   const cands = landingsBetween(ws, green, f.sha);
   if (cands.length === 0) return `no landing between ${green.slice(0, 9)} and ${f.sha.slice(0, 9)} recorded its base`;
-  if (!(await probe(ws, f, green, "the last green commit"))) return `the probe fails on the last green commit ${green.slice(0, 9)} too, so it cannot tell landings apart`;
+  // reason: a probe may hold the machine's full-run slot for an hour; main recovering meanwhile ends the search before the next one (BR-2535, C-854)
+  const checked = async (sha: string, what: string): Promise<boolean | Recovery> => recoveredSince(ws, f) ?? (await probe(ws, f, sha, what));
+  const g = await checked(green, "the last green commit");
+  if (typeof g === "object") return g;
+  if (!g) return `the probe fails on the last green commit ${green.slice(0, 9)} too, so it cannot tell landings apart`;
   let lo = -1;
   let hi = cands.length - 1;
-  if (await probe(ws, f, cands[hi]!.sha, cands[hi]!.subject ?? "landing")) return `the probe passes on the last landing ${cands[hi]!.sha.slice(0, 9)} too, so it does not reproduce the failure and cannot tell landings apart`;
+  const last = await checked(cands[hi]!.sha, cands[hi]!.subject ?? "landing");
+  if (typeof last === "object") return last;
+  if (last) return `the probe passes on the last landing ${cands[hi]!.sha.slice(0, 9)} too, so it does not reproduce the failure and cannot tell landings apart`;
   while (hi - lo > 1) {
     const mid = Math.floor((lo + hi) / 2);
-    if (await probe(ws, f, cands[mid]!.sha, cands[mid]!.subject ?? "landing")) lo = mid;
+    const passed = await checked(cands[mid]!.sha, cands[mid]!.subject ?? "landing");
+    if (typeof passed === "object") return passed;
+    if (passed) lo = mid;
     else hi = mid;
   }
   return cands[hi]!;
@@ -208,7 +244,7 @@ async function checkTree(ws: Workspace, dir: string, f: Failure): Promise<string
 }
 
 /** Steps 2 to 4 of BR-2536 once, on main as it is now. */
-async function revertOnce(ws: Workspace, say: Say, f: Failure, l: Landing & { subject: string }): Promise<{ moved: string } | { fixed: string } | { again: true } | { reason: string }> {
+async function revertOnce(ws: Workspace, say: Say, f: Failure, l: Landing & { subject: string }): Promise<{ moved: string } | { fixed: string } | { again: true } | { reason: string } | Recovery> {
   const main = ws.config.main;
   const m = git(ws.primary, "rev-parse", "--verify", `refs/heads/${main}^{commit}`);
   if (!m.ok) return { reason: `cannot read ${main}: ${m.error.message}` };
@@ -230,6 +266,9 @@ async function revertOnce(ws: Workspace, say: Say, f: Failure, l: Landing & { su
     if (failed) return { reason: failed };
     const r = git(dir, "rev-parse", "HEAD");
     if (!r.ok) return { reason: r.error.message };
+    // reason: checking the reverted tree may run the whole floor; main recovering meanwhile means nothing is reverted (BR-2535, C-854)
+    const back = recoveredSince(ws, f);
+    if (back) return back;
     ws.db.event(ws.actor, "revert.start", l.subject, { landing: l.sha, revert: r.value, failed_on: f.sha, files: f.files, log: f.log });
     const moved = moveMain(ws, m.value, r.value);
     if (moved === "moved") {
@@ -282,6 +321,8 @@ export async function revertBad(ws: Workspace, say: Say, f: Failure): Promise<Ou
 }
 
 async function locateAndRevert(ws: Workspace, say: Say, f: Failure): Promise<Outcome> {
+  const early = recoveredSince(ws, f);
+  if (early) return recovered(ws, say, f, early.recovered, early.why);
   const tip = git(ws.primary, "rev-parse", `refs/heads/${ws.config.main}`);
   if (tip.ok && tip.value !== f.sha && await probe(ws, f, tip.value, "current main")) {
     const now = git(ws.primary, "rev-parse", `refs/heads/${ws.config.main}`);
@@ -289,6 +330,7 @@ async function locateAndRevert(ws: Workspace, say: Say, f: Failure): Promise<Out
   }
   const found = await locate(ws, f);
   if (typeof found === "string") return skipped(ws, say, f, found);
+  if ("recovered" in found) return recovered(ws, say, f, found.recovered, found.why);
   // reason: the landing found is recorded whether or not it can be reverted, so landing knows which lanes it occupied (BR-2535, BR-2677)
   ws.db.event(ws.actor, "revert.locate", found.subject, { landing: found.sha, base: found.base, failed_on: f.sha, log: f.log });
   if (!found.subject || found.subject.startsWith("chore-")) return skipped(ws, say, f, `the landing ${found.sha.slice(0, 9)} is a chore, with no change to send back`);
@@ -297,7 +339,10 @@ async function locateAndRevert(ws: Workspace, say: Say, f: Failure): Promise<Out
   if (doors.size > 0) return skipped(ws, say, f, `${found.subject} touched ${[...doors.keys()].join(", ")} (design_signals), which a revert of its code cannot undo`);
   const l = { ...found, subject: found.subject };
   for (let i = 0; i < 3; i++) {
+    const before = recoveredSince(ws, f);
+    if (before) return recovered(ws, say, f, before.recovered, before.why);
     const r = await revertOnce(ws, say, f, l);
+    if ("recovered" in r) return recovered(ws, say, f, r.recovered, r.why);
     if ("fixed" in r) return recovered(ws, say, f, r.fixed);
     if ("reason" in r) return skipped(ws, say, f, r.reason);
     if ("moved" in r) {
@@ -309,9 +354,11 @@ async function locateAndRevert(ws: Workspace, say: Say, f: Failure): Promise<Out
   return skipped(ws, say, f, `${ws.config.main} kept moving while the revert of ${l.subject} was checked`);
 }
 
-function recovered(ws: Workspace, say: Say, f: Failure, sha: string): Outcome {
-  ws.db.event(ws.actor, "revert.fixed", null, { failed_on: f.sha, sha, files: f.files, log: f.log });
-  say(`floor watch: the original failure passes on current main ${sha.slice(0, 9)}; testing its full floor next`);
+/** Main recovered: nothing is reverted and nothing more probed; the watcher tests main's latest commit next (BR-2535). `why` is set when it was seen without a probe. */
+function recovered(ws: Workspace, say: Say, f: Failure, sha: string, why?: string): Outcome {
+  if (why) writeSync(f.fd, `canon: not reverted, main recovered: ${why}\n`);
+  ws.db.event(ws.actor, "revert.fixed", null, { failed_on: f.sha, sha, files: f.files, log: f.log, ...(why ? { why } : {}) });
+  say(why ? `floor watch: main recovered from the failure on ${f.sha.slice(0, 9)} (${why}); stopped locating it, nothing reverted` : `floor watch: the original failure passes on current main ${sha.slice(0, 9)}; testing its full floor next`);
   return { kind: "fixed", sha };
 }
 
