@@ -169,7 +169,7 @@ describe("canon uninstall", () => {
     expect(existsSync(guard(other))).toBe(false);
   });
 
-  test("BR-2280: work still claimed in a clone that synced past the uninstall stops the cleanup with exit 5 and keeps canon's state (#105)", () => {
+  test("BR-2280 BR-2277: work still claimed in a clone that synced past the uninstall stops the cleanup with exit 5 and keeps canon's state, through the cleanup's own check, not BR-2277's (#105)", () => {
     const { root, env, remote } = project();
     const other = mkdtempSync(join(tmpdir(), "canon-uninstall-clone-"));
     run(other, "clone", "-q", remote, ".");
@@ -180,6 +180,9 @@ describe("canon uninstall", () => {
     const r = canon(other, env, "uninstall");
     expect(r.code).toBe(5);
     expect(r.err).toContain("C-1");
+    // reason: main has no canon/config.yaml any more, so BR-2277's check before changing main does not run; BR-2280's does
+    expect(r.err).toContain("work is still in this clone");
+    expect(r.err).not.toContain("work is still in flight");
     expect(existsSync(join(other, ".git", "canon", "state.db"))).toBe(true);
     expect(canon(other, env, "uninstall").code).toBe(5);
   });
