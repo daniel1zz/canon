@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { CoordDb } from "../../db.ts";
 import { batchCandidates, enqueue, failIfActive, finishEntry, joinBatch, landBatched, leaveBatch, lockBatch, QUEUE_STALE_MS, settleLocked, tryTurn, unlockBatch, type Priority } from "./queue.ts";
 import { selfProcess } from "../../claims/liveness.ts";
+import { waitPollMs } from "./queue.ts";
 import { spawns } from "../../testkit.ts";
 
 function db(): CoordDb {
@@ -307,4 +308,12 @@ describe("jumping the landing queue", () => {
     expect(batchCandidates(d, lead, 1, QUEUE_STALE_MS, urgent("C-3")).map((c) => c.id)).toEqual([m2]);
     expect(batchCandidates(d, lead, 2, QUEUE_STALE_MS, urgent()).map((c) => c.id)).toEqual([m1, m2]);
   });
+});
+
+test("BR-2044: the waiting interval is the smaller of 2 s and a third of the stale time, never under 50 ms", () => {
+  expect(waitPollMs(10 * 60_000)).toBe(2_000);
+  expect(waitPollMs(3_000)).toBe(1_000);
+  expect(waitPollMs(600)).toBe(200);
+  expect(waitPollMs(120)).toBe(50);
+  expect(waitPollMs(1)).toBe(50);
 });
