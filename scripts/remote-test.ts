@@ -12,10 +12,15 @@
 // its dependencies once per package.json and bun.lock, under ~/.cache/canon-remote/; there each file runs through the
 // same scripts/test.sh with no remote hosts, so the timeout, TMPDIR and git config are the ones used here. A file whose
 // remote run fails (ssh, preparing the tree) runs here instead; that is said, and is not a test failure.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+//
+// The published canon on PATH here goes along too (C-837): the program `canon` ends up running (followed through a
+// launcher script) and the skills beside it, once per content, under ~/.cache/canon-remote/canon/, first on the
+// remote PATH. No canon here, none provided there. A canon that cannot be followed runs every file here; a native one
+// built for another system than the host's (uname -sm) keeps that host out. Either is said.
+import { accessSync, chmodSync, closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 
 const TEST_SH = join(import.meta.dir, "test.sh");
 // reason: BatchMode so a host that wants a password fails instead of waiting for a prompt nobody answers (BR-2689);
@@ -177,6 +182,129 @@ function release(path: string) {
   }
 }
 
+// ---- the published canon on PATH, carried to every host (C-837) ----
+
+type Canon = { program: string; kind: "native" | "js" };
+/** What a host needs to give its runs this machine's canon: the content key, its tar, and this machine's `uname -sm` for a native program. */
+type CanonCopy = { hash: string; tar: string; native: string | undefined };
+
+// reason: ELF, and Mach-O 32/64-bit in both byte orders and universal; such a file runs only on a matching system (C-837)
+const NATIVE_MAGIC = ["7f454c46", "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe"];
+
+function onPath(name: string, path: string | undefined): string | undefined {
+  for (const d of (path ?? "").split(":")) {
+    if (d === "") continue;
+    const p = join(d, name);
+    try {
+      if (!statSync(p).isFile()) continue;
+      accessSync(p, constants.X_OK);
+      return p;
+    } catch {
+      // not there, or not executable
+    }
+  }
+  return undefined;
+}
+
+function head(path: string, n: number): Buffer {
+  const fd = openSync(path, "r");
+  try {
+    const b = Buffer.alloc(n);
+    return b.subarray(0, readSync(fd, b, 0, n, 0));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The command line the sh launcher at `path` ends up exec-ing (with `marker` as its arguments), or why it cannot be told. */
+function launched(path: string, shell: string, marker: string): string[] | string {
+  // reason: running the launcher with every `exec` replaced by a function that prints its arguments picks the branch
+  // it would really take (a launcher tests things like a symlink to choose), where reading its exec lines cannot (C-837)
+  const text = readFileSync(path, "utf8").replace(/(^|[\s;&|(])exec(?=[ \t])/gm, "$1__canon_exec");
+  const script = `__canon_exec() { printf '%s\\0' "$@"; exit 0; }\n${text}`;
+  const r = Bun.spawnSync([shell, "-c", script, path, marker], { env: childEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+  const argv = r.stdout.toString().split("\0").slice(0, -1);
+  if (r.exitCode !== 0 || argv.length === 0) return `running it with exec replaced exited ${r.exitCode ?? "on a signal"} without naming a program${r.stderr.toString().trim() ? `: ${lastLine(r.stderr.toString())}` : ""}`;
+  return argv;
+}
+
+/** The program the canon at `path` runs: itself when it is one, followed through sh launchers; or why it cannot be told. */
+function follow(path: string, depth: number): Canon | string {
+  const real = realpathSync(path);
+  const start = head(real, 256);
+  if (NATIVE_MAGIC.includes(start.subarray(0, 4).toString("hex"))) return { program: real, kind: "native" };
+  if (start.subarray(0, 2).toString() !== "#!") return `${real} is neither an executable this script knows (ELF, Mach-O) nor a script`;
+  const words = start.toString("utf8").split("\n")[0]!.slice(2).trim().split(/\s+/);
+  const interpreter = basename(words[0] ?? "") === "env" ? words.slice(1).find((w) => !w.startsWith("-")) : words[0];
+  const name = basename(interpreter ?? "");
+  if (name === "bun") return { program: real, kind: "js" };
+  if (!["sh", "bash", "dash"].includes(name)) return `${real} is a script for ${interpreter}, which this script cannot follow`;
+  if (depth >= 3) return `${real} is the fourth launcher in a row`;
+  const marker = `canon-resolve-${randomBytes(8).toString("hex")}`;
+  const argv = launched(real, words[0] === "/usr/bin/env" || basename(words[0] ?? "") === "env" ? name : words[0]!, marker);
+  if (typeof argv === "string") return `the launcher ${real}: ${argv}`;
+  const prefix = argv.slice(0, -1);
+  if (argv.at(-1) !== marker || prefix.includes(marker)) return `the launcher ${real} does not hand its arguments on as the last ones: it runs ${argv.join(" ")}`;
+  const at = (p: string) => (p.includes("/") ? resolve(p) : onPath(p, childEnv["PATH"]));
+  if (prefix.length === 1) {
+    const next = at(prefix[0]!);
+    return next ? follow(next, depth + 1) : `the launcher ${real} runs ${prefix[0]}, which is not found`;
+  }
+  if (prefix.length === 2 && basename(prefix[0]!) === "bun" && /\.[cm]?js$/.test(prefix[1]!) && existsSync(resolve(prefix[1]!))) return { program: realpathSync(resolve(prefix[1]!)), kind: "js" };
+  return `the launcher ${real} runs \`${prefix.join(" ")}\`, which this script cannot carry to a remote host`;
+}
+
+/** The files of `dir`, by path, sorted, as one hash. */
+function hashDir(dir: string): string {
+  const h = createHash("sha256");
+  const walk = (rel: string) => {
+    for (const e of readdirSync(join(dir, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const p = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(p);
+      else h.update(`${p}\0${statSync(join(dir, p)).mode & 0o111 ? "x" : "-"}\0`).update(readFileSync(join(dir, p))).update("\0");
+    }
+  };
+  walk("");
+  return h.digest("hex").slice(0, 32);
+}
+
+/** The canon on PATH here as a copy for the hosts; undefined when PATH has none, a reason when it cannot be carried. */
+function canonCopy(scratch: string): CanonCopy | undefined | string {
+  const found = onPath("canon", childEnv["PATH"]);
+  if (!found) return undefined;
+  const c = follow(found, 0);
+  if (typeof c === "string") return `cannot tell which program the canon on PATH here (${found}) runs: ${c}`;
+  const dir = join(scratch, "canon");
+  mkdirSync(dir);
+  if (c.kind === "native") {
+    copyFileSync(c.program, join(dir, "canon"));
+  } else {
+    copyFileSync(c.program, join(dir, "canon.js"));
+    // reason: the host's own bun runs it, the one the remote run puts on PATH (C-837)
+    writeFileSync(join(dir, "canon"), `#!/bin/sh\nexec bun "$(dirname "$0")/canon.js" "$@"\n`);
+  }
+  chmodSync(join(dir, "canon"), 0o755);
+  // reason: a published canon finds its skills in the skills directory beside its program, where scripts/release.ts
+  // publishes them (BR-2412, C-837)
+  const skills = join(dirname(c.program), "skills");
+  if (existsSync(skills)) cpSync(skills, join(dir, "skills"), { recursive: true, dereference: true });
+  const tar = join(scratch, "canon.tar");
+  // reason: COPYFILE_DISABLE keeps macOS tar from adding ._ files for extended attributes
+  const t = Bun.spawnSync(["tar", "-cf", tar, "-C", dir, "."], { env: { ...process.env, COPYFILE_DISABLE: "1" }, stdout: "pipe", stderr: "pipe" });
+  if (t.exitCode !== 0) throw new Error(`tar of the canon copy failed: ${t.stderr.toString().trim()}`);
+  let native: string | undefined;
+  if (c.kind === "native") {
+    const u = Bun.spawnSync(["uname", "-sm"], { stdout: "pipe", stderr: "pipe" });
+    if (u.exitCode !== 0) throw new Error(`uname -sm failed: ${u.stderr.toString().trim()}`);
+    native = u.stdout.toString().trim();
+  }
+  say(`the canon on PATH here (${found}) runs ${c.kind === "native" ? c.program : `bun ${c.program}`}; remote runs get a copy`);
+  return { hash: hashDir(dir), tar, native };
+}
+
+/** The copy remote runs put first on PATH; undefined when PATH here has no canon. Set by main before any run. */
+let canon: CanonCopy | undefined;
+
 // ---- the tree under test, prepared once per host ----
 
 let keysCache: { tree: string; deps: string } | undefined;
@@ -199,15 +327,14 @@ function keys(scratch: string): { tree: string; deps: string } {
 }
 
 const CHECK = `t="$HOME/.cache/canon-remote/trees/$1"
-if [ -f "$t/.canon-ready" ]; then touch "$t/.canon-ready"; echo have; else echo need; fi`;
+if [ -f "$t/.canon-ready" ]; then touch "$t/.canon-ready"; echo have; else echo need; fi
+c="$HOME/.cache/canon-remote/canon/$2"
+if [ "$2" = - ]; then echo -; elif [ -f "$c/.canon-ready" ]; then touch "$c/.canon-ready"; echo have; else echo need; fi
+uname -sm`;
 
 // reason: one lock per host so two coordinators never unpack or install into the same place at once; a lock whose
 // process is gone is void, like the slots here (C-831)
-const PREPARE = `set -eu
-b="$HOME/.cache/canon-remote"; k=$1; h=$2
-mkdir -p "$b/trees" "$b/deps" "$b/tmp"
-PATH="$HOME/.bun/bin:$PATH"; export PATH
-l="$b/lock"; n=0
+const LOCK = `l="$b/lock"; n=0
 while ! mkdir "$l" 2>/dev/null; do
   p=$(cat "$l/pid" 2>/dev/null || true)
   if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -rf "$l"; continue; fi
@@ -217,7 +344,28 @@ while ! mkdir "$l" 2>/dev/null; do
   sleep 1
 done
 echo $$ > "$l/pid"
-trap 'rm -rf "$l"' EXIT
+trap 'rm -rf "$l"' EXIT`;
+
+/** Removes, in directory $1, the entries beyond the newest few not used in the last hour, and parts left over an hour. */
+const PRUNE = `prune() {
+  cd "$1"
+  i=0
+  for r in $(ls -t -- */.canon-ready 2>/dev/null || true); do
+    i=$((i + 1))
+    if [ "$i" -le ${KEEP_TREES} ] || [ -n "$(find "$r" -mmin -60)" ]; then continue; fi
+    rm -rf "\${r%/.canon-ready}"
+  done
+  for x in *.part; do
+    if [ -d "$x" ] && [ -n "$(find "$x" -maxdepth 0 -mmin +60)" ]; then rm -rf "$x"; fi
+  done
+}`;
+
+const PREPARE = `set -eu
+b="$HOME/.cache/canon-remote"; k=$1; h=$2
+mkdir -p "$b/trees" "$b/deps" "$b/tmp" "$b/canon"
+PATH="$HOME/.bun/bin:$PATH"; export PATH
+${LOCK}
+${PRUNE}
 t="$b/trees/$k"
 if [ -f "$t/.canon-ready" ]; then
   cat > /dev/null
@@ -238,16 +386,8 @@ else
   : > "$t.part/.canon-ready"; mv "$t.part" "$t"
 fi
 touch "$t/.canon-ready"
-cd "$b/trees"
-i=0
-for r in $(ls -t -- */.canon-ready 2>/dev/null || true); do
-  i=$((i + 1))
-  if [ "$i" -le ${KEEP_TREES} ] || [ -n "$(find "$r" -mmin -60)" ]; then continue; fi
-  rm -rf "\${r%/.canon-ready}"
-done
-for x in *.part; do
-  if [ -d "$x" ] && [ -n "$(find "$x" -maxdepth 0 -mmin +60)" ]; then rm -rf "$x"; fi
-done
+prune "$b/trees"
+prune "$b/canon"
 cd "$b/deps"
 for x in *; do
   if [ ! -d "$x" ] || [ -n "$(find "$x" -maxdepth 1 -name .canon-ready -mmin -60)" ]; then continue; fi
@@ -258,6 +398,24 @@ for x in *; do
   if [ "$used" = 0 ]; then rm -rf "$x"; fi
 done
 find "$b/tmp" -type f -mmin +60 -exec rm -f {} + 2>/dev/null || true
+echo ready`;
+
+const RECEIVE_CANON = `# receives the canon on PATH here (C-837)
+set -eu
+b="$HOME/.cache/canon-remote"; h=$1
+mkdir -p "$b/canon"
+${LOCK}
+${PRUNE}
+c="$b/canon/$h"
+if [ -f "$c/.canon-ready" ]; then
+  cat > /dev/null
+else
+  rm -rf "$c" "$c.part"; mkdir "$c.part"
+  tar xf - -C "$c.part"
+  : > "$c.part/.canon-ready"; mv "$c.part" "$c"
+fi
+touch "$c/.canon-ready"
+prune "$b/canon"
 echo ready`;
 
 const lastLine = (s: string) => s.trim().split("\n").at(-1) ?? "";
@@ -278,9 +436,15 @@ function prepare(host: string, scratch: string): Promise<string | undefined> {
   if (!p) {
     p = (async () => {
       const k = keys(scratch);
-      const check = await ssh(host, remoteSh(CHECK, [k.tree]));
+      const check = await ssh(host, remoteSh(CHECK, [k.tree, canon?.hash ?? "-"]));
       if (check.code !== 0) return `ssh exited ${check.code}: ${lastLine(check.err)}`;
-      if (check.out.trim() === "have") return undefined;
+      const [tree, copy, uname] = check.out.trim().split("\n").slice(-3).map((l) => l.trim());
+      if (canon?.native !== undefined && uname !== canon.native) return `it is ${uname}, and the canon on PATH here is an executable for ${canon.native}, so its runs could not use the same canon (C-837)`;
+      if (canon && copy === "need") {
+        const r = await ssh(host, remoteSh(RECEIVE_CANON, [canon.hash]), canon.tar);
+        if (r.code !== 0 || lastLine(r.out) !== "ready") return `copying the canon on PATH there failed (exit ${r.code}): ${lastLine(r.err)}`;
+      }
+      if (tree === "have") return undefined;
       const tar = join(scratch, `${k.tree}.tar`);
       if (!existsSync(tar)) git("archive", "--format=tar", "-o", tar, k.tree);
       const r = await ssh(host, remoteSh(PREPARE, [k.tree, k.deps]), tar);
@@ -292,10 +456,12 @@ function prepare(host: string, scratch: string): Promise<string | undefined> {
   return p;
 }
 
-const RUN = `b="$HOME/.cache/canon-remote"; t="$b/trees/$1"; m=$2; shift 2
+const RUN = `b="$HOME/.cache/canon-remote"; t="$b/trees/$1"; m=$2; c=$3; shift 3
 cd "$t" || exit 255
 touch .canon-ready
-PATH="$HOME/.bun/bin:$PATH"; export PATH
+PATH="$HOME/.bun/bin:$PATH"
+if [ "$c" != - ]; then touch "$b/canon/$c/.canon-ready" || exit 255; PATH="$b/canon/$c:$PATH"; fi
+export PATH
 unset CANON_SSHLOGINFILE CANON_REMOTE_HOSTS
 mkdir -p "$b/tmp"; r=$(mktemp "$b/tmp/report.XXXXXX") || exit 255
 sh scripts/test.sh "$@" --reporter=junit --reporter-outfile="$r" </dev/null
@@ -309,7 +475,7 @@ async function runRemoteFile(host: string, file: string, pass: string[], scratch
   // reason: the remote run's stdout carries the test output, then a line no test prints, its exit code and the JUnit
   // report; without that line the run did not finish there, whatever ssh's exit code says (C-831)
   const marker = `canon-remote-${randomBytes(12).toString("hex")}`;
-  const p = Bun.spawn([...SSH, host, remoteSh(RUN, [keys(scratch).tree, marker, file, ...pass])], { env: childEnv, stdin: "ignore", stdout: "pipe", stderr: stream ? "inherit" : "pipe" });
+  const p = Bun.spawn([...SSH, host, remoteSh(RUN, [keys(scratch).tree, marker, canon?.hash ?? "-", file, ...pass])], { env: childEnv, stdin: "ignore", stdout: "pipe", stderr: stream ? "inherit" : "pipe" });
   children.add(p);
   const [out, err] = await Promise.all([new Response(p.stdout).text(), stream ? Promise.resolve("") : new Response(p.stderr as ReadableStream).text()]);
   const sshCode = await p.exited;
@@ -450,6 +616,12 @@ async function main(): Promise<number> {
   }
   const scratch = mkdtempSync(join(tmpdir(), "canon-remote-test."));
   try {
+    const copy = canonCopy(scratch);
+    if (typeof copy === "string") {
+      say(`remote hosts not used: ${copy}`);
+      return (await runHere(args, false)).code;
+    }
+    canon = copy;
     if (o.files.length === 1) return await single(o.files[0]!, o, hosts, args, scratch);
     const files = o.files.length > 0 ? o.files : git("ls-files", "-co", "--exclude-standard").split("\n").filter((f) => TEST_FILE.test(f) && existsSync(f));
     return await queueRun(files, o, local, hosts, scratch);

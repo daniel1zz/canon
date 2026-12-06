@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mergeJunit } from "./remote-test.ts";
@@ -8,6 +9,18 @@ import { mergeJunit } from "./remote-test.ts";
 // remote command here, in a directory standing in for the remote home; a fake bun records where each test file ran.
 
 const HOST = "fakehost";
+
+// reason: the fixture decides whether PATH has a canon (C-837), so the PATH it starts from has none, whatever this
+// machine (or a remote host running this file) has installed
+const isExec = (p: string) => {
+  try {
+    accessSync(p, constants.X_OK);
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
+const PATH_WITHOUT_CANON = (process.env["PATH"] ?? "").split(":").filter((d) => d !== "" && !isExec(join(d, "canon"))).join(":");
 
 function fixture(slots = 2) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "canon-remote-test-")));
@@ -31,6 +44,10 @@ if [ "$1" = test ]; then
   for a in "$@"; do case $a in --reporter-outfile=*) out=\${a#--reporter-outfile=} ;; esac; done
   where=local; case $PWD in "$FAKE_REMOTE_HOME"/*) where=remote ;; esac
   echo "$file $where" >> "$RAN_LOG"
+  c=$(command -v canon || echo none); sum=-; said=-
+  if [ "$c" != none ]; then sum=$(cksum < "$c" | cut -d' ' -f1); fi
+  if [ "$c" != none ] && [ -n "\${FAKE_RUN_CANON:-}" ]; then said=$(canon 2>&1 | tr ' ' _); fi
+  echo "$where $c $sum $said" >> "$CANON_LOG"
   sleep "\${FAKE_TEST_SLEEP:-0}"
   fail=0; case $file in *fail*) fail=1 ;; esac
   if [ -n "$out" ]; then
@@ -49,11 +66,16 @@ exec ${JSON.stringify(process.execPath)} "$@"
 while [ $# -gt 0 ]; do case $1 in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
 echo "$1" >> "$SSH_LOG"
 shift
+echo "$*" >> "$SSH_LOG.commands"
 if [ -n "\${FAKE_SSH_FAIL:-}" ]; then echo "ssh: connect to host: Connection refused" >&2; exit 255; fi
+if [ -n "\${FAKE_REMOTE_UNAME:-}" ]; then PATH="$FAKE_REMOTE_BIN:$PATH"; fi
 cd "$FAKE_REMOTE_HOME" && HOME="$FAKE_REMOTE_HOME" exec sh -c "$*"
 `,
   );
-  for (const f of ["bun", "ssh"]) chmodSync(join(bin, f), 0o755);
+  const remoteBin = join(dir, "remote-bin");
+  mkdirSync(remoteBin);
+  writeFileSync(join(remoteBin, "uname"), '#!/bin/sh\necho "$FAKE_REMOTE_UNAME"\n');
+  for (const f of [join(bin, "bun"), join(bin, "ssh"), join(remoteBin, "uname")]) chmodSync(f, 0o755);
   const git = (...args: string[]) => {
     const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(r.stderr.toString());
@@ -75,7 +97,7 @@ cd "$FAKE_REMOTE_HOME" && HOME="$FAKE_REMOTE_HOME" exec sh -c "$*"
       stderr: "pipe",
       env: {
         ...process.env,
-        PATH: `${bin}:${process.env["PATH"]}`,
+        PATH: `${bin}:${PATH_WITHOUT_CANON}`,
         CANON_SSHLOGINFILE: loginFile,
         CANON_REMOTE_HOSTS: HOST,
         CANON_TEST_TMP_ROOT: root,
@@ -83,6 +105,8 @@ cd "$FAKE_REMOTE_HOME" && HOME="$FAKE_REMOTE_HOME" exec sh -c "$*"
         RAN_LOG: log,
         INSTALL_LOG: installs,
         SSH_LOG: join(dir, "ssh.log"),
+        CANON_LOG: join(dir, "canon.log"),
+        FAKE_REMOTE_BIN: remoteBin,
         ...env,
       },
     });
@@ -90,7 +114,12 @@ cd "$FAKE_REMOTE_HOME" && HOME="$FAKE_REMOTE_HOME" exec sh -c "$*"
   };
   const ran = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
   const slotDir = join(repo, ".git", "canon", "remote", "slots");
-  return { dir, repo, home, loginFile, slotDir, installs, addTests, commit, run, ran };
+  const lines = (f: string) => (existsSync(f) ? readFileSync(f, "utf8").trim().split("\n") : []);
+  /** What each test run found as canon: where it ran, `command -v canon` (or none), its cksum, what it printed. */
+  const canonSeen = () => lines(join(dir, "canon.log")).map((l) => l.split(" "));
+  /** How many times a canon copy was sent to the host. */
+  const canonSent = () => lines(join(dir, "ssh.log.commands")).filter((l) => l.includes("receives the canon on PATH here")).length;
+  return { dir, repo, home, bin, loginFile, slotDir, installs, addTests, commit, run, ran, canonSeen, canonSent };
 }
 
 const filesIn = (xml: string) => [...xml.matchAll(/<testsuite name="([^"]+)"/g)].map((m) => m[1]).sort();
@@ -191,6 +220,110 @@ describe("scripts/test.sh with remote hosts", () => {
     }
     // the fake bun logs only its first file argument: both runs were one bun test given every argument
     expect(f.ran()).toEqual(["t/a.test.ts local", "t/a.test.ts local"]);
+    expect(existsSync(join(f.home, ".cache"))).toBe(false);
+  });
+});
+
+describe("scripts/test.sh with remote hosts and a canon on PATH", () => {
+  const cksum = (p: string) => Bun.spawnSync(["sh", "-c", 'cksum < "$1" | cut -d" " -f1', "sh", p]).stdout.toString().trim();
+  /** A native-looking canon program (ELF magic, never run) with skills beside it, as a release publishes it. */
+  const published = (dir: string) => {
+    const pub = join(dir, "pub");
+    mkdirSync(join(pub, "skills", "canon-x"), { recursive: true });
+    writeFileSync(join(pub, "skills", "canon-x", "SKILL.md"), "a skill\n");
+    writeFileSync(join(pub, "canon"), Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), randomBytes(64)]));
+    chmodSync(join(pub, "canon"), 0o755);
+    return pub;
+  };
+
+  test("C-837: a launcher's canon is first on the remote PATH with the same content and skills, and is sent once", () => {
+    const f = fixture(1);
+    f.addTests("a.test.ts", "b.test.ts");
+    f.commit();
+    const pub = published(f.dir);
+    // a launcher like the installed one: the branch whose test holds runs, the other names a program that is not there
+    const launch = join(f.dir, "launch");
+    mkdirSync(launch);
+    writeFileSync(join(launch, "canon"), `#!/bin/sh\nif [ -d /nonexistent-canon-dir ]; then\n  exec /nonexistent/bun /nonexistent/canon.js "$@"\nfi\nexec ${pub}/canon "$@"\n`);
+    chmodSync(join(launch, "canon"), 0o755);
+    const env = { PATH: `${f.bin}:${launch}:${PATH_WITHOUT_CANON}` };
+    expect(f.run(["t/a.test.ts"], env).code).toBe(0);
+    expect(f.run(["t/b.test.ts"], env).code).toBe(0);
+    expect(f.ran()).toEqual(["t/a.test.ts remote", "t/b.test.ts remote"]);
+    const seen = f.canonSeen();
+    expect(seen).toHaveLength(2);
+    for (const [where, path, sum] of seen) {
+      expect(where).toBe("remote");
+      expect(path).toMatch(new RegExp(`^${f.home}/\\.cache/canon-remote/canon/\\w+/canon$`));
+      expect(sum).toBe(cksum(join(pub, "canon")));
+      expect(readFileSync(join(path!, "..", "skills", "canon-x", "SKILL.md"), "utf8")).toBe("a skill\n");
+    }
+    expect(f.canonSent()).toBe(1);
+    // a whole run here sees the canon PATH has here
+    expect(f.run(["--parallel=1"], { ...env, FAKE_TEST_SLEEP: "0.5" }).code).toBe(0);
+    const here = f.canonSeen().filter(([w]) => w === "local");
+    expect(here.length).toBeGreaterThan(0);
+    for (const [, path] of here) expect(path).toBe(join(launch, "canon"));
+    expect(f.canonSent()).toBe(1);
+  });
+
+  test("C-837: a canon run as \`bun <file>.js\` goes as that file, run there by the host's bun", () => {
+    const f = fixture(1);
+    f.addTests("a.test.ts");
+    f.commit();
+    const js = join(f.dir, "dist", "canon.js");
+    mkdirSync(join(f.dir, "dist"));
+    writeFileSync(js, 'console.log("js canon ran");\n');
+    const launch = join(f.dir, "launch");
+    mkdirSync(launch);
+    writeFileSync(join(launch, "canon"), `#!/bin/sh\nexec ${f.bin}/bun ${js} "$@"\n`);
+    chmodSync(join(launch, "canon"), 0o755);
+    const r = f.run(["t/a.test.ts"], { PATH: `${f.bin}:${launch}:${PATH_WITHOUT_CANON}`, FAKE_RUN_CANON: "1" });
+    expect(r.code).toBe(0);
+    const [[where, path, , said]] = f.canonSeen() as [string[]];
+    expect(where).toBe("remote");
+    expect(said).toBe("js_canon_ran");
+    expect(readFileSync(join(path!, "..", "canon.js"), "utf8")).toBe(readFileSync(js, "utf8"));
+  });
+
+  test("C-837: with no canon on PATH here the remote run has none either", () => {
+    const f = fixture(1);
+    f.addTests("a.test.ts");
+    f.commit();
+    expect(f.run(["t/a.test.ts"]).code).toBe(0);
+    expect(f.canonSeen()).toEqual([["remote", "none", "-", "-"]]);
+    expect(f.canonSent()).toBe(0);
+    expect(existsSync(join(f.home, ".cache", "canon-remote", "canon")) && readdirSync(join(f.home, ".cache", "canon-remote", "canon")).length > 0).toBe(false);
+  });
+
+  test("C-837: a native canon for another system than the host's runs every file here and says why", () => {
+    const f = fixture(1);
+    f.addTests("a.test.ts", "b.test.ts");
+    f.commit();
+    const pub = published(f.dir);
+    const env = { PATH: `${f.bin}:${pub}:${PATH_WITHOUT_CANON}`, FAKE_REMOTE_UNAME: "Plan9 mips" };
+    const one = f.run(["t/a.test.ts"], env);
+    expect(one.code).toBe(0);
+    expect(one.err).toContain("running it here instead: fakehost failed: it is Plan9 mips, and the canon on PATH here is an executable for");
+    const all = f.run(["--parallel=1"], env);
+    expect(all.code).toBe(0);
+    expect(all.err).toContain("fakehost not used: it is Plan9 mips");
+    expect(f.ran().every((l) => l.endsWith(" local"))).toBe(true);
+    expect(f.canonSent()).toBe(0);
+  });
+
+  test("C-837: a canon whose program cannot be told runs every file here and says why", () => {
+    const f = fixture(1);
+    f.addTests("a.test.ts");
+    f.commit();
+    const launch = join(f.dir, "launch");
+    mkdirSync(launch);
+    writeFileSync(join(launch, "canon"), "#!/bin/sh\necho not a launcher\n");
+    chmodSync(join(launch, "canon"), 0o755);
+    const r = f.run(["t/a.test.ts"], { PATH: `${f.bin}:${launch}:${PATH_WITHOUT_CANON}` });
+    expect(r.code).toBe(0);
+    expect(r.err).toContain(`remote hosts not used: cannot tell which program the canon on PATH here (${join(launch, "canon")}) runs`);
+    expect(f.ran()).toEqual(["t/a.test.ts local"]);
     expect(existsSync(join(f.home, ".cache"))).toBe(false);
   });
 });
