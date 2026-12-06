@@ -300,6 +300,17 @@ describe("full_test_slots: auto lets the load gate decide (BR-2579)", () => {
     r2.slot.release("passed");
   });
 
+  test("BR-2576 BR-2579: an auto run stays in the queue and a numbered run behind it counts it ahead, waits for it, and starts when it ends", async () => {
+    const m = machine();
+    const a = await m.fullRun(951, "C-1", "auto");
+    const b = request("C-2", { max: 1 });
+    const pb = take(m.slots(952), b.req);
+    await until(() => b.lines.length >= 1);
+    expect(b.lines[0]).toStartWith("canon: waiting for a full test run slot: 1 full run(s) ahead on this machine: C-1 (");
+    a.slot.release("passed");
+    (await pb).release("passed");
+  });
+
   test("BR-2579: with a number the place decides, as before auto", async () => {
     const m = machine();
     const a = await take(m.slots(941), request("C-1", { max: 1 }).req);
