@@ -310,7 +310,9 @@ describe("jumping the landing queue", () => {
   });
 });
 
-test("BR-2044: the waiting interval is the smaller of 2 s and a third of the stale time, never under 50 ms", () => {
+test("BR-2044: the waiting interval is the smaller of 2 s and a third of the stale time, never under 50 ms; from 150 ms of stale time up it stays within a third of it, below that the floor exceeds a third", () => {
+  for (const stale of [150, 151, 600, 3_000, 6_000, 60_000, 10 * 60_000]) expect(waitPollMs(stale)).toBeLessThanOrEqual(stale / 3);
+  for (const stale of [149, 100, 60]) expect(waitPollMs(stale)).toBeGreaterThan(stale / 3);
   expect(waitPollMs(10 * 60_000)).toBe(2_000);
   expect(waitPollMs(3_000)).toBe(1_000);
   expect(waitPollMs(600)).toBe(200);
