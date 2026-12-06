@@ -7,6 +7,7 @@ import { readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readWorkConfig, type Say, type Workspace } from "../../workspace.ts";
 import { addWorktree, type BranchMoveFailure, git, isClean, moveBranch, pruneWorktrees, removeWorktree } from "../../../kernel/git.ts";
+import { forkPoint } from "./fork-point.ts";
 import { isGone } from "../../claims/liveness.ts";
 import { runFloor, floorSkip } from "../checks/floor.ts";
 import { verifyChange, type StepFailure, type Steps } from "../checks/steps.ts";
@@ -255,7 +256,10 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       const out: Planned[] = [];
       for (let at = from; at < members.length; at++) {
         const m = members[at]!;
-        const base = git(ws.primary, "merge-base", t.base, m.joined);
+        // reason: a member stacked on a change ahead of it on the chain replays only its own commits; from the fork with
+        // main, `--onto` would replay the change underneath again (git skips applied patches against the upstream, not prev) and conflict
+        const below = [...links.map((l) => l.joined), ...out.flatMap((p) => ("link" in p ? [p.link.joined] : []))];
+        const base = forkPoint(ws.primary, t.base, m.joined, below);
         const co = git(chainDir, "checkout", "-q", "--detach", prev);
         const reb = !co.ok ? co : base.ok ? git(chainDir, "rebase", "-q", "--onto", prev, base.value, m.joined) : base;
         const top = reb.ok ? git(chainDir, "rev-parse", "HEAD") : reb;

@@ -96,6 +96,27 @@ describe("a batch's own edges", () => {
     expect(readFileSync(seen, "utf8").trim().split("\n").sort()).toEqual([`${before} ${oa!.sha}`, `${oa!.sha} ${ob!.sha}`].sort());
   }, TIMED);
 
+  test("BR-2172: a member whose branch sits on another member's lands with it: only its own commits are replayed onto the chain", async () => {
+    const { root } = batchProject("land_batch_max: 3\n");
+    writeFileSync(join(root, "shared.txt"), "x\n");
+    sh(root, "add", "shared.txt");
+    sh(root, "commit", "-qm", "shared");
+    const l = startNew(root, "Leader");
+    commitFile(l.worktree, "l.txt", "l\n");
+    const a = startNew(root, "Below");
+    // reason: two commits on one line, so replaying the first onto a chain that already holds the second conflicts
+    commitFile(a.worktree, "shared.txt", "y\n");
+    commitFile(a.worktree, "shared.txt", "z\n");
+    const b = startNew(root, "Above");
+    sh(b.worktree, "rebase", "-q", sh(a.worktree, "rev-parse", "HEAD"));
+    commitFile(b.worktree, "b.txt", "b\n");
+    const run = await landTogether(root, [l.worktree, a.worktree, b.worktree]);
+    const out = (await run.done) as { kind: string }[];
+    expect(out.map((o) => o.kind)).toEqual(["landed", "landed", "landed"]);
+    expect(readFileSync(join(root, "shared.txt"), "utf8")).toBe("z\n");
+    expect(events(root, "batch.drop")).toEqual([]);
+  }, TIMED);
+
   test("BR-2172: land_batch_max 2 takes only the entry right behind the leader; the next one waits for its own turn", async () => {
     const { root, floorRuns } = batchProject("land_batch_max: 2\n");
     const wts = ["A", "B", "C"].map((t) => {

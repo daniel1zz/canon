@@ -2,6 +2,7 @@ import { existsSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { addWorktree, git, isClean, pruneWorktrees, removeWorktree } from "../../kernel/git.ts";
+import { forkPoint } from "../land/batch/fork-point.ts";
 import { claims } from "../claims/claims.ts";
 import { readCorpus } from "../../knowledge/documents/read.ts";
 import { findDoc } from "../../knowledge/query/query.ts";
@@ -266,7 +267,8 @@ async function runCombined(ws: Workspace, all: readonly Selected[], say: (line: 
     for (const m of all) {
       const prev = git(dir, "rev-parse", "HEAD");
       if (!prev.ok) return prev;
-      const from = git(ws.primary, "merge-base", mainHead.value, m.head);
+      // reason: a change stacked on one tested before it replays only its own commits (BR-2172)
+      const from = forkPoint(ws.primary, mainHead.value, m.head, all.slice(0, all.indexOf(m)).map((x) => x.head));
       if (!from.ok) return from;
       const reb = git(dir, "rebase", "-q", "--onto", prev.value, from.value, m.head);
       if (!reb.ok) {
