@@ -269,6 +269,10 @@ describe("the landing's own test runs", () => {
     expect(runs.find((r) => r.file === "t/silent.sh")!.output).toContain("test_batch_command wrote no report for it");
     const recorded = ws(root).db.db.query<{ n: number }, []>("SELECT COUNT(DISTINCT path) AS n FROM test_reports").get();
     expect(recorded?.n).toBe(4);
+    // one file alone goes through test_command, not the batch runner
+    const alone = await runLandingTests(ws(root), root, "sh {file} {report}", ["t/a.sh"], new Set(), 1, () => {});
+    expect(alone.map((r) => r.file)).toEqual(["t/a.sh"]);
+    expect(readFileSync(join(root, "starts"), "utf8").trim().split("\n")).toHaveLength(3);
   }, TIMED);
 
   test("BR-2711: groups are about four per job at most, in the files' order, never more than the files", () => {

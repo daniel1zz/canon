@@ -47,7 +47,10 @@ export async function runLandingTests(at: Pick<Workspace, "db" | "actor" | "conf
   };
   // reason: with test_batch_command the pool runs groups of files, each started once; every file still gets its own
   // verdict from its own report, and a file that failed in a group that overlapped others is run alone below (BR-2711, BR-2303)
-  const batch = files.length > 1 ? batchCommandOf(wt) : undefined;
+  const batchOf = files.length > 1 ? batchCommandOf(wt) : ok(undefined);
+  // reason: the callers read the same config for test_command, so this only fails if it changed meanwhile; every file fails then, loudly
+  if (!batchOf.ok) return files.map((file) => ({ file, exitCode: 1, output: `canon: ${batchOf.error.message}\n` }));
+  const batch = batchOf.value;
   const parts = batch ? groupsOf(files, cap) : files.map((f) => [f]);
   const byKey = new Map(parts.map((p, i) => [batch ? `group ${i + 1}/${parts.length}` : p[0]!, p]));
   const perFile = new Map<string, Map<string, Outcome>>();
@@ -85,10 +88,10 @@ export async function runLandingTests(at: Pick<Workspace, "db" | "actor" | "conf
   return files.filter((f) => final.has(f)).map((f) => final.get(f)!);
 }
 
-/** The tested tree's `test_batch_command`, or undefined when it has none or its config cannot be read (the run then goes file by file, BR-2711). */
-function batchCommandOf(wt: string): string | undefined {
+/** The tested tree's `test_batch_command` (BR-2711); undefined when it has none. */
+function batchCommandOf(wt: string): Result<string | undefined> {
   const config = readWorkConfig(wt);
-  return config.ok ? config.value.testBatchCommand : undefined;
+  return config.ok ? ok(config.value.testBatchCommand) : err("invalid", `canon/config.yaml of the tested tree cannot be read: ${config.error.message}`);
 }
 
 /**
