@@ -28,6 +28,8 @@ tests:
 # canon work test 运行一个测试文件的命令，{file} 换成它的路径（D-23）；和 floor 一样经过 scripts/test.sh（C-247）
 # {report} 换成一个临时路径，bun 把 JUnit XML 写到那里；canon 读它，按“文件路径 + 内容哈希”记账（D-64、BR-2337）
 test_command: "sh scripts/test.sh {file} --reporter=junit --reporter-outfile={report}"
+# 远程主机的 bun 版本必须和本机相同才分测试给它（BR-2689、D-187）；ssh 的非交互 PATH 里常没有 ~/.bun/bin，所以 PATH 里没有 bun 时用那里的
+remote_version_command: "if command -v bun >/dev/null 2>&1; then bun --version; else ~/.bun/bin/bun --version; fi"
 # canon work test 每次都跑（BR-2297）：读遍 src/ 的测试，改动不导入它、也不碰它点名的规则时照样能弄坏它（C-240 弄坏 BR-2223 那次，C-262）。
 # 找法：测试里递归读真实仓库 src/ 的是第一个（grep readdirSync、Bun.Glob、scanSync，C-281）；第二个读随 canon 发出的 skill（BR-2096）。新增这样的测试时加在这里
 always_tests:

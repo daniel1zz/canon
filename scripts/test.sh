@@ -13,6 +13,16 @@ unset CANON_HEAVY_STEP
 # reason: canon work delegate refuses on a busy machine (BR-2526); tests pin a calm one unless they set their own
 export CANON_MACHINE="${CANON_MACHINE:-normal,0.5,8}"
 
+# reason: when canon hands a heavy step remote hosts (BR-2689), scripts/remote-test.ts gives test files out to them and
+# to this machine one at a time, and runs each file through this script again without the hosts (D-187, C-831)
+if [ -n "${CANON_SSHLOGINFILE:-}" ]; then
+  if [ ! -r "$CANON_SSHLOGINFILE" ]; then
+    echo "test.sh: CANON_SSHLOGINFILE names $CANON_SSHLOGINFILE, which cannot be read; running every test here" >&2
+  elif grep -q / "$CANON_SSHLOGINFILE"; then
+    exec bun "$(dirname "$0")/remote-test.ts" "$@"
+  fi
+fi
+
 # reason: bunfig.toml has no test timeout key, and setDefaultTimeout in a preload only covers the first file (C-247)
 TIMEOUT_MS=30000
 
