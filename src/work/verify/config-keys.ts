@@ -5,6 +5,10 @@ import type { SlotLimit } from "./slot.ts";
 
 /** Where `test_command` takes the test file's path (BR-2160). */
 export const FILE_PLACEHOLDER = "{file}";
+/** In `test_batch_command`: the test files of one group, quoted and separated by spaces (BR-2711). */
+export const FILES_PLACEHOLDER = "{files}";
+/** In `test_batch_command`: the directory the command writes `<file>.xml` reports into (BR-2711). */
+export const REPORTS_PLACEHOLDER = "{reports}";
 
 /** A host of `remote_hosts`: ssh gets it as an argument, so it is not empty, has no white space and does not start with `-` (BR-2689). */
 export const REMOTE_HOST = /^[^\s-]\S*$/;
@@ -59,6 +63,26 @@ export const verifyKeys = {
     },
     listed: 40,
     checked: 60,
+  }),
+  testBatchCommand: configKey<string | undefined>({
+    key: "test_batch_command",
+    doc: "Optional shell command the landing's test runs (its own tests and the cross tests) give several test files at once, so a runner with a high start-up cost starts once per group: `{files}` is replaced by the files' paths, quoted and separated by spaces, and `{reports}` by a directory where the command writes each file's JUnit XML report at `<{reports}>/<file>.xml`; canon reads and records each file's report as for `test_command` (BR-2711, D-199).",
+    default: undefined,
+    schema: { anyOf: [{ type: "null" }, { type: "string", maxLength: 0 }, { type: "string", allOf: [{ pattern: "\\{files\\}" }, { pattern: "\\{reports\\}" }] }] },
+    read: (v) => {
+      const s = stringValue("test_batch_command")(v);
+      if (s.ok && s.value !== undefined && (!s.value.includes(FILES_PLACEHOLDER) || !s.value.includes(REPORTS_PLACEHOLDER))) {
+        return err("invalid", `\`test_batch_command\` must contain ${FILES_PLACEHOLDER}, where the test files' paths go, and ${REPORTS_PLACEHOLDER}, the directory where it writes each file's JUnit XML report as <${REPORTS_PLACEHOLDER}>/<file>.xml`);
+      }
+      return s;
+    },
+    commands: (v) => (v === undefined ? [] : [v]),
+    flow: {
+      steps: ["test.run"],
+      role: optional("不写：合入跑的每个测试文件各自用 test_command 启动一次"),
+    },
+    listed: 41,
+    checked: 61,
   }),
   testSelectCommand: configKey<string | undefined>({
     key: "test_select_command",

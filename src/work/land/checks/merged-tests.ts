@@ -3,8 +3,15 @@ import { testFilesFor } from "../../../knowledge/check/tests.ts";
 import { readCorpus } from "../../../knowledge/documents/read.ts";
 import { reportsFor } from "../../verify/changes.ts";
 import { availableParallelism } from "node:os";
-import { jobCap, readCpu, startPool, type CpuSample } from "../../verify/pool.ts";
-import { RERUN_MAX, runTestFile } from "../../verify/verify.ts";
+import { jobCap, readCpu, startPool, type CpuSample, type Outcome } from "../../verify/pool.ts";
+import { RERUN_MAX, runShell, runTestFile } from "../../verify/verify.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { git } from "../../../kernel/git.ts";
+import { readReport } from "../../verify/report.ts";
+import { recordReport } from "../../verify/ledger.ts";
+import { FILES_PLACEHOLDER, REPORTS_PLACEHOLDER } from "../../verify/config-keys.ts";
 import { readWorkConfig, type Workspace } from "../../workspace.ts";
 import { heavyEnv } from "../../verify/heavy-step.ts";
 import { remoteEnv } from "../../verify/remote-hosts.ts";
@@ -32,15 +39,33 @@ export async function runLandingTests(at: Pick<Workspace, "db" | "actor" | "conf
   const final = new Map<string, LandingRun>();
   const again: string[] = [];
   let ended = 0;
+  const ends = (file: string, r: { exitCode: number; output: string; overlapped: boolean }, ms: number) => {
+    ended++;
+    say(`landing tests ${ended}/${files.length}: ${file} (exit ${r.exitCode}, ${ms} ms)`);
+    if (r.exitCode === 0 || !r.overlapped) final.set(file, { file, exitCode: r.exitCode, output: r.output });
+    else again.push(file);
+  };
+  // reason: with test_batch_command the pool runs groups of files, each started once; every file still gets its own
+  // verdict from its own report, and a file that failed in a group that overlapped others is run alone below (BR-2711, BR-2303)
+  const batch = files.length > 1 ? batchCommandOf(wt) : undefined;
+  const parts = batch ? groupsOf(files, cap) : files.map((f) => [f]);
+  const byKey = new Map(parts.map((p, i) => [batch ? `group ${i + 1}/${parts.length}` : p[0]!, p]));
+  const perFile = new Map<string, Map<string, Outcome>>();
+  if (batch) say(`landing tests: ${files.length} file(s) in ${parts.length} group(s) through test_batch_command`);
   const pool = startPool({
-    files, cap, first: cap > 1 ? cpu() : undefined, run: (file) => runTestFile(ws, testCommand, file, groups, env), readCpu: cpu, tickMs: 2000, graceMs: 500, say,
+    files: [...byKey.keys()], cap, first: cap > 1 ? cpu() : undefined, readCpu: cpu, tickMs: 2000, graceMs: 500, say,
+    run: async (key) => {
+      if (!batch) return runTestFile(ws, testCommand, key, groups, env);
+      const r = await runGroup(ws, batch, byKey.get(key)!, groups, env);
+      perFile.set(key, r.files);
+      return r.group;
+    },
     // reason: a lander stopped by a signal stops the running groups and exits itself (land.ts onSignal); the pool needs no stop of its own
     stopping: () => false,
     onEnd: (r) => {
-      ended++;
-      say(`landing tests ${ended}/${files.length}: ${r.file} (exit ${r.exitCode}, ${r.ms} ms)`);
-      if (r.exitCode === 0 || !r.overlapped) final.set(r.file, { file: r.file, exitCode: r.exitCode, output: r.output });
-      else again.push(r.file);
+      const each = perFile.get(r.file);
+      if (!each) return ends(r.file, r, r.ms);
+      for (const f of byKey.get(r.file)!) ends(f, { ...each.get(f)!, overlapped: r.overlapped }, r.ms);
     },
   });
   const done = await pool.done;
@@ -58,6 +83,66 @@ export async function runLandingTests(at: Pick<Workspace, "db" | "actor" | "conf
     }
   }
   return files.filter((f) => final.has(f)).map((f) => final.get(f)!);
+}
+
+/** The tested tree's `test_batch_command`, or undefined when it has none or its config cannot be read (the run then goes file by file, BR-2711). */
+function batchCommandOf(wt: string): string | undefined {
+  const config = readWorkConfig(wt);
+  return config.ok ? config.value.testBatchCommand : undefined;
+}
+
+/**
+ * The files split into groups for test_batch_command (BR-2711, D-199): about four for each job the pool may run at
+ * most, so it can still widen and narrow with the machine (BR-2302), in the files' order; never more groups than files.
+ */
+export function groupsOf(files: readonly string[], cap: number): string[][] {
+  // reason: four groups per job keeps a slow group from leaving the other jobs idle at the end, at the cost of a few more start-ups (D-199)
+  const count = Math.min(files.length, Math.max(1, cap * 4));
+  const size = Math.ceil(files.length / count);
+  const out: string[][] = [];
+  for (let i = 0; i < files.length; i += size) out.push(files.slice(i, i + size));
+  return out;
+}
+
+const quoted = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * Runs `test_batch_command` once for `files` (BR-2711): each file's verdict is its own report at `<dir>/<file>.xml`,
+ * recorded as `test_command`'s is; a file whose report is missing or not JUnit XML fails, and so does one with a
+ * failed or errored test case. The group's exit code only stands for a file when the group was stopped by a signal.
+ */
+async function runGroup(ws: { root: string; db: Workspace["db"] }, template: string, files: readonly string[], groups: Set<number>, env: Record<string, string>): Promise<{ group: Outcome; files: Map<string, Outcome> }> {
+  const dir = mkdtempSync(join(tmpdir(), "canon-reports-"));
+  try {
+    const command = template.replaceAll(FILES_PLACEHOLDER, files.map(quoted).join(" ")).replaceAll(REPORTS_PLACEHOLDER, quoted(dir));
+    const r = await runShell(ws.root, command, groups, env);
+    const each = new Map<string, Outcome>();
+    for (const file of files) {
+      // reason: a group stopped by a signal has no verdict for any of its files (BR-2304)
+      if (r.signalled) {
+        each.set(file, r);
+        continue;
+      }
+      const cases = readReport(join(dir, `${file}.xml`));
+      const fail = (why: string): Outcome => ({ ...r, exitCode: 1, output: `${r.output}${r.output.endsWith("\n") || r.output === "" ? "" : "\n"}canon: ${file}: ${why}\n` });
+      if (!cases.ok) {
+        each.set(file, fail(cases.error.code === "not_found" ? `test_batch_command wrote no report for it (it must write JUnit XML to ${REPORTS_PLACEHOLDER}/${file}.xml)` : `its report is not valid JUnit XML: ${cases.error.message}`));
+        continue;
+      }
+      const blob = git(ws.root, "hash-object", "--", file);
+      if (!blob.ok) {
+        each.set(file, fail(`cannot hash it: ${blob.error.message}`));
+        continue;
+      }
+      recordReport(ws.db, file, blob.value, cases.value, "test_command");
+      const failed = cases.value.filter((c) => c.failed).map((c) => c.name);
+      each.set(file, failed.length ? fail(`${failed.length} test(s) failed in its report: ${failed.slice(0, 5).join(", ")}`) : { ...r, exitCode: 0 });
+    }
+    const bad = [...each.values()].find((o) => o.exitCode !== 0);
+    return { group: bad ?? { ...r, exitCode: 0 }, files: each };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /**
