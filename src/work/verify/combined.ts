@@ -16,6 +16,7 @@ import { testActor } from "./test-actor.ts";
 import { heavyEnv } from "./heavy-step.ts";
 import { remoteEnv } from "./remote-hosts.ts";
 import type { Slot } from "./slot.ts";
+import { templateSpec } from "../session/config-keys.ts";
 import {
   checkTree, EXIT_OF_SIGNAL, fileTimesOf, machineDeps, noTestCommand, RERUN_MAX, runShell, runTestFile, secs, selectTests, slotOutcome, STOP_SIGNALS,
   TAIL_LINES, takeTurn, timeoutReport, waitingReport, type Selection, type WorkTestDeps, type WorkTestResult,
@@ -261,7 +262,7 @@ async function runCombined(ws: Workspace, all: readonly Selected[], say: (line: 
       }
     }
     pruneWorktrees(ws.primary);
-    const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, mainHead.value]);
+    const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, mainHead.value], { template: templateSpec(ws), say });
     if (!added.ok) return err("io", `cannot create the worktree to test the changes together in: ${added.error.message.split("\n")[0]}`);
     say(`canon work test --changes: ${all.map((m) => m.id).join(", ")} on ${main} at ${mainHead.value.slice(0, 9)}, in ${dir}`);
     for (const m of all) {

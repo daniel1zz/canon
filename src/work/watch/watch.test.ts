@@ -179,7 +179,8 @@ describe("canon floor watch", () => {
     expect(results(root)).toEqual([{ kind: "floor.pass", sha: a, log, exit: 0 }]);
     expect(existsSync(log)).toBe(true);
     expect(existsSync(watchDir(ws(root).db))).toBe(false);
-    expect(sh(root, "worktree", "list").split("\n")).toHaveLength(1);
+    // reason: the worktree template (BR-2705) stays registered; the temporary worktree is what must be gone
+    expect(sh(root, "worktree", "list").split("\n").filter((l) => !l.includes("/canon/worktree-template "))).toHaveLength(1);
     expect(watcherRows(root)).toEqual([]);
   });
 

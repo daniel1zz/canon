@@ -78,7 +78,9 @@ describe("worktree checkout declaration", () => {
   });
 
   test("BR-2702: `env` applies to the checkout and to later git commands canon runs in that worktree, never to the primary checkout", () => {
-    const root = sparseProject("worktree:\n  sparse:\n    exclude: [frames]\n  env:\n    PROBE: declared\n");
+    // reason: the smudge filter only runs when git writes the file; a clone of the worktree template (BR-2705) copies it
+    // instead, so the full checkout this rule describes is tested with the template off
+    const root = sparseProject("worktree:\n  sparse:\n    exclude: [frames]\n  env:\n    PROBE: declared\n  template: false\n");
     const marker = probeFilter(root);
     rmSync(marker, { force: true });
     const { wt } = started(root, "With env");
@@ -92,7 +94,8 @@ describe("worktree checkout declaration", () => {
   });
 
   test("BR-2702: `env` without `sparse` applies to a full checkout", () => {
-    const root = sparseProject("worktree:\n  env:\n    PROBE: full\n");
+    // reason: as above, the smudge filter runs only in a full checkout (BR-2705)
+    const root = sparseProject("worktree:\n  env:\n    PROBE: full\n  template: false\n");
     const marker = probeFilter(root);
     rmSync(marker, { force: true });
     const { wt } = started(root, "Env only");

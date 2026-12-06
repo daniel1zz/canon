@@ -21,7 +21,7 @@ import { findDoc } from "../../knowledge/query/query.ts";
 import { readCorpus } from "../../knowledge/documents/read.ts";
 import type { ChangeLinks } from "../../knowledge/changes/links.ts";
 import { createDoc, highestNumber } from "../../knowledge/documents/write.ts";
-import { worktreesDirOf } from "./config-keys.ts";
+import { templateSpec, worktreesDirOf } from "./config-keys.ts";
 import { enterPool, isPooled, takeFromPool, trimPool } from "./pool.ts";
 import { noPort, portFor, type PortLookup } from "../hooks/ports.ts";
 import { firstCommitStep, mainIsUnborn, addDeclaredWorktree, git, ignoredPaths, isClean, listWorktreesLocked, removeWorktree, unregenerable, sparseLine, type WorktreeInfo } from "../../kernel/git.ts";
@@ -262,7 +262,7 @@ function startWorkspace(ws: Workspace, input: { subject: string; branch: string;
     // It checks out the way the project's `worktree` declares (BR-2702).
     // reason: a pooled worktree switched to the branch rewrites only the files that differ from main; an empty pool adds one as before (BR-2703)
     const pooled = takeFromPool(ws, path, hasBranch ? [branch] : ["--no-track", "-b", branch, main], say);
-    const add = pooled ? ok(path) : addDeclaredWorktree(ws.primary, ws.config.worktree, path, hasBranch ? [path, branch] : ["--no-track", "-b", branch, path, main]);
+    const add = pooled ? ok(path) : addDeclaredWorktree(ws.primary, ws.config.worktree, path, hasBranch ? [path, branch] : ["--no-track", "-b", branch, path, main], { template: templateSpec(ws), say });
     if (!add.ok) {
       releaseClaim(ws.db, changeId, ws.actor);
       ws.db.event(ws.actor, "start.refuse", changeId, { reason: "worktree", error: add.error.message });

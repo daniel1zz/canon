@@ -24,6 +24,7 @@ import { acceptAfterFloor } from "../../knowledge/accept/accept.ts";
 import { readCorpus } from "../../knowledge/documents/read.ts";
 import { finishInterrupted, revertBad, runFiles } from "./revert.ts";
 import { OVERLOAD_TRIES, overloadOf } from "./overload.ts";
+import { templateSpec } from "../session/config-keys.ts";
 
 /**
  * Merge-then-test (D-31): with `floor_timing: after`, landings move main without the floor and `canon floor watch`
@@ -341,7 +342,7 @@ async function testCommit(ws: Workspace, say: Say, sha: string): Promise<Result<
   const log = logFile(ws.db, `watch-${sha.slice(0, 12)}.log`);
   rmSync(dir, { recursive: true, force: true });
   pruneWorktrees(ws.primary);
-  const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, sha]);
+  const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, sha], { template: templateSpec(ws), say });
   if (!added.ok) return err("io", `cannot create the worktree to test ${sha.slice(0, 9)} in: ${added.error.message}`);
   try {
     say(`floor watch: testing ${ws.config.main} ${sha.slice(0, 9)} (log: ${log})`);

@@ -16,6 +16,7 @@ import { fixLandedAfter, redMain } from "./redmain.ts";
 import { runLogged, shellQuote } from "./run.ts";
 import { canonCommand } from "./watch.ts";
 import { REVERT_TRAILER } from "../../kernel/revert-trailer.ts";
+import { templateSpec } from "../session/config-keys.ts";
 
 /**
  * Auto-revert after a real background failure (D-137): find the first landing between the last green commit and the
@@ -110,7 +111,7 @@ export function cleanRevertWorktrees(ws: Workspace, say: Say): void {
 async function atCommit<T>(ws: Workspace, sha: string, use: (dir: string) => Promise<T>): Promise<T> {
   const dir = join(dirname(ws.db.db.filename), `revert-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   pruneWorktrees(ws.primary);
-  const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, sha]);
+  const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, sha], { template: templateSpec(ws) });
   if (!added.ok) throw new Error(`cannot create a worktree at ${sha.slice(0, 9)}: ${added.error.message}`);
   try {
     return await use(dir);

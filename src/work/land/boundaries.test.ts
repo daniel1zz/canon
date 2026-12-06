@@ -317,8 +317,9 @@ describe("boundaries record and clean up", () => {
     const first = start(ws(root), { title: "Needs setup" }, quiet);
     expect(first.ok).toBe(false);
     expect(claims(ws(root).db)).toEqual([]);
+    // reason: the worktree template (BR-2705) stays registered; it is not the change's worktree
     const wts = sh(root, "worktree", "list");
-    expect(wts.split("\n").length).toBe(1);
+    expect(wts.split("\n").filter((l) => !l.includes("/canon/worktree-template ")).length).toBe(1);
     expect(sh(root, "branch", "--list", "change/*")).toBe("");
     expect(events(root, "start.refuse").map((e) => JSON.parse(e.detail).reason)).toEqual(["setup"]);
   });

@@ -789,7 +789,8 @@ describe("start and clean leave nothing half made", () => {
     writeFileSync(join(root, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const r = start(ws(root), { title: "Blocked" }, quiet);
     expect(!r.ok && r.error.code).toBe("io");
-    expect(sh(root, "worktree", "list").split("\n").length).toBe(1);
+    // reason: the worktree template (BR-2705) stays registered; it is not the change's worktree
+    expect(sh(root, "worktree", "list").split("\n").filter((l) => !l.includes("/canon/worktree-template ")).length).toBe(1);
     expect(sh(root, "branch", "--list", "change/*")).toBe("");
     expect(claims(ws(root).db)).toEqual([]);
     expect(startEvents(root)).toEqual([["C-1", "change-file"]]);

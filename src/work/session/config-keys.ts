@@ -3,6 +3,7 @@ import { err, ok } from "../../kernel/result.ts";
 import { configKey, HOUR, optionalString, positiveNumber, positiveValue, REL_DIR, relPath, stringValue, TUNABLE, optional } from "../../invocation/key.ts";
 import type { Result } from "../../kernel/result.ts";
 import type { WorktreeCheckout } from "../../kernel/git.ts";
+import type { TemplateSpec } from "../../kernel/worktree-template.ts";
 
 /** Build output, dependency and cache directories of common toolchains: rebuilt by `setup` or a build, never hand-made. */
 export const DEFAULT_REGENERABLE: readonly string[] = [
@@ -32,9 +33,9 @@ function dirList(name: string, v: unknown): Result<readonly string[]> {
 /** `worktree` of canon/config.yaml: a sparse checkout declaration and a checkout environment (BR-2702). */
 function readWorktreeCheckout(v: unknown): Result<WorktreeCheckout | undefined> {
   if (v === null) return ok(undefined);
-  if (!isMapping(v)) return err("invalid", "`worktree` must be a mapping of sparse, env and pool");
-  // reason: `pool` is its own key, `worktree.pool`, read by readPoolSize (BR-2703)
-  for (const k of Object.keys(v)) if (k !== "sparse" && k !== "env" && k !== "pool") return err("invalid", `unknown entry \`worktree.${k}\` (known: sparse, env, pool)`);
+  if (!isMapping(v)) return err("invalid", "`worktree` must be a mapping of sparse, env, pool and template");
+  // reason: `pool` and `template` are their own keys, `worktree.pool` (BR-2703) and `worktree.template` (BR-2705)
+  for (const k of Object.keys(v)) if (k !== "sparse" && k !== "env" && k !== "pool" && k !== "template") return err("invalid", `unknown entry \`worktree.${k}\` (known: sparse, env, pool, template)`);
   let sparse: WorktreeCheckout["sparse"];
   if (v["sparse"] !== undefined && v["sparse"] !== null) {
     const s = v["sparse"];
@@ -65,6 +66,30 @@ function readWorktreeCheckout(v: unknown): Result<WorktreeCheckout | undefined> 
   // reason: a declaration that asks for nothing checks out exactly as no declaration does (BR-2702)
   if (sparse === undefined && Object.keys(env).length === 0) return ok(undefined);
   return ok(sparse === undefined ? { env } : { sparse, env });
+}
+
+/** `worktree.template` of canon/config.yaml: false turns the template off, else the paths it leaves out (BR-2705). */
+export type TemplateDeclaration = false | { readonly exclude: readonly string[] };
+
+const TEMPLATE_DOC = "The worktree template on macOS APFS (BR-2705): canon keeps one checkout of main under the git common directory, made once from the primary checkout with its ignored files (dependencies, caches), and makes every new worktree as a clonefile copy of it, switching only the files that differ, instead of a full checkout. `exclude` lists repository-relative globs of untracked or ignored files the template does not take from the primary checkout, e.g. `.claude/*.local.json`; `false` turns the template off. Elsewhere, or when a clone cannot be made, worktrees are checked out in full and one line says why.";
+
+/** A glob of `worktree.template.exclude`: repository-relative, no `..` segment, not inside `.git`. */
+function templateGlob(g: unknown): g is string {
+  if (typeof g !== "string" || g.trim() === "" || g.startsWith("/") || g.endsWith("/")) return false;
+  const segs = g.split("/");
+  return !segs.some((s) => s === "" || s === "." || s === "..") && segs[0] !== ".git";
+}
+
+function readTemplate(v: unknown): Result<TemplateDeclaration> {
+  if (v === false) return ok(false);
+  if (v === null) return ok({ exclude: [] });
+  if (!isMapping(v)) return err("invalid", "`worktree.template` must be false or a mapping with `exclude`");
+  for (const k of Object.keys(v)) if (k !== "exclude") return err("invalid", `unknown entry \`worktree.template.${k}\` (known: exclude)`);
+  const ex = v["exclude"] ?? [];
+  if (!Array.isArray(ex)) return err("invalid", "`worktree.template.exclude` must be a list of repository-relative globs");
+  const bad = ex.find((g) => !templateGlob(g));
+  if (bad !== undefined) return err("invalid", `\`worktree.template.exclude\` must list repository-relative globs (no leading or trailing /, no . or .. segment, not under .git), got ${JSON.stringify(bad)}`);
+  return ok({ exclude: ex as string[] });
 }
 
 /** canon/config.yaml keys of change worktrees (C-135). */
@@ -135,6 +160,25 @@ export const sessionKeys = {
     listed: 126,
     checked: 56,
   }),
+  worktreeTemplate: configKey<TemplateDeclaration>({
+    key: "worktree.template",
+    doc: TEMPLATE_DOC,
+    default: { exclude: [] },
+    schema: {
+      oneOf: [
+        { const: false },
+        { type: ["object", "null"], additionalProperties: false, properties: { exclude: { type: "array", items: { type: "string", minLength: 1 } } } },
+      ],
+      default: { exclude: [] },
+    },
+    read: readTemplate,
+    flow: {
+      steps: ["start.worktree"],
+      role: optional("不写：macOS 的 APFS 上从模板克隆新 worktree，没有要排除的路径"),
+    },
+    listed: 127,
+    checked: 57,
+  }),
   regenerable: configKey<readonly string[]>({
     key: "regenerable",
     doc: "Names (globs, matched against each path segment) of git-ignored files a worktree can rebuild, such as node_modules; removing a worktree loses nothing by deleting them (BR-2019). Any other ignored file counts as work.",
@@ -152,6 +196,16 @@ export const sessionKeys = {
     checked: 80,
   }),
 };
+
+/**
+ * The worktree template every worktree canon makes is cloned from (BR-2705), as addDeclaredWorktree takes it; undefined when
+ * the project turned it off.
+ */
+export function templateSpec(ws: { readonly primary: string; readonly config: { readonly main: string; readonly worktrees: string | undefined; readonly worktreeTemplate: TemplateDeclaration } }): TemplateSpec | undefined {
+  const t = ws.config.worktreeTemplate;
+  if (t === false) return undefined;
+  return { main: ws.config.main, exclude: t.exclude, worktrees: worktreesDirOf(ws.config, ws.primary) };
+}
 
 /** Where change worktrees live (BR-2047): configured (relative to the primary checkout) or `<primary>.worktrees`. */
 export function worktreesDirOf(config: { readonly worktrees: string | undefined }, primary: string): string {

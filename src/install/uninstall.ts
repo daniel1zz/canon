@@ -14,6 +14,7 @@ import { liveClaims } from "../work/claims/claims.ts";
 import { land } from "../work/land/land.ts";
 import { sync } from "../work/remote/remote.ts";
 import { changeWorktrees, clean, keepReason, startChore, worktreesDir } from "../work/session/session.ts";
+import { dropTemplate } from "../kernel/worktree-template.ts";
 import { liveWatcher } from "../work/watch/watch.ts";
 import { currentActor, openWorkspace, type Say, type Workspace } from "../work/workspace.ts";
 import { branchSubject, isChore } from "../work/session/subject.ts";
@@ -316,6 +317,14 @@ function cleanUp(root: string, config: Config | undefined, opts: UninstallOption
     say("  list them: git for-each-ref refs/canon/archive refs/canon/snapshots · get one back: git checkout -b <branch> <ref> · delete them: canon uninstall --purge-recovery");
   }
 
+  // reason: the worktree template is a registered worktree under the state directory; removing only the directory would
+  // leave its registration behind (BR-2705, BR-2280)
+  const template = dropTemplate(root);
+  if (!template.ok) return template;
+  if (template.value) {
+    did = true;
+    say("removed the worktree template");
+  }
   if (db) db.db.close();
   if (existsSync(state)) {
     rmSync(state, { recursive: true, force: true });

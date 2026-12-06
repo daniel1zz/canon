@@ -1,9 +1,11 @@
 import { Database } from "bun:sqlite";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { spawnGit } from "./git-launch.ts";
 import { locateFromFiles, REV_PARSE_ARGS, type RepoQuestion } from "./repo-location.ts";
+import { type Cloner, cloneFile } from "./clonefile.ts";
 import { err, ok, type Result } from "./result.ts";
+import { cloneFromTemplate, type TemplateSpec } from "./worktree-template.ts";
 
 /** Thin git wrapper. Every call is explicit about its cwd; output is trimmed stdout, failures carry stderr. */
 export function git(cwd: string, ...args: string[]): Result<string> {
@@ -248,10 +250,19 @@ export function withWorktreeLock<T>(cwd: string, mode: "change" | "read", fn: ()
   if (process.env[WORKTREE_LOCK_ENV] === "1") return ok(fn());
   const path = worktreeLockPath(cwd);
   if (!path.ok) return path;
+  return withLockFile(path.value, mode, fn, waitMs, "the worktree lock", "adding or removing a worktree");
+}
+
+/**
+ * Runs `fn` holding the lock file `path` (D-33): a SQLite transaction on its own empty file, exclusive for "change" and
+ * shared for "read"; the others wait for it (SQLite's busy timeout), and the OS drops it when the holder dies. `name` and
+ * `doing` word the error when the wait runs out.
+ */
+export function withLockFile<T>(path: string, mode: "change" | "read", fn: () => T, waitMs: number, name: string, doing: string): Result<T> {
   let db: Database | undefined;
   try {
-    mkdirSync(dirname(path.value), { recursive: true });
-    db = new Database(path.value, { create: true });
+    mkdirSync(dirname(path), { recursive: true });
+    db = new Database(path, { create: true });
     db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(waitMs))};`);
     if (mode === "change") db.exec("BEGIN EXCLUSIVE;");
     else {
@@ -261,8 +272,8 @@ export function withWorktreeLock<T>(cwd: string, mode: "change" | "read", fn: ()
   } catch (e) {
     db?.close();
     const message = (e as Error).message;
-    if (/database is locked|SQLITE_BUSY/i.test(message)) return err("io", `waited ${waitMs} ms for the worktree lock ${path.value}: another canon process is still adding or removing a worktree`);
-    return err("io", `cannot take the worktree lock ${path.value}: ${message}`);
+    if (/database is locked|SQLITE_BUSY/i.test(message)) return err("io", `waited ${waitMs} ms for ${name} ${path}: another canon process is still ${doing}`);
+    return err("io", `cannot take ${name} ${path}: ${message}`);
   }
   try {
     return ok(fn());
@@ -312,10 +323,19 @@ export function sparseArgs(sparse: NonNullable<WorktreeCheckout["sparse"]>): str
  * worktree is added with --no-checkout, the sparse checkout is set, and HEAD is checked out under `env`. `env` is
  * recorded in the worktree's own git directory so every later git command canon runs there carries it too.
  * `hooks: false` populates with `git read-tree` so no checkout hook runs (BR-2014). A worktree whose checkout fails
- * is removed again, so no half-made one is left.
+ * is removed again, so no half-made one is left. With `template`, it is first made as a clone of the worktree template
+ * (worktree-template.ts, C-850); when that cannot be done it says so in one line and checks out in full as above.
  */
-export function addDeclaredWorktree(cwd: string, checkout: WorktreeCheckout | undefined, dir: string, args: readonly string[], options: { readonly hooks?: boolean } = {}): Result<string> {
+export function addDeclaredWorktree(cwd: string, checkout: WorktreeCheckout | undefined, dir: string, args: readonly string[], options: AddWorktreeOptions = {}): Result<string> {
   const hooks = options.hooks !== false;
+  if (options.template !== undefined) {
+    const cloned = cloneFromTemplate(cwd, options.template, checkout, dir, args, hooks, options.clone ?? cloneFile);
+    if (cloned.kind === "done") return cloned.value;
+    if (cloned.kind === "failed") return undone(cwd, dir, cloned.message);
+    // reason: never a silent fallback: one line says the worktree is checked out in full and why (C-850)
+    (options.say ?? ((line: string) => void process.stderr.write(`${line}\n`)))(`worktree ${dir}: checked out in full, not cloned from the worktree template: ${cloned.reason.split("\n")[0]}`);
+    if (cloned.kind === "added") return refill(cwd, checkout, dir, hooks);
+  }
   if (checkout === undefined) {
     if (hooks) return addWorktree(cwd, ...args);
     const added = addWorktree(cwd, "--no-checkout", ...args);
@@ -346,6 +366,43 @@ export function addDeclaredWorktree(cwd: string, checkout: WorktreeCheckout | un
   // reason: only a worktree this call added is removed again; a failed add may have met a directory that was already there
   if (!made.ok) return exists ? undone(cwd, dir, made.error.message) : made;
   return deferred ? populate(cwd, dir, env, hooks) : made;
+}
+
+/** How addDeclaredWorktree makes a worktree beyond the project's declaration. */
+export interface AddWorktreeOptions {
+  /** false: populate with `git read-tree`, so no checkout hook runs (BR-2014). */
+  readonly hooks?: boolean;
+  /** Clone the worktree from the worktree template on APFS instead of a full checkout (C-850); undefined: a full checkout. */
+  readonly template?: TemplateSpec | undefined;
+  /** Where the line saying a template clone fell back to a full checkout goes; standard error when not given. */
+  readonly say?: (line: string) => void;
+  /** The clone call; tests pass one that fails, as another file system would. */
+  readonly clone?: Cloner;
+}
+
+/**
+ * Checks out in full, where it is, a worktree a template clone registered but could not finish (C-850): its files and
+ * index go, then the declared sparse checkout and a full checkout follow, as for a worktree added with --no-checkout.
+ */
+function refill(cwd: string, checkout: WorktreeCheckout | undefined, dir: string, hooks: boolean): Result<string> {
+  const env = checkout?.env ?? {};
+  try {
+    for (const name of readdirSync(dir)) if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
+    const index = git(dir, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    if (!index.ok) return undone(cwd, dir, index.error.message);
+    rmSync(index.value, { force: true });
+  } catch (e) {
+    return undone(cwd, dir, `cannot empty ${dir} for a full checkout: ${(e as Error).message}`);
+  }
+  const recorded = recordCheckoutEnv(dir, env);
+  if (!recorded.ok) return undone(cwd, dir, recorded.error.message);
+  if (checkout?.sparse !== undefined) {
+    const sparse = checkout.sparse;
+    const set = withWorktreeLock(cwd, "change", () => gitEnv(dir, { ...env, [WORKTREE_LOCK_ENV]: "1" }, "sparse-checkout", "set", ...sparseArgs(sparse)));
+    const r = set.ok ? set.value : set;
+    if (!r.ok) return undone(cwd, dir, r.error.message);
+  }
+  return populate(cwd, dir, env, hooks);
 }
 
 /**

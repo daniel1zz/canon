@@ -4,6 +4,7 @@ import { addDeclaredWorktree, pruneWorktrees, removeWorktree } from "../../../ke
 import { err, ok, type Result } from "../../../kernel/result.ts";
 import type { Workspace } from "../../workspace.ts";
 import type { Running } from "../outcome.ts";
+import { templateSpec } from "../../session/config-keys.ts";
 
 let sequence = 0;
 
@@ -38,7 +39,7 @@ export function reviewTree(ws: Workspace, running: Running, rev: string, options
       pruneWorktrees(ws.primary);
       // reason: --detach, so no branch is checked out and main's guard on its branch is never touched (BR-2125)
       // reason: document preflight must not execute checkout hooks before the real rebase (BR-2014); the checkout follows `worktree` (BR-2702)
-      const added = addDeclaredWorktree(ws.primary, ws.config.worktree, next, ["-q", "--detach", next, rev], { hooks: options.checkoutHooks !== false });
+      const added = addDeclaredWorktree(ws.primary, ws.config.worktree, next, ["-q", "--detach", next, rev], { hooks: options.checkoutHooks !== false, template: templateSpec(ws) });
       if (!added.ok) {
         removeReviewTree(ws, next);
         running.reviewTree = undefined;

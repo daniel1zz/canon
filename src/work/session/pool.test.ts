@@ -6,6 +6,7 @@ import { cleanAfterLanding } from "./clean-after-land.ts";
 import { pooledCount } from "./pool.ts";
 import { land } from "../land/land.ts";
 import { readConfig } from "../../invocation/config.ts";
+import { templateDir } from "../../kernel/worktree-template.ts";
 import { FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
 
 const MAIN = join(import.meta.dir, "..", "..", "invocation", "main.ts");
@@ -40,8 +41,9 @@ function deps(wt: string): string {
 }
 
 interface Listed { path: string; head: string; branch?: string; detached: boolean }
+/** The registered worktrees but the worktree template, which macOS keeps under the git common dir (BR-2705). */
 function worktrees(root: string): Listed[] {
-  return sh(root, "worktree", "list", "--porcelain").split("\n\n").map((block) => {
+  return sh(root, "worktree", "list", "--porcelain").split("\n\n").filter((block) => !block.startsWith(`worktree ${templateDir(sh(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))}\n`)).map((block) => {
     const lines = block.split("\n");
     const branch = lines.find((l) => l.startsWith("branch "))?.slice(7).replace(/^refs\/heads\//, "");
     return { path: lines.find((l) => l.startsWith("worktree "))!.slice(9), head: lines.find((l) => l.startsWith("HEAD "))!.slice(5), ...(branch ? { branch } : {}), detached: lines.includes("detached") };
