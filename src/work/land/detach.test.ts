@@ -162,9 +162,22 @@ describe("following a landing again (D-80)", () => {
     first.kill("SIGTERM");
     expect((await result(first)).code).toBe(75);
     const again = follower(h.s.worktree);
-    await Bun.sleep(300);
+    // reason: release the floor only once the second follower has attached, or a slow start under load sees the landing already ended (#377)
+    let err = "";
+    const reader = again.stderr.getReader();
+    const decoder = new TextDecoder();
+    while (!err.includes("still running")) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      err += decoder.decode(value, { stream: true });
+    }
     writeFileSync(h.release, "");
-    const r = await result(again);
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      err += decoder.decode(value, { stream: true });
+    }
+    const r = { out: await new Response(again.stdout).text(), err, code: await again.exited };
     expect(r.code).toBe(0);
     expect(r.err).toContain("still running");
     expect(r.out).toContain("landed");
