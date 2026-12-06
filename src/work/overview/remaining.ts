@@ -24,7 +24,7 @@ export interface Remaining {
   /** BR-2629: the owner's unresolved messages (BR-2692), oldest first; absent for a worker or an empty inbox (D-178). */
   readonly ownerMessages?: readonly { readonly id: number; readonly at: string; readonly session: string; readonly text: string }[];
   readonly decisions: readonly { readonly id: string; readonly title: string }[];
-  /** BR-2629: items of the `## 决定` sections that name no rule and no change; of decisions added in the last ITEM_DAYS days unless `all`. */
+  /** BR-2629: items of the `## 决定` sections that name no rule and no change, of the decisions in `decisions`; of those added in the last ITEM_DAYS days unless `all`. */
   readonly items: readonly { readonly id: string; readonly item: string }[];
   /** Whether `items` covers every accepted decision (`--all`) or the recent ones. */
   readonly allItems: boolean;
@@ -70,15 +70,16 @@ function addedOn(root: string, main: string): Map<string, number> {
   return out;
 }
 
-/** BR-2629: the 决定 items of accepted decisions that name no rule and no change; recent decisions only unless `all`. */
+/**
+ * BR-2629: the 决定 items that name no rule and no change, of the accepted decisions no rule or change refers back to
+ * (the same criterion as section 5, `unreferencedDecisions`); recent decisions only unless `all`.
+ */
 export function unmappedItems(corpus: Corpus, root: string, main: string, all: boolean, now = Date.now()): { id: string; item: string }[] {
   const since = now - ITEM_DAYS * 86_400_000;
   const added = all ? undefined : addedOn(root, main);
-  return corpus.docs
-    .filter((d): d is Decision => d.kind === "decision" && d.status === "accepted")
+  return unreferencedDecisions(corpus)
     // reason: a decision main has no add date for is not on main yet, so it is not old: it is listed (BR-2629)
     .filter((d) => added === undefined || (added.get(d.path) ?? now) >= since)
-    .sort((a, b) => number(a.id) - number(b.id))
     .flatMap((d) => decisionItems(d.body).filter((it) => !namesWork(it)).map((item) => ({ id: d.id, item })));
 }
 

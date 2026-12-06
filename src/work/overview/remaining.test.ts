@@ -103,6 +103,35 @@ test("BR-2629: each 决定 item of a recently added accepted decision that names
   expect(items(canon(root, "work", "remaining", "--all").out).head).toBe("## 决定里没写到规则或变更的条目（全部已接受的决定）（34）");
 });
 
+test("BR-2629 BR-2469: a decision a rule or a change refers back to contributes no 决定 items, recent or with --all; a decision nothing refers back to is listed, and --json items are filtered the same way", () => {
+  const root = project(); roots.push(root);
+  put(root, "canon/rules/task/README.md", "---\ncode: [src]\n---\n# task\n\nTasks.\n\n## 业务\n\n- **派活**：怎么派\n");
+  put(root, `canon/decisions/${id("D", 2)}.md`, decision(2, "accepted", "- 很久以前有回指的一条"));
+  put(root, `canon/decisions/${id("D", 3)}.md`, decision(3, "accepted", "- 很久以前没回指的一条"));
+  put(root, `canon/changes/${id("C", 4)}.md`, change(4, "open", `按 ${id("D", 2)} 做`));
+  // reason: committed 40 days ago, so D-3's item shows only with --all; D-2's never, because C-4 names it
+  const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
+  sh(root, "add", "-A");
+  Bun.spawnSync(["git", "commit", "-qm", "old decisions"], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: old, GIT_AUTHOR_DATE: old } });
+  put(root, `canon/decisions/${id("D", 12)}.md`, decision(12, "accepted", "- 规则回指了但这条没写编号"));
+  put(root, `canon/decisions/${id("D", 13)}.md`, decision(13, "accepted", "- 变更标题写到了但这条没写编号"));
+  put(root, `canon/decisions/${id("D", 14)}.md`, decision(14, "accepted", "- 没有回指的一条"));
+  put(root, `canon/rules/task/${id("BR", 5)}.md`, `---\nid: ${id("BR", 5)}\ntitle: 规则\nstatus: planned\nbusiness: 派活\nlinks:\n  ${id("D", 12)}: 0123456789abcdef\n---\n\n## 规则\n\nS.\n\n## 例子\n\n- a → b\n`);
+  put(root, `canon/changes/${id("C", 9)}.md`, change(9, "open").replace("title: 变更9", `title: 按 ${id("D", 13)} 改`));
+  sh(root, "add", "-A"); sh(root, "commit", "-qm", "recent decisions");
+  const items = (r: string) => { const ls = r.split("\n"); const at = ls.findIndex((l) => l.startsWith("## 决定里没写到")); return { head: ls[at]!, lines: ls.slice(at + 1, ls.indexOf("", at + 1)) }; };
+  const recent = items(canon(root, "work", "remaining").out);
+  expect(recent.head).toBe("## 决定里没写到规则或变更的条目（最近 30 天加入的已接受决定，--all 看全部）（1）");
+  expect(recent.lines).toEqual([`${id("D", 14)}：- 没有回指的一条`]);
+  const all = items(canon(root, "work", "remaining", "--all").out);
+  expect(all.head).toBe("## 决定里没写到规则或变更的条目（全部已接受的决定）（2）");
+  expect(all.lines).toEqual([`${id("D", 3)}：- 很久以前没回指的一条`, `${id("D", 14)}：- 没有回指的一条`]);
+  const json = JSON.parse(canon(root, "work", "remaining", "--all", "--json").out) as { decisions: { id: string }[]; items: { id: string }[] };
+  expect(json.items.map((i) => i.id)).toEqual([id("D", 3), id("D", 14)]);
+  // the same decisions section 5 lists
+  expect(json.decisions.map((d) => d.id)).toEqual([id("D", 3), id("D", 14)]);
+});
+
 test("BR-2629 BR-2692 BR-2693: unresolved owner messages are a section after the questions, oldest first, with canon owner resolve; a worker does not see it; resolved or empty, there is no such section, not even (none)", () => {
   const root = project(); roots.push(root);
   const before = canon(root, "work", "remaining").out;
