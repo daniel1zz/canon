@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { land } from "../../work/land/land.ts";
 import { FAST, project, reviewLandings, sh, startNew, ws } from "../../work/testkit.ts";
@@ -149,22 +149,24 @@ describe("canon accept (BR-2462)", () => {
   });
 
   test("BR-2462: when a concurrent acceptance moves refs/canon/accepted to this very commit first, this acceptance still succeeds; to another commit it fails", async () => {
+    // reason: both races start from one history (an acceptance at the fixture, one reviewed landing after it); each landing costs
+    // a few hundred git processes, so building that history once per race put this test near the 30 s timeout (#376, C-851)
+    const root = fixture();
+    const first = await run(root);
+    expect(first.ok && first.value.reasons).toEqual([]);
+    const old = sh(root, "rev-parse", ACCEPTED_REF);
+    await landRule(root, "wider", rule(1, " Everywhere."));
+    await reviewLandings(root);
+    const tip = sh(root, "rev-parse", "main");
+    expect(old).not.toBe(tip);
+    const elsewhere = sh(root, "commit-tree", `${tip}^{tree}`, "-p", tip, "-m", "elsewhere");
+    const common = sh(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    mkdirSync(join(common, "hooks"), { recursive: true });
+    const hook = join(common, "hooks", "reference-transaction");
     for (const sameCommit of [true, false]) {
-      const root = fixture();
-      await landRule(root, "narrow", rule(1, " Only overseas."));
-      await reviewLandings(root);
-      const first = await run(root);
-      expect(first.ok && first.value.reasons).toEqual([]);
-      const old = sh(root, "rev-parse", ACCEPTED_REF);
-      await landRule(root, "wider", rule(1, " Everywhere."));
-      await reviewLandings(root);
-      const tip = sh(root, "rev-parse", "main");
-      const elsewhere = sh(root, "commit-tree", `${tip}^{tree}`, "-p", tip, "-m", "elsewhere");
       // reason: the other acceptance writes the ref while this one's compare-and-swap holds the lock, then this one's update aborts, as a lost race does
-      const common = sh(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
-      mkdirSync(join(common, "hooks"), { recursive: true });
       writeFileSync(
-        join(common, "hooks", "reference-transaction"),
+        hook,
         `#!/bin/sh\n[ "$1" = prepared ] || exit 0\ngrep -q " ${ACCEPTED_REF}$" || exit 0\nprintf '%s\\n' ${sameCommit ? tip : elsewhere} > ${join(common, ACCEPTED_REF)}\nexit 1\n`,
         { mode: 0o755 },
       );
@@ -175,11 +177,15 @@ describe("canon accept (BR-2462)", () => {
         expect(sh(root, "rev-parse", ACCEPTED_REF)).toBe(tip);
         const oks = ws(root).db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'accept.ok' ORDER BY id").all();
         expect(oks.map((e) => JSON.parse(e.detail).commit)).toEqual([old, tip]);
+        // the second race starts where the first did: the ref back at the earlier acceptance, with no hook in the way
+        rmSync(hook);
+        sh(root, "update-ref", ACCEPTED_REF, old);
       } else {
         expect(r.ok).toBe(false);
         if (r.ok) throw new Error("expected a conflict");
         expect(r.error.code).toBe("conflict");
         expect(r.error.message).toContain(`another acceptance moved ${ACCEPTED_REF} while this one ran`);
+        expect(sh(root, "rev-parse", ACCEPTED_REF)).toBe(elsewhere);
       }
     }
   });
@@ -212,11 +218,12 @@ describe("canon accept (BR-2462)", () => {
 
   test("BR-2537 BR-2462: after an acceptance, only the documents changed since block; an unchanged document's finding is an older debt that does not", async () => {
     const root = fixture();
+    // reason: committed to main before the first acceptance, which has no review range to check (BR-2462), instead of landed:
+    // each landing costs a few hundred git processes and put these tests near the 30 s timeout (#376, C-851)
     writeFileSync(join(root, "canon/rules/billing/BR-2.md"), rule(2));
+    writeFileSync(join(root, "canon/rules/billing/BR-1.md"), rule(1, " Only overseas."));
     sh(root, "add", "-A");
-    sh(root, "commit", "-qm", "BR-2");
-    await landRule(root, "narrow", rule(1, " Only overseas."));
-    await reviewLandings(root);
+    sh(root, "commit", "-qm", "BR-2, narrow BR-1");
     const first = await run(root);
     expect(first.ok && first.value.reasons).toEqual([]);
     const db = ws(root).db;
@@ -246,16 +253,13 @@ describe("canon accept (BR-2462)", () => {
 
   test("BR-2537: a document stays accepted while its text is unchanged, even after a document it names changes; a links-only update by canon links confirm is no text change", async () => {
     const root = fixture();
-    await landRule(root, "narrow", rule(1, " Only overseas."));
-    await reviewLandings(root);
     const fpOf = (at: string, id: string) => fingerprintOf(readCorpus(at).corpus.docs.find((d) => d.id === id) as Parameters<typeof fingerprintOf>[0]);
     const withLinks = (fp: string) => rule(2, " 退款按 BR-1 处理。").replace("business: x\n", `business: x\nlinks:\n  BR-1: ${fp}\n`);
-    const s = startNew(root, "add BR-2");
-    writeFileSync(join(s.worktree, "canon/rules/billing/BR-2.md"), withLinks(fpOf(root, "BR-1")));
-    sh(s.worktree, "add", "-A");
-    sh(s.worktree, "commit", "-qm", "BR-2");
-    expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
-    await reviewLandings(root);
+    // reason: BR-2 is committed to main before the first acceptance, which has no review range to check (BR-2462), instead of
+    // landed: each landing costs a few hundred git processes and put this test near the 30 s timeout (#376, C-851)
+    writeFileSync(join(root, "canon/rules/billing/BR-2.md"), withLinks(fpOf(root, "BR-1")));
+    sh(root, "add", "-A");
+    sh(root, "commit", "-qm", "BR-2");
     const first = await run(root);
     expect(first.ok && first.value.reasons).toEqual([]);
     const db = ws(root).db;
