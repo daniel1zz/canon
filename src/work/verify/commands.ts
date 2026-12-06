@@ -56,14 +56,43 @@ const test = takesMany(defineCommand({
   },
 }));
 
-/** `canon heavy run [--] <command> [args…]` (BR-2631). */
+/**
+ * The options in front of the command of `canon heavy run`: `--host <h>` and any number of `--bring <path>`, each also as
+ * `--name=value`, up to `--` or the first word that is not one of them (BR-2631, BR-NEW1). Everything after is the
+ * command, its own options included.
+ */
+export function heavyRunArgs(raw: readonly string[]): { host?: string; bring: string[]; argv: string[] } {
+  const bring: string[] = [];
+  let host: string | undefined;
+  let i = 0;
+  for (; i < raw.length; i++) {
+    const a = raw[i]!;
+    if (a === "--") {
+      i++;
+      break;
+    }
+    const m = /^--(host|bring)(?:=(.*))?$/s.exec(a);
+    if (m === null) break;
+    const value = m[2] ?? raw[++i];
+    if (value === undefined) fail({ code: "invalid", message: `--${m[1]} needs a value (BR-NEW1)` });
+    if (m[1] === "host") host = value;
+    else bring.push(value!);
+  }
+  return { ...(host === undefined ? {} : { host }), bring, argv: raw.slice(i) };
+}
+
+/** `canon heavy run [--host auto|local|<host>] [--bring <path>]… [--] <command> [args…]` (BR-2631, BR-NEW1). */
 const heavyRunCmd = takesMany(defineCommand({
-  meta: { description: "Run a heavy command (recording, export, build) after waiting for the machine load like canon work test does; a compound command goes in sh -c '…'" },
-  args: { command: { type: "positional", required: false, description: "The command and its arguments; put -- before them when they hold options" } },
+  meta: { description: "Run a heavy command (recording, export, build) after waiting for the machine load like canon work test does; --host auto runs it on the idlest machine, remote_hosts included, --bring names outputs to fetch back; a compound command goes in sh -c '…'" },
+  args: {
+    host: { type: "string", description: "Where to run: local (the default: here, after the load gate), auto (the machine with the most free CPUs, this one included) or a host remote_hosts declares" },
+    bring: { type: "string", description: "A path or pattern, relative to the worktree, to fetch back from a remote run; give it once per path" },
+    command: { type: "positional", required: false, description: "The command and its arguments; put -- before them when they hold options" },
+  },
   async run({ rawArgs }) {
     const ws = workspace();
-    const argv = rawArgs[0] === "--" ? rawArgs.slice(1) : [...rawArgs];
-    process.exit(must(await heavyRun(ws, argv, say)));
+    const { host, bring, argv } = heavyRunArgs(rawArgs);
+    process.exit(must(await heavyRun(ws, argv, say, {}, { ...(host === undefined ? {} : { host }), bring })));
   },
 }));
 

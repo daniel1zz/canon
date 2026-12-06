@@ -1,6 +1,7 @@
 import type { CoordDb } from "../db.ts";
 import { nowMs } from "../../kernel/clock.ts";
 import type { RemoteHost } from "./config-keys.ts";
+import { runningRemote, type RunningRemote } from "./remote-run.ts";
 
 /**
  * The main session's settings for the remote_hosts hosts (BR-2689, D-187), set with `canon machine remote`: a host's
@@ -79,20 +80,26 @@ function latestChecks(db: CoordDb): Map<string, { at: string; ok: boolean; detai
 /** How a setting reads: `slots 5 by agent:s1 until <time>` or `off by agent:s1`. */
 export const settingText = (s: RemoteSetting): string => `${s.slots === undefined ? "off" : `slots ${s.slots}`} by ${s.actor}${s.until === undefined ? "" : ` until ${s.until}`}`;
 
+/** How a command running on a host reads: `C-9 for 42 s: 'sh' '-c' 'make'` (BR-NEW1). */
+const runningText = (r: RunningRemote): string => `${r.subject ?? "unclaimed"} for ${r.seconds} s: ${r.command}`;
+
 /**
  * One line per declared host for `canon machine remote` and `canon work status` (BR-2689, D-187): what remote_hosts
- * declares, the latest check's CPUs, load and slots used (or why it was left out), and the main session's setting.
+ * declares, the latest check's CPUs, load and slots used (or why it was left out), the main session's setting, and the
+ * commands canon heavy run has running there now and for how long (BR-NEW1).
  */
 export function remoteLines(db: CoordDb, hosts: readonly RemoteHost[]): string[] {
   const settings = remoteSettings(db);
   const checks = latestChecks(db);
+  const running = runningRemote(db);
   return hosts.map((h) => {
     const declared = h.slots === undefined ? "declared idle CPUs" : `declared slots ${h.slots}`;
     const c = checks.get(h.host);
     const measured = c?.detail.cpus !== undefined && c.detail.load !== undefined ? `${c.detail.cpus} CPUs, load ${c.detail.load}, ` : "";
     const last = c === undefined ? "never checked" : c.ok ? `checked ${c.at}: ${measured}used ${c.detail.slots}` : `checked ${c.at}: ${measured}left out: ${c.detail.reason}`;
     const s = settings.get(h.host);
-    return `${h.host}: ${declared}; ${last}; ${s === undefined ? "no setting" : `set ${settingText(s)}`}`;
+    const here = running.filter((r) => r.host === h.host);
+    return `${h.host}: ${declared}; ${last}; ${s === undefined ? "no setting" : `set ${settingText(s)}`}${here.length === 0 ? "" : `; running ${here.map(runningText).join("; ")}`}`;
   });
 }
 
@@ -100,6 +107,7 @@ export function remoteLines(db: CoordDb, hosts: readonly RemoteHost[]): string[]
 export function remoteData(db: CoordDb, hosts: readonly RemoteHost[]) {
   const settings = remoteSettings(db);
   const checks = latestChecks(db);
+  const running = runningRemote(db);
   return hosts.map((h) => {
     const c = checks.get(h.host);
     const s = settings.get(h.host);
@@ -112,6 +120,7 @@ export function remoteData(db: CoordDb, hosts: readonly RemoteHost[]) {
       slots: c === undefined ? null : c.ok ? (c.detail.slots ?? null) : 0,
       left_out: c !== undefined && !c.ok ? (c.detail.reason ?? null) : null,
       setting: s === undefined ? null : { slots: s.slots ?? null, off: s.slots === undefined, until: s.until ?? null, actor: s.actor, at: s.at },
+      running: running.filter((r) => r.host === h.host).map((r) => ({ subject: r.subject, command: r.command, started_at: r.startedAt, seconds: r.seconds })),
     };
   });
 }

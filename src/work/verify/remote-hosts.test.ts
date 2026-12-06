@@ -378,8 +378,8 @@ describe("canon machine remote: the main session sets a host's slots for a while
     expect(status.indexOf("Remote hosts")).toBeLessThan(status.indexOf("Handoffs:"));
     const data = JSON.parse(cli(f.root, ["work", "status", "--json"], { ...env, ...now }).out) as { remote_hosts: unknown[] };
     expect(data.remote_hosts).toEqual([
-      { host: "macbook", declared_slots: null, checked_at: expect.any(String), cpus: 8, load: 4.7, slots: 3, left_out: null, setting: { slots: 6, off: false, until: "2026-12-06T12:00:00.000Z", actor: "agent:s1", at: "2026-12-06T10:00:00.000Z" } },
-      { host: "downbox", declared_slots: 2, checked_at: expect.any(String), cpus: null, load: null, slots: 0, left_out: "ssh exited 255: ssh: connect to host downbox port 22: Host is down", setting: null },
+      { host: "macbook", declared_slots: null, checked_at: expect.any(String), cpus: 8, load: 4.7, slots: 3, left_out: null, setting: { slots: 6, off: false, until: "2026-12-06T12:00:00.000Z", actor: "agent:s1", at: "2026-12-06T10:00:00.000Z" }, running: [] },
+      { host: "downbox", declared_slots: 2, checked_at: expect.any(String), cpus: null, load: null, slots: 0, left_out: "ssh exited 255: ssh: connect to host downbox port 22: Host is down", setting: null, running: [] },
     ]);
   });
 

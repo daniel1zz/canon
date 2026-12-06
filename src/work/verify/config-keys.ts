@@ -200,6 +200,19 @@ export const verifyKeys = {
     listed: 234.7,
     checked: 234.7,
   }),
+  remotePrepare: configKey<string | undefined>({
+    key: "remote_prepare",
+    doc: "Shell command `canon heavy run --host` runs once in each new tree it sends to a remote_hosts host, before the command: install dependencies, import assets. Run with sh -c in the tree on the host; when it fails the tree is dropped and nothing runs there. Unset, nothing is prepared (BR-NEW2, D-NEW).",
+    default: undefined,
+    schema: optionalString,
+    read: stringValue("remote_prepare"),
+    flow: {
+      steps: ["test.run"],
+      role: optional("不写：远程的新树不做准备，直接跑命令"),
+    },
+    listed: 234.8,
+    checked: 234.8,
+  }),
   heavyCommands: configKey<readonly string[]>({
     key: "heavy_commands",
     doc: "Regular expressions (JavaScript syntax) that recognise this project's heavy commands (recording, export, build): while the 5-minute load is at the limit, the Bash hook refuses a matching command that does not run as `canon heavy run -- <command>`, which waits for the load like `canon work test` does (BR-2631, D-161). Default none.",

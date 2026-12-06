@@ -137,6 +137,24 @@ export function splitMeasure(out: string): { own: string; cpus: number | undefin
  * Exported for the tests that give it a shorter limit.
  */
 export async function probeHosts(ctx: RemoteContext, say: (line: string) => void, deps: ProbeDeps = { limitMs: HOST_LIMIT_MS }): Promise<Record<string, string>> {
+  return (await probe(ctx, say, deps)).env;
+}
+
+/** A host the check found usable and the slots it settled on (BR-2689, D-187). */
+export interface UsableHost {
+  readonly host: string;
+  readonly slots: number;
+}
+
+/** What one check of the hosts answers: the command's variables and the usable hosts with their slots. */
+export interface Probed {
+  readonly env: Record<string, string>;
+  readonly usable: readonly UsableHost[];
+  /** Why each declared host that is not usable was left out. */
+  readonly left: ReadonlyMap<string, string>;
+}
+
+async function probe(ctx: RemoteContext, say: (line: string) => void, deps: ProbeDeps): Promise<Probed> {
   const limit = deps.limitMs;
   const settings = remoteSettings(ctx.db);
   const hosts = ctx.config.remoteHosts!;
@@ -151,7 +169,9 @@ export async function probeHosts(ctx: RemoteContext, say: (line: string) => void
   const localFailed = local !== undefined && local.code !== 0 ? `remote_version_command failed here: ${failure("sh -c", local, limit)}` : undefined;
   const here = local?.out.trim();
   const usable: { host: string; slots: number }[] = [];
+  const left = new Map<string, string>();
   const leave = (host: string, reason: string, measured: { cpus?: number; load?: number } = {}) => {
+    left.set(host, reason);
     say(`machine: ${host} left out: ${reason}`);
     ctx.db.event(ctx.actor, "remote.skip", null, { host, reason, ...measured });
   };
@@ -190,10 +210,10 @@ export async function probeHosts(ctx: RemoteContext, say: (line: string) => void
     ctx.db.event(ctx.actor, "remote.ok", null, { host: h.host, ...measured, slots: idle, by: "idle CPUs" });
   }
   const file = writeLoginFile(ctx.root, [":", ...usable.map((h) => `${h.slots}/${h.host}`)]);
-  return { [REMOTE_HOSTS_ENV]: usable.map((h) => h.host).join(" "), [SSHLOGINFILE_ENV]: file };
+  return { env: { [REMOTE_HOSTS_ENV]: usable.map((h) => h.host).join(" "), [SSHLOGINFILE_ENV]: file }, usable, left };
 }
 
-let once: Promise<Record<string, string>> | undefined;
+let once: Promise<Probed> | undefined;
 
 /**
  * The variables a heavy step's project command gets for the remote hosts (BR-2689): none when remote_hosts is not
@@ -202,5 +222,14 @@ let once: Promise<Record<string, string>> | undefined;
  */
 export function remoteEnv(ctx: RemoteContext, say: (line: string) => void = (line) => console.error(line)): Promise<Record<string, string>> {
   if (ctx.config.remoteHosts === undefined) return Promise.resolve({});
-  return (once ??= probeHosts(ctx, say));
+  return checkedHosts(ctx, say).then((p) => p.env);
+}
+
+/**
+ * The one check of this process (BR-2689), for canon heavy run --host, which also needs each usable host's slots and
+ * why a host was left out (BR-NEW1). Nothing usable, and no ssh, when remote_hosts is not declared.
+ */
+export function checkedHosts(ctx: RemoteContext, say: (line: string) => void = (line) => console.error(line)): Promise<Probed> {
+  if (ctx.config.remoteHosts === undefined) return Promise.resolve({ env: {}, usable: [], left: new Map() });
+  return (once ??= probe(ctx, say, { limitMs: HOST_LIMIT_MS }));
 }
