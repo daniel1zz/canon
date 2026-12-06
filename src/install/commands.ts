@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { entry, fail, must, say, type DomainCommands } from "../invocation/command.ts";
-import { firstCommitStep, git, mainIsUnborn } from "../kernel/git.ts";
+import { firstCommitStep, git, mainIsUnborn, repoLocation } from "../kernel/git.ts";
 import { skillsSource, type InstallReport } from "./install.ts";
 import { ARCHITECTURE_TEMPLATE, installAssets, mainTip, withLinksSince, WORKTREES_EXCLUDE } from "./update.ts";
 
@@ -16,7 +16,7 @@ const init = defineCommand({
   meta: { description: "Create the canon/ layout in this repository" },
   args: { ...AGENT_ARG, floor: { type: "string", description: "Command that must pass before anything lands, e.g. \"bun run typecheck && bun test\"" } },
   run({ args }) {
-    const root = must(git(process.cwd(), "rev-parse", "--show-toplevel"));
+    const root = must(repoLocation(process.cwd(), "show-toplevel"));
     const targets = must(selectedTargets(root, args.agent));
     // The branch checked out now becomes main; it is only needed when init is about to write canon/config.yaml (BR-2032).
     const branch = existsSync(join(root, "canon/config.yaml")) ? undefined : currentBranch(root);
@@ -88,7 +88,7 @@ const install = defineCommand({
   meta: { description: "Install canon's project files (skills, session-start hook, the git hook that keeps main moving only through canon work land) into this tree; files edited here are not overwritten without --force" },
   args: { ...AGENT_ARG, force: { type: "boolean", description: "Overwrite skill files that were edited in this project" } },
   run({ args }) {
-    const root = must(git(process.cwd(), "rev-parse", "--show-toplevel"));
+    const root = must(repoLocation(process.cwd(), "show-toplevel"));
     reportInstall(must(installAssets(root, must(skillsSource()), Boolean(args.force), undefined, args.agent)));
   },
 });

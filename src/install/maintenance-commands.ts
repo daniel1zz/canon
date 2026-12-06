@@ -1,6 +1,6 @@
 import { defineCommand } from "citty";
 import { entry, EXIT, fail, must, say, workspace, type DomainCommands } from "../invocation/command.ts";
-import { git } from "../kernel/git.ts";
+import { repoLocation } from "../kernel/git.ts";
 import { REPORT_UPDATE_NOTE } from "../work/verify/report.ts";
 import { AGENT_ARG } from "./targets.ts";
 import { assetsStatus, WORKTREES_EXCLUDE } from "./update.ts";
@@ -19,7 +19,7 @@ const update = defineCommand({
   async run({ args }) {
     if (args.check) {
       // reason: --check only reads, so it does not open (and so create) the coordination database (BR-2084)
-      const root = must(git(process.cwd(), "rev-parse", "--show-toplevel"));
+      const root = must(repoLocation(process.cwd(), "show-toplevel"));
       const st = must(assetsStatus(root, must(skillsSource()), args.agent));
       if (st.current) return say(`canon project files: up to date (version ${st.version})`);
       say(`canon project files are out of date (version ${st.version}):`);

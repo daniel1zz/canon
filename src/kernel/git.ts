@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import { locateFromFiles, REV_PARSE_ARGS, type RepoQuestion } from "./repo-location.ts";
 import { err, ok, type Result } from "./result.ts";
 
 /** Thin git wrapper. Every call is explicit about its cwd; output is trimmed stdout, failures carry stderr. */
@@ -92,29 +93,14 @@ function checkoutEnvOf(cwd: string): Result<Readonly<Record<string, string>> | u
   }
 }
 
-const commonDirs = new Map<string, string | null>();
-
-/** The common git directory of the work tree whose root is `top`, from its `.git` entry alone; null when that does not say. */
-function commonDirOf(top: string): string | null {
-  const known = commonDirs.get(top);
-  if (known !== undefined) return known;
-  let dir: string | null = null;
-  try {
-    const dotGit = join(top, ".git");
-    if (statSync(dotGit).isDirectory()) dir = dotGit;
-    else {
-      const m = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf8"));
-      if (m) {
-        const gitdir = isAbsolute(m[1]!.trim()) ? m[1]!.trim() : join(top, m[1]!.trim());
-        const common = existsSync(join(gitdir, "commondir")) ? readFileSync(join(gitdir, "commondir"), "utf8").trim() : "";
-        dir = common === "" ? gitdir : isAbsolute(common) ? common : join(gitdir, common);
-      }
-    }
-  } catch {
-    dir = null;
-  }
-  commonDirs.set(top, dir);
-  return dir;
+/**
+ * What `git rev-parse` prints for a question about where the repository is (`--git-dir`, `--git-common-dir`,
+ * `--path-format=absolute --git-common-dir`, `--show-toplevel`), read from the `.git` entry when the files settle it
+ * and asked of git otherwise, so the text and the failure are git's either way (C-845). `run` is for tests counting git.
+ */
+export function repoLocation(cwd: string, q: RepoQuestion, run: typeof git = git): Result<string> {
+  const known = locateFromFiles(cwd, q);
+  return known !== undefined ? ok(known) : run(cwd, "rev-parse", ...REV_PARSE_ARGS[q]);
 }
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -126,8 +112,8 @@ const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
  */
 export function readBranchTip(top: string, branch: string): string | undefined {
   if (process.env["GIT_DIR"] || process.env["GIT_COMMON_DIR"] || branch.startsWith("refs/") || branch.includes("..")) return undefined;
-  const dir = commonDirOf(top);
-  if (dir === null) return undefined;
+  const dir = locateFromFiles(top, "absolute-git-common-dir");
+  if (dir === undefined) return undefined;
   const ref = `refs/heads/${branch}`;
   try {
     const loose = readFileSync(join(dir, ref), "utf8").trim();
@@ -153,7 +139,7 @@ export function readBranchTip(top: string, branch: string): string | undefined {
  * one `--show-toplevel` gives from inside that work tree (#281). A bare repository has no work tree and keeps git's error.
  */
 export function toplevel(cwd: string): Result<string> {
-  const top = git(cwd, "rev-parse", "--show-toplevel");
+  const top = repoLocation(cwd, "show-toplevel");
   if (top.ok) return top;
   const inside = git(cwd, "rev-parse", "--is-inside-git-dir");
   if (!inside.ok || inside.value !== "true") return top;
@@ -169,7 +155,7 @@ export function toplevel(cwd: string): Result<string> {
     // reason: the primary checkout's `.git` usually sits in its root; confirming that needs no worktree list, which an
     // unlocked reader can see fail while another process runs `git worktree add` (#358, D-33)
     const candidate = dirname(common);
-    const back = existsSync(candidate) ? git(candidate, "rev-parse", "--path-format=absolute", "--git-common-dir") : undefined;
+    const back = existsSync(candidate) ? repoLocation(candidate, "absolute-git-common-dir") : undefined;
     if (back?.ok && back.value === common) root = candidate;
     else {
       const list = primaryWorktreeLocked(cwd);
@@ -180,7 +166,7 @@ export function toplevel(cwd: string): Result<string> {
     }
   }
   if (root === undefined || !existsSync(root)) return top;
-  const resolved = git(root, "rev-parse", "--show-toplevel");
+  const resolved = repoLocation(root, "show-toplevel");
   return resolved.ok ? resolved : top;
 }
 
@@ -245,7 +231,7 @@ export const WORKTREE_LOCK_ENV = "CANON_WORKTREE_LOCK_HELD";
 
 /** `<git common dir>/canon/worktree.lock`: one lock for every worktree of the repository containing `cwd`. */
 export function worktreeLockPath(cwd: string): Result<string> {
-  const r = git(cwd, "rev-parse", "--git-common-dir");
+  const r = repoLocation(cwd, "git-common-dir");
   if (!r.ok) return r;
   return ok(join(isAbsolute(r.value) ? r.value : join(cwd, r.value), "canon", "worktree.lock"));
 }

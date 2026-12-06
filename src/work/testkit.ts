@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openWorkspace, type Workspace } from "./workspace.ts";
-import { git } from "../kernel/git.ts";
+import { git, repoLocation } from "../kernel/git.ts";
 import { start, type Started } from "./session/session.ts";
 import { NO_START_ENV, runLandedReviews } from "../knowledge/review/landed-queue.ts";
 import { CLEAN_AFTER_LAND_ENV } from "./session/clean-after-land.ts";
@@ -47,6 +47,13 @@ export function spawns(command: string): { readonly count: number; restore(): vo
     return original(...args);
   };
   return counter;
+}
+
+/** The absolute git common directory of `root`, failing loud when there is none. */
+function repoDir(root: string): string {
+  const r = repoLocation(root, "absolute-git-common-dir");
+  if (!r.ok) throw new Error(r.error.message);
+  return r.value;
 }
 
 export function sh(cwd: string, ...args: string[]) {
@@ -118,7 +125,7 @@ export function prepareDelegation(root: string, title: string, owner: string, wo
  * right then, as a session committing in the worktree at that moment would; returns the file its output goes to.
  */
 export function gapCommit(root: string, wt: string, to: string): string {
-  const hooks = join(sh(root, "rev-parse", "--path-format=absolute", "--git-common-dir"), "hooks");
+  const hooks = join(repoDir(root), "hooks");
   mkdirSync(hooks, { recursive: true });
   const out = join(root, "..", `${root.split("/").pop()}-gap-commit`);
   writeFileSync(

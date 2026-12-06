@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { git } from "../../kernel/git.ts";
+import { git, repoLocation } from "../../kernel/git.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import type { Corpus } from "../documents/model.ts";
 import { CANON_DIR } from "../documents/read.ts";
@@ -25,7 +25,7 @@ export function readStart(root: string, types: readonly DocType[], since: string
   const head = git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}");
   if (!head.ok) {
     // reason: a repository without a commit has nothing landed to compare with, which is not a failure (BR-2424); anything else is
-    const repo = git(root, "rev-parse", "--git-dir");
+    const repo = repoLocation(root, "git-dir");
     return repo.ok ? ok(undefined) : repo;
   }
   if (since === undefined) {

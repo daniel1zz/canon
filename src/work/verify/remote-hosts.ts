@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { git } from "../../kernel/git.ts";
+import { repoLocation } from "../../kernel/git.ts";
 import type { Workspace } from "../workspace.ts";
 import { remoteSettings } from "./remote-settings.ts";
 
@@ -89,7 +89,7 @@ const removeWritten = () => {
  * SIGKILL runs no exit handler) are removed first; this one goes when the process exits.
  */
 function writeLoginFile(root: string, lines: readonly string[]): string {
-  const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const common = repoLocation(root, "absolute-git-common-dir");
   if (!common.ok) throw new Error(`remote_hosts: cannot find the git common directory of ${root}: ${common.error.message}`);
   const dir = join(common.value, "canon", REMOTE_DIR);
   mkdirSync(dir, { recursive: true });

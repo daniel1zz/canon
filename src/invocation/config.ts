@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { parse } from "yaml";
-import { git } from "../kernel/git.ts";
+import { repoLocation } from "../kernel/git.ts";
 import { err, ok, type Result } from "../kernel/result.ts";
 import { checkKeys } from "../knowledge/check/config-keys.ts";
 import { documentKeys, readTemplates } from "../knowledge/documents/config-keys.ts";
@@ -82,7 +82,7 @@ const LOCAL_ONLY = LOCAL_KEYS.filter((k) => k.local === "only").map((k) => k.key
 
 /** `<git common dir>/canon/local.yaml` of the repository at `root`; undefined outside a git repository, which has no such file (D-182). */
 export function localConfigPath(root: string): string | undefined {
-  const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const common = repoLocation(root, "absolute-git-common-dir");
   return common.ok ? join(common.value, "canon", "local.yaml") : undefined;
 }
 

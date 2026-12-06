@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { git } from "../kernel/git.ts";
+import { git, repoLocation } from "../kernel/git.ts";
 import { err, ok, type Result } from "../kernel/result.ts";
 
 /**
@@ -34,7 +34,7 @@ export type PublishOutcome = { readonly kind: "published"; readonly skills: stri
 const PUBLISH_LOCK_WAIT_MS = 300_000;
 
 function publishLockPath(cwd: string): Result<string> {
-  const common = git(cwd, "rev-parse", "--git-common-dir");
+  const common = repoLocation(cwd, "git-common-dir");
   if (!common.ok) return common;
   return { ok: true, value: join(isAbsolute(common.value) ? common.value : join(cwd, common.value), "canon", "publish.lock") };
 }

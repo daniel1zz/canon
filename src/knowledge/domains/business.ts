@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { linksOnlyText } from "../links/links-only.ts";
-import { git } from "../../kernel/git.ts";
+import { git, repoLocation } from "../../kernel/git.ts";
 import { isPlaceholderLine, section } from "../documents/templates.ts";
 import type { Corpus, Domain, Rule } from "../documents/model.ts";
 
@@ -43,8 +43,8 @@ export function businessesOf(domain: Domain): readonly Business[] {
 
 /** True in a change's worktree, false in the main checkout: a linked worktree has its own git dir (BR-2431, BR-2446). */
 export function inAChange(root: string): boolean {
-  const dir = git(root, "rev-parse", "--git-dir");
-  const common = git(root, "rev-parse", "--git-common-dir");
+  const dir = repoLocation(root, "git-dir");
+  const common = repoLocation(root, "git-common-dir");
   return dir.ok && common.ok && dir.value.trim() !== common.value.trim();
 }
 

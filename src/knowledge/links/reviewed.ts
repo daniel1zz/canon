@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { git } from "../../kernel/git.ts";
+import { repoLocation } from "../../kernel/git.ts";
 import type { Corpus, Rule, Decision } from "../documents/model.ts";
 import { fingerprintOf, indexOf, isReferrer, namedBy, type Link } from "./links.ts";
 
@@ -15,7 +15,7 @@ const key = (from: string, to: string, fingerprint: string) => `${from}>${to}>${
 
 /** The coordination database of the repository at `root`, read-only, or undefined when there is none yet. */
 function coordDb(root: string): Database | undefined {
-  const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const common = repoLocation(root, "absolute-git-common-dir");
   if (!common.ok) return undefined;
   const path = join(common.value, "canon", "state.db");
   if (!existsSync(path)) return undefined;

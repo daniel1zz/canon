@@ -2,6 +2,7 @@ import { canonBuild } from "../kernel/build.ts";
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import { locateFromFiles } from "../kernel/repo-location.ts";
 import { err, ok, type Result } from "../kernel/result.ts";
 
 /**
@@ -467,9 +468,12 @@ export class CoordDb {
 
   /** `<git common dir>/canon/state.db` for the repository containing `cwd`. */
   static pathFor(cwd: string): Result<string> {
-    const r = Bun.spawnSync(["git", "rev-parse", "--git-common-dir"], { cwd, stdout: "pipe", stderr: "pipe" });
-    if (r.exitCode !== 0) return err("io", `not inside a git repository: ${r.stderr.toString().trim()}`);
-    const common = r.stdout.toString().trim();
+    let common = locateFromFiles(cwd, "git-common-dir");
+    if (common === undefined) {
+      const r = Bun.spawnSync(["git", "rev-parse", "--git-common-dir"], { cwd, stdout: "pipe", stderr: "pipe" });
+      if (r.exitCode !== 0) return err("io", `not inside a git repository: ${r.stderr.toString().trim()}`);
+      common = r.stdout.toString().trim();
+    }
     return ok(join(isAbsolute(common) ? common : join(cwd, common), "canon", "state.db"));
   }
 

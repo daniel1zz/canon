@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { git } from "../../kernel/git.ts";
+import { git, repoLocation } from "../../kernel/git.ts";
 import type { CoordDb } from "../db.ts";
 import { nowMs } from "../../kernel/clock.ts";
 
@@ -38,7 +38,7 @@ function alive(pid: number): boolean {
 }
 
 function slotDir(root: string): string {
-  const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const common = repoLocation(root, "absolute-git-common-dir");
   if (!common.ok) throw new Error(`canon heavy run: cannot find the git common directory of ${root}: ${common.error.message}`);
   // reason: in the git common directory so every worktree of the clone, and scripts/remote-test.ts, share the slots (D-191)
   const dir = join(common.value, "canon", "remote", SLOTS_DIR);

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { SKILL_DIRS, type AgentRuntime } from "../kernel/agent.ts";
-import { git } from "../kernel/git.ts";
+import { repoLocation } from "../kernel/git.ts";
 import { err, ok, type Result } from "../kernel/result.ts";
 
 /**
@@ -94,7 +94,7 @@ function isSourceRepository(root: string, target: string, source: string): boole
   if (resolve(target) === resolve(source)) return true;
   const home = dirname(dirname(realpathSync(source)));
   const common = (dir: string): string | undefined => {
-    const r = git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    const r = repoLocation(dir, "absolute-git-common-dir");
     return r.ok ? realpathSync(r.value) : undefined;
   };
   const mine = common(root);

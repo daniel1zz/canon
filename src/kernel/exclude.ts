@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { git } from "./git.ts";
+import { repoLocation } from "./git.ts";
 import { ok, type Result } from "./result.ts";
 
 /** True when the repository's shared info/exclude has no line `line` yet. */
@@ -31,7 +31,7 @@ export function ensureExcluded(root: string, line: string): Result<boolean> {
 const hasLine = (text: string, line: string) => text.split("\n").some((l) => l.trim() === line);
 
 function excludeFile(root: string): Result<string> {
-  const common = git(root, "rev-parse", "--git-common-dir");
+  const common = repoLocation(root, "git-common-dir");
   if (!common.ok) return common;
   const dir = isAbsolute(common.value) ? common.value : join(root, common.value);
   return ok(join(dir, "info", "exclude"));

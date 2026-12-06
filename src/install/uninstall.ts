@@ -8,7 +8,7 @@ import { readConfig, type Config } from "../invocation/config.ts";
 import { GENERATED_DIR } from "../invocation/reference/reference.ts";
 import { batchState, settleBackgroundHooks } from "../work/hooks/hooks.ts";
 import { err, ok, type Result } from "../kernel/result.ts";
-import { git, listWorktreesKeepingState, listWorktreesLocked, toplevel } from "../kernel/git.ts";
+import { git, listWorktreesKeepingState, listWorktreesLocked, toplevel, repoLocation } from "../kernel/git.ts";
 import { CoordDb } from "../work/db.ts";
 import { liveClaims } from "../work/claims/claims.ts";
 import { land } from "../work/land/land.ts";
@@ -226,7 +226,7 @@ async function removeFromMain(root: string, config: Config, opts: UninstallOptio
 
 /** The repository's git common directory, absolute. */
 function commonDir(root: string): Result<string> {
-  return git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  return repoLocation(root, "absolute-git-common-dir");
 }
 
 /** Everything canon keeps outside the tree in this clone (BR-2280, BR-2281, BR-2283), then --remove-knowledge (BR-2282). */
