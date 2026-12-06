@@ -394,9 +394,14 @@ describe("what a parked landing's wait comes to (BR-2708, BR-2709)", () => {
     const b = startNew(root, "Parked first");
     const pb = follower(b.worktree);
     await waitFor("the landing to park", () => parkedWith(root, b.worktree), 60_000);
-    await Bun.sleep(4_000); // more than two leases of 1.8 s since the landing itself last renewed it
-    const expires = ws(root).db.db.query<{ expires_at: string }, [string]>("SELECT expires_at FROM claims WHERE worktree = ?").get(b.worktree)!.expires_at;
-    expect(Date.parse(expires)).toBeGreaterThan(Date.now());
+    // reason: the round comes every third of the 1.8 s lease, shorter than the 2 s stale-time interval, so the claim never
+    // lapses: sample it for more than two leases since the landing itself last renewed it (BR-2708, BR-2108)
+    const lapsed: number[] = [];
+    for (const end = Date.now() + 4_000; Date.now() < end; await Bun.sleep(150)) {
+      const expires = ws(root).db.db.query<{ expires_at: string }, [string]>("SELECT expires_at FROM claims WHERE worktree = ?").get(b.worktree)!.expires_at;
+      if (Date.parse(expires) <= Date.now()) lapsed.push(Date.now());
+    }
+    expect(lapsed).toEqual([]);
     const db = ws(root).db;
     const old = enqueue(db, join(root, "old"), null, "agent:old", processOf(process.pid)!); // no parked column written
     expect(tryTurn(db, old).ahead).toBe(2);
