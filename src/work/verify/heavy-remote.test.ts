@@ -19,7 +19,8 @@ afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, 
  * prepare, run, bring, kill, by the script it is given) and answers by the host's name: `down*` cannot be reached
  * (exit 255); `flaky*` answers the check of BR-2689 but nothing after it; any other host runs the command here with
  * HOME=<homes>/<host>, FAKE_WHERE=<host>, and fake getconf and sysctl reporting FAKE_CPUS_<host> CPUs (8 unset) at
- * load FAKE_LOAD_<host> (0.00 unset).
+ * load FAKE_LOAD_<host> (0.00 unset). FAKE_BRING=drop makes the fetch of --bring outputs lose its connection (exit
+ * 255); FAKE_BRING=garbage makes it exit 0 with bytes that are not a tar.
  */
 const FAKE_SSH = [
   "#!/bin/sh",
@@ -40,6 +41,10 @@ const FAKE_SSH = [
   '  down*) echo "ssh: connect to host $host port 22: Host is down" >&2; exit 255 ;;',
   '  flaky*) if [ "$what" != check ]; then echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; fi ;;',
   'esac',
+  'if [ "$what" = bring ]; then case "${FAKE_BRING-}" in',
+  '  drop) echo "Connection to $host closed by remote host." >&2; exit 255 ;;',
+  '  garbage) echo "not a tar archive"; exit 0 ;;',
+  'esac; fi',
   'mkdir -p "$FAKE_HOMES/$host"',
   'HOME="$FAKE_HOMES/$host" FAKE_WHERE=$host FAKE_CPUS=$cpus FAKE_LOAD=$load PATH="$FAKE_REMOTE_BIN:$PATH" exec sh -c "$cmd"',
   "",
@@ -145,6 +150,21 @@ describe("the tree goes to a host once per content and remote_prepare runs once 
     expect(events(f.root, "heavy.remote.tree")).toHaveLength(2);
   });
 
+  test("BR-2701: preparing a new tree records a heavy.remote.tree event with the host, the tree and remote_prepare; a tree already there records none", () => {
+    const prepare = "echo prepared >> $HOME/prepare.log";
+    const f = fixture(`remote_prepare: "${prepare}"\n`, "remote_hosts:\n  - host: macbook\n");
+    const scratch = mkdtempSync(join(tmpdir(), "canon-tree-")); roots.push(scratch);
+    const tree = worktreeTree(f.root, scratch);
+    expect(cli(f, ["heavy", "run", "--host", "macbook", "--", "true"]).code).toBe(0);
+    expect(events(f.root, "heavy.remote.tree")).toEqual([{ host: "macbook", tree, prepare }]);
+    expect(cli(f, ["heavy", "run", "--host", "macbook", "--", "true"]).code).toBe(0);
+    expect(events(f.root, "heavy.remote.tree")).toHaveLength(1);
+    // without remote_prepare the event says there was none
+    const bare = fixture("", "remote_hosts:\n  - host: macbook\n");
+    expect(cli(bare, ["heavy", "run", "--host", "macbook", "--", "true"]).code).toBe(0);
+    expect(events(bare.root, "heavy.remote.tree")).toEqual([{ host: "macbook", tree: worktreeTree(bare.root, scratch), prepare: null }]);
+  });
+
   test("BR-2701: preparing a new tree keeps the 5 most recent trees and any used in the last hour, and removes the other ready trees and unfinished ones over an hour old", () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n");
     const trees = join(f.homes, "macbook", ".cache", "canon", "heavy", "trees");
@@ -237,6 +257,23 @@ describe("--bring fetches the outputs back", () => {
     expect(local.err).toContain("--bring is for a run on another machine");
     expect(badPattern("out/*.png")).toBeUndefined();
   });
+
+  test("BR-2701 BR-2022: when the command exits 0 there but fetching its outputs fails, over ssh or unpacking here, canon says why and exits 4; a failing command keeps its own exit code", () => {
+    const f = fixture("", "remote_hosts:\n  - host: macbook\n");
+    const run = (code: number, how: string) => cli(f, ["heavy", "run", "--host", "macbook", "--bring", "log.txt", "--", "sh", "-c", `echo done > log.txt; exit ${code}`], { FAKE_BRING: how });
+    const dropped = run(0, "drop");
+    expect(dropped.code).toBe(4);
+    expect(dropped.err).toContain("canon heavy run: the outputs (log.txt) did not come back from macbook: ssh exited 255: Connection to macbook closed by remote host.");
+    const garbled = run(0, "garbage");
+    expect(garbled.code).toBe(4);
+    expect(garbled.err).toContain("canon heavy run: the outputs (log.txt) did not come back from macbook: unpacking here failed: ");
+    expect(existsSync(join(f.root, "log.txt"))).toBe(false);
+    for (const how of ["drop", "garbage"]) {
+      const failing = run(6, how);
+      expect([how, failing.code]).toEqual([how, 6]);
+      expect(failing.err).toContain("did not come back from macbook");
+    }
+  });
 });
 
 describe("a remote failure before the command starts", () => {
@@ -275,6 +312,26 @@ describe("a remote failure before the command starts", () => {
     const r = cli(f, ["heavy", "run", "--host", "auto", "--", "sh", "-c", WHERE]);
     expect(r).toMatchObject({ code: 0, out: "ran on here\n" });
     expect(r.err).toContain("running here instead: macbook: preparing the tree failed");
+  });
+
+  test("BR-2701 BR-2700: a remote_prepare that fails removes the tree's directory on the host, records no heavy.remote.tree, and the next run sends and prepares the tree again", () => {
+    const f = fixture('remote_prepare: "echo try >> $HOME/prepare.log; echo half > half.txt; [ -f $HOME/ok ] || exit 3"\n', "remote_hosts:\n  - host: macbook\n");
+    const scratch = mkdtempSync(join(tmpdir(), "canon-tree-")); roots.push(scratch);
+    const dir = join(f.homes, "macbook", ".cache", "canon", "heavy", "trees", worktreeTree(f.root, scratch));
+    const failed = cli(f, ["heavy", "run", "--host", "macbook", "--", "sh", "-c", WHERE]);
+    expect(failed).toMatchObject({ code: 4, out: "" });
+    expect(failed.err).toContain("canon: remote_prepare exited 3");
+    expect(existsSync(dir)).toBe(false);
+    expect(existsSync(`${dir}.lock`)).toBe(false);
+    expect(events(f.root, "heavy.remote.tree")).toEqual([]);
+    expect(events(f.root, "heavy.remote.start")).toEqual([]);
+    writeFileSync(join(f.homes, "macbook", "ok"), "");
+    const next = cli(f, ["heavy", "run", "--host", "macbook", "--", "sh", "-c", WHERE]);
+    expect(next).toMatchObject({ code: 0, out: "ran on macbook\n" });
+    expect(next.err).toContain("canon heavy run: sending the tree ");
+    expect(readFileSync(join(f.homes, "macbook", "prepare.log"), "utf8")).toBe("try\ntry\n");
+    expect(existsSync(join(dir, ".canon-ready"))).toBe(true);
+    expect(calls(f).filter((c) => c === "macbook prepare")).toHaveLength(2);
   });
 });
 
