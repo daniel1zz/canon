@@ -56,7 +56,7 @@ function status(root: string): string {
 }
 
 describe("worktree pool", () => {
-  test("BR-2703 BR-2486: the removal after landing moves the worktree into the pool: under .pool/, detached at main, branch deleted, status counts it", async () => {
+  test("BR-2703 BR-2486 BR-2192: the removal after landing moves the worktree into the pool: under .pool/, detached at main, branch deleted, status counts it", async () => {
     const root = poolProject();
     const s = await landed(root, "One");
     const marker = deps(s.worktree);
