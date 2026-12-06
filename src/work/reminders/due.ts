@@ -1,4 +1,4 @@
-import { failedLandedReviews } from "../../knowledge/review/landed-queue.ts";
+import { failedLandedReviews, reviewFailedKey } from "../../knowledge/review/landed-queue.ts";
 import { openFindings, type OpenFinding } from "../../knowledge/review/findings/findings.ts";
 import { overturned, questions } from "../humans/questions.ts";
 import type { ChangeState } from "../../knowledge/changes/state.ts";
@@ -136,14 +136,11 @@ export function unverifiedItems(ws: Workspace, corpus: Corpus): DueItem[] {
 
 const item = (key: string, kind: string, since: string | null, summary: string, next: string, foldNext: string, group: Group, tier: 0 | 1 | 2): DueItem => ({ key, kind, since, summary, next, foldNext, group, tier });
 
-/** The landed rule reviews that failed and were not run again since (BR-2441): `canon work review-landed --again`. */
+/** The landed rule reviews that failed and were not run again since (BR-2441), except those the owner declined over budget (BR-2490): `canon work review-landed --again`. */
 function failedReviews(ws: Workspace): DueItem[] {
-  return failedLandedReviews(ws.db)
-
-    .map((r) => {
-      const subject = r.change ?? r.head.slice(0, 9);
-      return item(`review-failed:${subject}:${r.landed}`, "review-failed", r.finished_at ?? r.queued_at, `the rule review after its landing could not run (log: ${r.log})`, `canon work review-landed --again ${r.change ?? "<C-n>"} --event ${r.landed}`, "canon work review-landed --again <n>", "judge", 0);
-    });
+  return failedLandedReviews(ws.db).map((r) =>
+    item(reviewFailedKey(r), "review-failed", r.finished_at ?? r.queued_at, `the rule review after its landing could not run (log: ${r.log})`, `canon work review-landed --again ${r.change ?? "<C-n>"} --event ${r.landed}`, "canon work review-landed --again <n>", "judge", 0),
+  );
 }
 
 /** The quality standards that did not pass or are stale, one item each (BR-2591, D-145); their state is worked out in knowledge/quality (BR-2589). */

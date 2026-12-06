@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { err, ok, type Result } from "../../kernel/result.ts";
+import { err, ok, type CanonError, type Result } from "../../kernel/result.ts";
 import type { CoordDb } from "../../work/db.ts";
 import { ask } from "../../work/humans/questions.ts";
 
@@ -13,9 +13,18 @@ interface ReviewPlan {
   readonly prompts: readonly string[];
 }
 
-type Permission = { readonly allowed: true } | { readonly allowed: false; readonly message: string };
+type Permission = { readonly allowed: true } | { readonly allowed: false; readonly message: string; readonly question: number };
 const APPROVE = "同意本次评审";
-const DECLINE = "不运行本次评审";
+/** The option by which the owner declines a review over budget (BR-2490). */
+export const BUDGET_DECLINE = "不运行本次评审";
+
+/** A review refused for its budget, with the question that asks the owner (BR-2490). */
+export interface BudgetRefusal extends CanonError {
+  readonly question: number;
+}
+
+/** The budget question a review error was refused on; undefined for any other error (BR-2490). */
+export const budgetQuestion = (e: CanonError): number | undefined => ("question" in e && typeof e.question === "number" ? e.question : undefined);
 
 /** Check the complete actual call plan, and atomically spend one exact owner approval (BR-2490, D-123). */
 export function reviewBudget(db: CoordDb, actor: string, plan: ReviewPlan): Result<Permission> {
@@ -43,11 +52,11 @@ export function reviewBudget(db: CoordDb, actor: string, plan: ReviewPlan): Resu
       }
       let id = previous?.id;
       if (!previous || consumed) {
-        id = ask(db, actor, plan.subject, question, [APPROVE, DECLINE]);
+        id = ask(db, actor, plan.subject, question, [APPROVE, BUDGET_DECLINE]);
         db.event(actor, "review.budget.ask", plan.subject, { ...detail, question: id });
       }
       const retry = plan.kind === "preview" ? "canon work review" : `canon work review-landed --again ${plan.subject}`;
-      return ok({ allowed: false, message: `review budget: question #${id}: ${question} No reviewer was run. Ask the owner with this question and record their answer with canon human answer; after approval retry ${retry}.` });
+      return ok({ allowed: false, message: `review budget: question #${id}: ${question} No reviewer was run. Ask the owner with this question and record their answer with canon human answer; after approval retry ${retry}.`, question: id! });
     }).immediate();
   } catch (e) {
     return err("io", `the review budget question or approval could not be recorded: ${(e as Error).message}; no reviewer was run`);

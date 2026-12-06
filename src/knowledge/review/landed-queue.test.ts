@@ -431,4 +431,20 @@ describe("failed reviews after landing in status and the to-do list (BR-2441, BR
     expect(failedLines()).toEqual([`main: the review after the landing of ${b.change} failed (log: ${bJob.log}): ${rerunB}`]);
     expect(failedDue()).toEqual([rerunB]);
   }, 90_000);
+
+  test("BR-2449 BR-2583: a failed review the agenda marked not doing with canon work handled leaves canon work status too", async () => {
+    const { root, fail } = queueProject();
+    const run = (...args: string[]) => Bun.spawnSync(["bun", CLI, "work", ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:a" } });
+    writeFileSync(fail, "");
+    const s = ruleChange(root, 1);
+    expect((await land(ws(s.worktree), FAST, quiet)).kind).toBe("landed");
+    expect((await runLandedReviews(ws(root), quiet, undefined)).ok).toBe(true);
+    const job = jobs(root)[0]!;
+    expect(run("status").stdout.toString()).toContain(`the review after the landing of ${s.change} failed`);
+    const handled = run("handled", `review-failed:${s.change}:${job.landed}`, "--not-doing", "reviewed by hand");
+    expect(handled.exitCode).toBe(0);
+    expect(run("status").stdout.toString()).not.toContain("failed (log:");
+    const due = dueItems(ws(root));
+    expect(due.ok && due.value.filter((i) => i.kind === "review-failed")).toEqual([]);
+  }, 60_000);
 });

@@ -9,7 +9,7 @@ import type { Doc } from "../documents/model.ts";
 import { findDoc } from "../query/query.ts";
 import { answerParser, changeBasis, partsNote, reviewPromptParts, runReviews, splitNote, type ReviewLimits, type ReviewVerdict, onlyChangedBlock, type Slots } from "./review.ts";
 import { criteriaOn, type ProjectCriterion } from "./criteria.ts";
-import { reviewBudget } from "./budget.ts";
+import { reviewBudget, type BudgetRefusal } from "./budget.ts";
 import { REVIEW_NONE } from "./config-keys.ts";
 import { reviewTree } from "../../work/land/checks/review-tree.ts";
 import { architectureOf, couldNotRun, duplicateReviewPrompt, reviewScope, reviewSettingsOn, standingTouched, type ReviewSettings } from "../../work/land/checks/review-scope.ts";
@@ -176,7 +176,11 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
   }
   const budget = reviewBudget(ws.db, ws.actor, { kind: "land", subject: change ?? head, reviewer: job.reviewer ?? base, command: reviewer, maxCalls: s.reviewMaxCalls, maxBytes: s.reviewMaxTotalPromptBytes, prompts: [...rulePrompts, ...(duplicate !== undefined ? [duplicate] : [])] });
   if (!budget.ok) return budget;
-  if (!budget.value.allowed) return err("refused", budget.value.message);
+  // reason: the question goes with the refusal, so the failed review is linked to the owner's answer (BR-2490, #370)
+  if (!budget.value.allowed) {
+    const refusal: BudgetRefusal = { code: "refused", message: budget.value.message, question: budget.value.question };
+    return { ok: false, error: refusal };
+  }
   if (wording.length > 0) {
     const judged = await judgeLandedWording(ws, { change, head, reviewerAt: job.reviewer ?? base, at: job.reviewer ? "main" : "before" }, say, reviewer, limits, tree, wording);
     if (!judged.ok) return judged;

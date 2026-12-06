@@ -5,6 +5,8 @@ import { FAST, project, quiet, sh, startNew, ws } from "../../work/testkit.ts";
 import { land } from "../../work/land/land.ts";
 import { runLandedReviews } from "./landed-queue.ts";
 import { reviewBudget } from "./budget.ts";
+import { dueItems } from "../../work/reminders/agenda.ts";
+import { checkDispatch } from "../../work/goal/dispatch.ts";
 
 const CLI = join(import.meta.dir, "../../invocation/main.ts");
 function cli(root: string, ...args: string[]) {
@@ -210,4 +212,44 @@ test("BR-2490 BR-2441 BR-2449: post-land budget denial preserves the landing, re
   expect(jobs().map((j) => j.state)).toEqual(["failed", "failed", "done"]);
   expect(t.seen()).toEqual(["land", "land"]);
   expect(sh(t.root, "rev-parse", "main")).toBe(landed);
+});
+
+test("BR-2490 BR-2527 BR-2655 BR-2441 BR-2166 BR-2449: a post-land review the owner declined over budget leaves the agenda, the stop check and status, and after-land says so and exits 0; --again runs it again; unanswered or approved it is failed", async () => {
+  const t = fixture();
+  sh(t.worktree, "add", "-A");
+  sh(t.worktree, "commit", "-qm", "reviewed changes");
+  expect((await land(ws(t.worktree), FAST, quiet)).kind).toBe("landed");
+  expect((await runLandedReviews(ws(t.root), quiet, undefined)).ok).toBe(true);
+  const states = () => t.db.query<{ state: string }, []>("SELECT state FROM landed_reviews ORDER BY id").all().map((j) => j.state);
+  const listed = () => {
+    const due = dueItems(ws(t.root, "agent:budget"));
+    if (!due.ok) throw new Error(due.error.message);
+    // reason: each look at the stop check starts fresh, so an earlier stop it let go does not hide the item (BR-2655)
+    t.db.query("DELETE FROM dispatch_state").run();
+    const stopped = checkDispatch(ws(t.root, "agent:budget"), "agent:budget", "agent:budget", t.root);
+    if (!stopped.ok) throw new Error(stopped.error.message);
+    return {
+      due: due.value.filter((i) => i.kind === "review-failed").length,
+      stop: (stopped.value?.reason ?? "").includes("review-failed:"),
+      status: cli(t.root, "work", "status").out.includes(`the review after the landing of ${t.change} failed`),
+    };
+  };
+  expect(states()).toEqual(["failed"]);
+  const first = t.questions()[0]!.id;
+  expect(listed()).toEqual({ due: 1, stop: true, status: true });
+  expect(cli(t.root, "work", "after-land", t.change).code).toBe(1);
+  t.answer(first, DECLINE);
+  expect(listed()).toEqual({ due: 0, stop: false, status: false });
+  const declined = cli(t.root, "work", "after-land", t.change);
+  expect(declined.code).toBe(0);
+  expect(declined.out).toContain(`not run: the owner declined it (question #${first}: ${DECLINE})`);
+  // --again still runs it; main's current reviewer makes a new plan, so a new question, unanswered: failed again
+  expect(cli(t.root, "work", "review-landed", "--again", t.change).code).toBe(0);
+  expect((await runLandedReviews(ws(t.root), quiet, undefined)).ok).toBe(true);
+  expect(states()).toEqual(["failed", "failed"]);
+  expect(t.questions()).toHaveLength(2);
+  expect(listed()).toEqual({ due: 1, stop: true, status: true });
+  t.answer(t.questions()[1]!.id, APPROVE);
+  expect(listed()).toEqual({ due: 1, stop: true, status: true });
+  expect(cli(t.root, "work", "after-land", t.change).code).toBe(1);
 });

@@ -11,7 +11,8 @@ import { ensureAcceptRunner, landedAcceptance, renderAcceptance, type AcceptJob 
  */
 export interface AfterLand {
   readonly batch: BackgroundBatch | undefined;
-  readonly review: (Job & { readonly lines: readonly string[] }) | undefined;
+  /** `declined`: the budget question the owner answered 不运行本次评审, which is why it did not run (BR-2490). */
+  readonly review: (Job & { readonly lines: readonly string[]; readonly declined?: number }) | undefined;
   /** The removal of the landed worktree started by land --finish (BR-2486), when one was started. */
   readonly clean?: ReturnType<typeof readCleanAfterLanding>;
   /** The acceptance after the same landing (BR-2667), when one was queued. */
@@ -30,7 +31,8 @@ export function readAfterLand(ws: Workspace, change: string | undefined, log?: s
   return { batch, review, ...(clean ? { clean } : {}), ...(acceptance ? { acceptance } : {}) };
 }
 
-const reviewState = (j: Job): BatchState => (j.state === "done" ? "ok" : j.state === "failed" ? "failed" : "running");
+// reason: a review the owner declined over its budget did not fail; it was not wanted (BR-2490, BR-2166)
+const reviewState = (j: Job & { readonly declined?: number }): BatchState => (j.state === "done" || (j.state === "failed" && j.declined !== undefined) ? "ok" : j.state === "failed" ? "failed" : "running");
 
 /** BR-2667: could not run is a failure, queued or running is not finished; a rule's or standard's fail is not (it goes to the agenda). */
 const acceptState = (j: AcceptJob): BatchState => (j.state === "failed" ? "failed" : j.state === "queued" || j.state === "running" ? "running" : "ok");
@@ -72,7 +74,7 @@ export function renderAfterLandAll(r: AfterLand): string {
   const out: string[] = [];
   if (r.batch) out.push(renderAfterLand(r.batch));
   if (r.review) {
-    const what = { queued: "queued, not started yet", running: "running", done: "finished", failed: "could not run" }[r.review.state];
+    const what = r.review.declined !== undefined ? `not run: the owner declined it (question #${r.review.declined}: 不运行本次评审)` : { queued: "queued, not started yet", running: "running", done: "finished", failed: "could not run" }[r.review.state];
     out.push(`review after the landing${r.review.change ? ` of ${r.review.change}` : ""} (log: ${r.review.log}): ${what}`, ...r.review.lines.map((l) => `  ${l}`));
   }
   if (r.acceptance) out.push(...renderAcceptance(r.acceptance));

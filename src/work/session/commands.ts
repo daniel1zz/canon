@@ -158,7 +158,7 @@ const status = defineCommand({
     const gone = goneLanders(ws.db);
     const untested = untestedNotice(ws);
     const unreviewed = unreviewedNotice(ws);
-    const failedReviews = failedReviewNotice(ws.db);
+    const failedReviews = failedReviewNotice(ws);
     const chores = must(choresInFlight(ws));
     // reason: stalled and closed come from the change states, computed once for both (BR-2522, BR-2497, BR-2571)
     const states = must(changeStates(ws, { delegatable: false })).states;
