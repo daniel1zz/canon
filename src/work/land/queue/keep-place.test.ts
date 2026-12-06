@@ -268,7 +268,8 @@ describe("kept places end to end, through real landings", () => {
       const go = join(root, "..", `${root.split("/").pop()}-go`);
       const hit = join(root, "..", `${root.split("/").pop()}-hit`);
       writeFileSync(join(hooks, "post-checkout"), `#!/bin/sh\nif [ -f ${go} ]; then rm ${go}; touch ${hit}; ${boundedLoop(`[ ! -e ${go}.release ]`)}; fi\n`, { mode: 0o755 });
-      const p3 = Bun.spawn(["bun", CLI, "work", "land"], { cwd: c3.worktree, stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:a" } });
+      // reason: this landing waits itself, as before D-197; parking would leave a dispatcher running after the test (BR-2707)
+      const p3 = Bun.spawn(["bun", CLI, "work", "land"], { cwd: c3.worktree, stdout: "pipe", stderr: "pipe", env: { ...process.env, CANON_ACTOR: "agent:a", CANON_LAND_PARK: "0" } });
       const entry = (wt: string) => d.db.query<{ id: number; state: string }, [string]>("SELECT id, state FROM queue WHERE worktree = ? ORDER BY id DESC LIMIT 1").get(wt);
       await until(() => entry(c3.worktree)?.state === "waiting");
       const l4 = land(ws(c4.worktree), FAST, quiet);
