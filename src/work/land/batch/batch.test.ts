@@ -105,6 +105,40 @@ describe("batched landings", () => {
     }, TIMED);
   }
 
+  test("BR-2645 BR-2173: a batch's failed cross run is bisected with only the files that failed on its top, then the prefix that lands runs its full cross tests once", async () => {
+    const { root } = batchProject("");
+    const dir = dirname(root);
+    const runs = (name: string) => { const f = join(dir, `${basename(root)}-${name}`); return existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").length : 0; };
+    writeFileSync(join(root, "canon/config.yaml"), [
+      "floor: 'true'", "floor_timing: after", "floor_quiet_minutes: 0", "land_batch_max: 3", 'tests: ["shared.sh", "other.sh"]',
+      'test_select_command: "sh select.sh"', 'test_command: "sh {file} {report}"', "review: none",
+    ].join("\n") + "\n");
+    writeFileSync(join(root, "select.sh"), "cat >/dev/null\nprintf 'shared.sh\\tshared dependency\\nother.sh\\tshared dependency\\n'\n");
+    const report = `echo '<testsuites><testsuite name="s"><testcase name="works" classname="" /></testsuite></testsuites>' > "$1"`;
+    // reason: shared.sh fails only once the third change joins the first; other.sh always passes and counts its runs
+    writeFileSync(join(root, "shared.sh"), [`echo run >> "${join(dir, `${basename(root)}-shared`)}"`, report, "test ! -f a.txt || test ! -f c.txt"].join("\n") + "\n");
+    writeFileSync(join(root, "other.sh"), [`echo run >> "${join(dir, `${basename(root)}-other`)}"`, report].join("\n") + "\n");
+    sh(root, "add", ".");
+    sh(root, "commit", "-qm", "configure shared cross tests");
+    const a = startNew(root, "First");
+    const b = startNew(root, "Second");
+    const c = startNew(root, "Third");
+    commitFile(a.worktree, "a.txt", "a");
+    commitFile(b.worktree, "b.txt", "b");
+    commitFile(c.worktree, "c.txt", "c");
+    commitFile(root, "base.txt", "advance main");
+    const { out, said } = await landTogether(root, [a.worktree, b.worktree, c.worktree], { ...FAST, finish: true });
+    expect(out.map((o) => (o.kind === "refused" ? o.reason : o.kind))).toEqual(["landed", "landed", "check"]);
+    // the top (3 changes) fails; prefixes of 1 and 2 run shared.sh alone; the prefix of 2 that lands then runs both
+    expect(runs("shared")).toBe(4);
+    expect(runs("other")).toBe(2);
+    expect(said[0]!.filter((l) => l.includes("only the ones that failed on the batch's top"))).toHaveLength(2);
+    expect(evs(root, "batch.fail").map((e) => e.culprit)).toEqual([entryId(root, c.worktree)]);
+    expect(existsSync(join(root, "b.txt")) && !existsSync(join(root, "c.txt"))).toBe(true);
+    const head = sh(root, "rev-parse", "main");
+    await until(() => evs(root, "floor.pass").some((event) => event.sha === head) && !liveWatcher(ws(root).db));
+  }, TIMED);
+
   test("BR-2645 BR-2218: a config-changing member keeps its own turn and test command", async () => {
     const { root } = batchProject("floor_timing: after\nfloor_quiet_minutes: 0\nland_batch_max: 2\ntest_select_command: 'cat >/dev/null'\ntest_command: 'sh {file} {report}'\n");
     const a = startNew(root, "Regular");

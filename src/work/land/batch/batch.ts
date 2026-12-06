@@ -410,15 +410,20 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     const passed = new Set<number>();
     let n = links.length;
     const laneList = laned ? laned.config.lanes.filter((l) => laned.held.includes(l.name)) : [];
-    const floorOn = async (len: number): Promise<{ ok: boolean; log: string; skipped: boolean; fallback?: boolean }> => {
+    /**
+     * Tests the prefix of length `len`. `only` narrows a cross-test run to the files that failed on the chain's top: the
+     * bisection looks for where those start failing (BR-2645). `full` is false when that left out a file the prefix
+     * selects, so a pass does not count as the prefix having passed its cross tests.
+     */
+    const floorOn = async (len: number, only?: ReadonlySet<string>): Promise<{ ok: boolean; log: string; skipped: boolean; fallback?: boolean; full: boolean; failed: readonly string[] }> => {
       const tip = links[len - 1]!.head;
       const co = git(dir, "checkout", "-q", "--detach", tip);
-      if (!co.ok) return { ok: false, log: co.error.message, skipped: false };
+      if (!co.ok) return { ok: false, log: co.error.message, skipped: false, full: true, failed: [] };
       if (t.crossBatch) {
         const config = readWorkConfig(dir);
-        if (!config.ok) return { ok: false, skipped: false, log: config.error.message, fallback: true };
+        if (!config.ok) return { ok: false, skipped: false, log: config.error.message, fallback: true, full: true, failed: [] };
         const all = testFilesFor(dir, config.value);
-        if (!all.ok) return { ok: false, skipped: false, log: all.error.message, fallback: true };
+        if (!all.ok) return { ok: false, skipped: false, log: all.error.message, fallback: true, full: true, failed: [] };
         const available = new Set(all.value);
         const files = new Set<string>();
         for (const link of links.slice(0, len)) {
@@ -426,38 +431,42 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
           if (link.head === tip) continue;
           // The selector or its dependency graph may give a different answer on the combined tree.
           const onTip = crossTests(dir, link.before, link.base, config.value.testSelectCommand, available);
-          if (!onTip.ok) return { ok: false, skipped: false, log: onTip.error.message, fallback: true };
+          if (!onTip.ok) return { ok: false, skipped: false, log: onTip.error.message, fallback: true, full: true, failed: [] };
           for (const f of onTip.value.files) files.add(f);
         }
         for (const file of files) {
-          if (!available.has(file)) return { ok: false, skipped: false, log: `required test disappeared: ${file}`, fallback: true };
+          if (!available.has(file)) return { ok: false, skipped: false, log: `required test disappeared: ${file}`, fallback: true, full: true, failed: [] };
         }
-        if (!files.size) return { ok: true, log: "", skipped: false };
+        // reason: while bisecting, only the files that failed on the top say where the failure starts; the prefix that
+        // will land gets its full cross tests afterwards, since `full` is false here (BR-2645, BR-2173)
+        const chosen = only ? [...files].filter((f) => only.has(f)) : [...files];
+        const full = chosen.length === files.size;
+        if (!chosen.length) return { ok: true, log: "", skipped: false, full, failed: [] };
         const gate = await t.running.gate?.();
-        if (gate && !gate.ok) return { ok: false, skipped: false, log: gate.error.message, fallback: true };
+        if (gate && !gate.ok) return { ok: false, skipped: false, log: gate.error.message, fallback: true, full: true, failed: [] };
         run++;
-        say(`batch: ${files.size} shared cross test file(s) on ${names(links.slice(0, len))} (${tip.slice(0, 9)})`);
-        const results = await runLandingTests(ws, dir, config.value.testCommand, [...files].sort(), landingGroups(t.running), ws.config.testJobs, say);
-        const failed = results.find((r) => r.exitCode !== 0);
-        return { ok: !failed, log: failed ? `${failed.file} failed on ${tip}:\n${tail(failed.output)}` : "", skipped: false };
+        say(`batch: ${chosen.length} shared cross test file(s) on ${names(links.slice(0, len))} (${tip.slice(0, 9)})${full ? "" : `: only the ones that failed on the batch's top, of ${files.size}`}`);
+        const results = await runLandingTests(ws, dir, config.value.testCommand, chosen.sort(), landingGroups(t.running), ws.config.testJobs, say);
+        const failed = results.filter((r) => r.exitCode !== 0);
+        return { ok: failed.length === 0, log: failed[0] ? `${failed[0].file} failed on ${tip}:\n${tail(failed[0].output)}` : "", skipped: false, full, failed: failed.map((r) => r.file) };
       }
       if (laned) {
         // reason: each held lane's command runs once on the prefix's top; a failure is bisected like a floor's (BR-2678, D-42)
         run++;
         if (len > 1) say(`batch: lane command(s) on ${names(links.slice(0, len))} (${tip.slice(0, 9)})`);
         const failed = await runLanes(ws, say, { wt: dir, entry: t.entry, subject: t.subject, lanes: laneList, running: t.running, tag: `-batch${run > 1 ? `-${run}` : ""}` });
-        return { ok: failed === undefined, log: failed?.message ?? "", skipped: false };
+        return { ok: failed === undefined, log: failed?.message ?? "", skipped: false, full: true, failed: [] };
       }
       const skip = floorSkip(dir, t.base, tip, say);
       if (skip) {
         say(`floor: skipped — all ${skip.paths.length} changed path(s) of the batch are under floor_skip_paths (${skip.under.join(", ")})`);
         ws.db.event(ws.actor, "floor.skip", t.subject, { entry: t.entry, paths: skip.paths.slice(0, 50), under: skip.under });
-        return { ok: true, log: "", skipped: true };
+        return { ok: true, log: "", skipped: true, full: true, failed: [] };
       }
       run++;
       if (len > 1) say(`batch: floor on ${names(links.slice(0, len))} (${tip.slice(0, 9)})`);
       const floor = await runFloor(ws, say, dir, `land-${t.entry}-batch${run > 1 ? `-${run}` : ""}.log`, t.running);
-      return { ok: floor.code === 0, log: `floor exited ${floor.code} (full log: ${floor.log})\n${floor.tail}`, skipped: false };
+      return { ok: floor.code === 0, log: `floor exited ${floor.code} (full log: ${floor.log})\n${floor.tail}`, skipped: false, full: true, failed: [] };
     };
     let skipped = false;
     for (;;) {
@@ -469,12 +478,13 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         let lo = 0;
         let hi = n; // prefix length n fails
         let failLog = top.log;
+        const only = t.crossBatch && top.failed.length > 0 ? new Set(top.failed) : undefined;
         while (hi - lo > 1) {
           const mid = Math.floor((lo + hi) / 2);
-          const r = await floorOn(mid);
+          const r = await floorOn(mid, only);
           if (r.fallback) return giveUp(r.log, "cross-tests");
           if (r.ok) {
-            passed.add(mid);
+            if (r.full) passed.add(mid);
             lo = mid;
           } else {
             hi = mid;
