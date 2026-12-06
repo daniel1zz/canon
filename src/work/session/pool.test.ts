@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { clean, stop, worktreesDir } from "./session.ts";
+import { clean, start, stop, worktreesDir } from "./session.ts";
 import { cleanAfterLanding } from "./clean-after-land.ts";
 import { pooledCount } from "./pool.ts";
 import { land } from "../land/land.ts";
@@ -156,6 +156,26 @@ describe("worktree pool", () => {
     expect(existsSync(join(b.worktree, "node_modules"))).toBe(false);
     expect(pooledCount(ws(root))).toBe(0);
     expect(worktrees(root).map((w) => w.path).sort()).toEqual([sh(root, "rev-parse", "--show-toplevel"), b.worktree].sort());
+  }, 60_000);
+
+  test.skipIf(process.platform !== "darwin")("BR-2703 BR-2705: with no pooled worktree to use, the start on macOS clones the new worktree from the worktree template", async () => {
+    const root = poolProject();
+    // the primary checkout's regenerable ignored file reaches a new worktree only through the template, made at the first start (BR-2705)
+    const primaryDeps = deps(root);
+    const a = await landed(root, "A");
+    expect(clean(ws(root), quiet).ok).toBe(true);
+    rmSync(join(poolOf(root), "1"), { recursive: true, force: true });
+    const said: string[] = [];
+    const r = start(ws(root), { title: "B", fields: { owner_gate: "none: test fixture", advances: "none: test fixture" } }, (l) => said.push(l));
+    if (!r.ok) throw new Error(r.error.message);
+    const b = r.value;
+    expect(b.worktree).not.toBe(a.worktree);
+    expect(pooledCount(ws(root))).toBe(0);
+    expect(said.filter((l) => l.includes("not cloned from the worktree template"))).toEqual([]);
+    expect(existsSync(templateDir(sh(root, "rev-parse", "--path-format=absolute", "--git-common-dir")))).toBe(true);
+    expect(existsSync(join(b.worktree, primaryDeps.slice(root.length)))).toBe(true);
+    expect(sh(b.worktree, "symbolic-ref", "--short", "HEAD")).toBe(b.branch);
+    expect(sh(b.worktree, "status", "--porcelain")).toBe("");
   }, 60_000);
 
   test("BR-2703 BR-2702: a worktree pooled before `worktree.sparse` was declared is taken out with the new declaration applied", async () => {
