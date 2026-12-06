@@ -22,6 +22,7 @@ import { readCorpus } from "../../knowledge/documents/read.ts";
 import type { ChangeLinks } from "../../knowledge/changes/links.ts";
 import { createDoc, highestNumber } from "../../knowledge/documents/write.ts";
 import { worktreesDirOf } from "./config-keys.ts";
+import { enterPool, isPooled, takeFromPool, trimPool } from "./pool.ts";
 import { noPort, portFor, type PortLookup } from "../hooks/ports.ts";
 import { firstCommitStep, mainIsUnborn, addDeclaredWorktree, git, ignoredPaths, isClean, listWorktreesLocked, removeWorktree, unregenerable, sparseLine, type WorktreeInfo } from "../../kernel/git.ts";
 import { GENERATED_DIR } from "../../invocation/reference/reference.ts";
@@ -258,7 +259,9 @@ function startWorkspace(ws: Workspace, input: { subject: string; branch: string;
     // would write upstream config (branch.autoSetupMerge=always tracks a local start point too, issue #27) and lock .git/config.
     // reason: BR-2223 — addDeclaredWorktree takes the worktree lock: concurrent adds read each other's half-made .git/worktrees/<id> (issue #32).
     // It checks out the way the project's `worktree` declares (BR-2702).
-    const add = addDeclaredWorktree(ws.primary, ws.config.worktree, path, hasBranch ? [path, branch] : ["--no-track", "-b", branch, path, main]);
+    // reason: a pooled worktree switched to the branch rewrites only the files that differ from main; an empty pool adds one as before (BR-2703)
+    const pooled = takeFromPool(ws, path, hasBranch ? [branch] : ["--no-track", "-b", branch, main], say);
+    const add = pooled ? ok(path) : addDeclaredWorktree(ws.primary, ws.config.worktree, path, hasBranch ? [path, branch] : ["--no-track", "-b", branch, path, main]);
     if (!add.ok) {
       releaseClaim(ws.db, changeId, ws.actor);
       ws.db.event(ws.actor, "start.refuse", changeId, { reason: "worktree", error: add.error.message });
@@ -453,12 +456,17 @@ export function stop(ws: Workspace, next: string, note: string | undefined, rele
  * Removes the change worktrees that cannot lose work (BR-2019). With `only`, just those changes' worktrees
  * (BR-2152): every name must be a change, or nothing is removed; a named change without a worktree is kept, saying so.
  */
-export function clean(ws: Workspace, say: Say, only?: readonly string[], opts: { released?: boolean } = {}): Result<{ removed: string[]; kept: string[] }> {
+/**
+ * A worktree clean would delete goes into the worktree pool instead while it has room (BR-2703): not a released one, whose
+ * commits are not on main, and not with `pool: false` (`canon uninstall`). `pooled` lists those of `removed` that went there.
+ */
+export function clean(ws: Workspace, say: Say, only?: readonly string[], opts: { released?: boolean; pool?: boolean } = {}): Result<{ removed: string[]; kept: string[]; pooled: string[] }> {
   const wts = listWorktreesLocked(ws.primary);
   if (!wts.ok) return wts;
   const removed: string[] = [];
   const kept: string[] = [];
-  const ours = wts.value.filter((w) => w.path.startsWith(worktreesDir(ws) + "/"));
+  const pooled: string[] = [];
+  const ours = changeWorktrees(ws, wts.value);
   let named: Set<string> | undefined;
   if (only !== undefined && only.length > 0) {
     // reason: ids are matched as `canon work start` matches them, whatever their case; messages keep the name as typed (BR-2152, issue #54)
@@ -522,9 +530,12 @@ export function clean(ws: Workspace, say: Say, only?: readonly string[], opts: {
       continue;
     }
     let gone = false;
+    let into: string | undefined;
     try {
+      const parked = opts.released || opts.pool === false ? ok(undefined) : enterPool(ws, w.path);
+      into = parked.ok ? parked.value : undefined;
       // reason: without --force, so git itself still refuses if the worktree changed since the checks above.
-      const rm = removeWorktree(ws.primary, w.path);
+      const rm = into !== undefined ? ok("") : removeWorktree(ws.primary, w.path);
       if (!rm.ok) {
         kept.push(`${w.path}: ${rm.error.message}`);
         continue;
@@ -537,9 +548,17 @@ export function clean(ws: Workspace, say: Say, only?: readonly string[], opts: {
       unholdClaim(ws.db, gone ? { ...hold.value, prior: null } : hold.value);
     }
     removed.push(w.path);
-    say(`removed ${w.path}`);
+    if (into !== undefined) pooled.push(w.path);
+    say(`removed ${w.path}${into !== undefined ? ` (into the worktree pool as ${into})` : ""}`);
   }
-  return ok({ removed, kept });
+  // reason: a pool larger than `worktree.pool` (lowered, or 0) is cut back as clean deletes a worktree (BR-2703)
+  if (only === undefined || only.length === 0) removed.push(...trimPool(ws, opts.pool === false ? 0 : ws.config.worktreePool, say));
+  return ok({ removed, kept, pooled });
+}
+
+/** The change worktrees: directly in the worktree directory, not the pooled ones under its `.pool` (BR-2047, BR-2703). */
+export function changeWorktrees(ws: Workspace, all: readonly WorktreeInfo[]): WorktreeInfo[] {
+  return all.filter((w) => w.path.startsWith(worktreesDir(ws) + "/") && !isPooled(ws, w.path));
 }
 
 /**

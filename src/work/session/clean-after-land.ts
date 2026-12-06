@@ -108,13 +108,13 @@ export function removeReleased(ws: Workspace, say: Say, subject: string, worktre
  * the only reason it stays is a process inside it; any other reason, or the last try, ends it with the reason said.
  * `released`: `--after-release`, the worktree of a released change, whose branch is kept (BR-2025).
  */
-export async function cleanAfterLanding(ws: Workspace, say: Say, subject: string, delaysMs: readonly number[] = CLEAN_RETRY_DELAYS_MS, released = false): Promise<Result<{ removed: string[]; kept: string[] }>> {
+export async function cleanAfterLanding(ws: Workspace, say: Say, subject: string, delaysMs: readonly number[] = CLEAN_RETRY_DELAYS_MS, released = false): Promise<Result<{ removed: string[]; kept: string[]; pooled: string[] }>> {
   const again = released ? `canon work clean ${subject} --${AFTER_RELEASE_FLAG}` : `canon work clean ${subject}`;
   for (let i = 0; ; i++) {
     const r = clean(ws, () => {}, [subject], { released });
     if (!r.ok || r.value.removed.length > 0 || !inUse(r.value.kept) || i >= delaysMs.length) {
       if (r.ok) {
-        for (const p of r.value.removed) say(`removed ${p}${released ? `; its branch is kept, and ${resumeCommand(subject)} checks it out again` : ""}`);
+        for (const p of r.value.removed) say(`removed ${p}${released ? `; its branch is kept, and ${resumeCommand(subject)} checks it out again` : ""}${r.value.pooled.includes(p) ? " (into the worktree pool, for the next start to reuse)" : ""}`);
         for (const k of r.value.kept) say(`kept ${k}${inUse([k]) ? `; run ${again} once you have left it` : ""}`);
       }
       return r;

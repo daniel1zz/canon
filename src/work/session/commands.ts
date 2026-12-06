@@ -41,6 +41,7 @@ import { reasonArg, whyOn } from "./reason.ts";
 import { overlapsOf } from "./overlap.ts";
 import { clean, LESSON_REMINDER, mainCorpus, start, startChore, stop } from "./session.ts";
 import { AFTER_RELEASE_FLAG, CLEAN_DONE, cleanAfterLanding, removeReleased } from "./clean-after-land.ts";
+import { pooledCount } from "./pool.ts";
 import { choreIn, choresInFlight, isChore, normalizeSubject } from "./subject.ts";
 import { redMainNotice, startFixMain } from "../watch/redmain.ts";
 import { ensureWatcher, untestedNotice } from "../watch/watch.ts";
@@ -166,7 +167,9 @@ const status = defineCommand({
     const stalled = states.flatMap((s) => (s.stalled ? [s.stalled] : []));
     const closed = new Set(states.filter(isClosed).map((s) => s.id));
     const remote = ws.config.remoteHosts;
-    const data = { chores, ...(stalled.length > 0 ? { stalled } : {}), ...(untested.length > 0 ? { untested } : {}), ...(unreviewed.length > 0 ? { unreviewed } : {}), ...(failedReviews.length > 0 ? { failed_reviews: failedReviews } : {}), claims: claimsWithState(ws.db), queue: activeQueue(ws.db).map((q) => ({ ...q, lander_gone: gone.has(q.id) })), landings: openAttempts(ws.db, ws.config.main), resolving: keptPlaces(ws.db), handoffs: handoffs(ws.db), questions: questions(ws.db, "pending"), design_requests: pendingRequests(ws.db), urgent: marks(ws.db), priorities: openPriorities(states).map((a) => ({ change: a.change, tier: a.tier, by: a.by, at: a.at, words: a.words, actor: a.actor, owner_tier: a.ownerTier, owner_words: a.ownerWords })), ...(remote === undefined ? {} : { remote_hosts: remoteData(ws.db, remote) }) };
+    // reason: how many cleaned worktrees wait for the next start; said only when there are some (BR-2192, BR-2703)
+    const pool = pooledCount(ws);
+    const data = { chores, ...(stalled.length > 0 ? { stalled } : {}), ...(untested.length > 0 ? { untested } : {}), ...(unreviewed.length > 0 ? { unreviewed } : {}), ...(failedReviews.length > 0 ? { failed_reviews: failedReviews } : {}), claims: claimsWithState(ws.db), queue: activeQueue(ws.db).map((q) => ({ ...q, lander_gone: gone.has(q.id) })), landings: openAttempts(ws.db, ws.config.main), resolving: keptPlaces(ws.db), handoffs: handoffs(ws.db), questions: questions(ws.db, "pending"), design_requests: pendingRequests(ws.db), urgent: marks(ws.db), priorities: openPriorities(states).map((a) => ({ change: a.change, tier: a.tier, by: a.by, at: a.at, words: a.words, actor: a.actor, owner_tier: a.ownerTier, owner_words: a.ownerWords })), ...(remote === undefined ? {} : { remote_hosts: remoteData(ws.db, remote) }), ...(pool > 0 ? { worktree_pool: { pooled: pool, size: ws.config.worktreePool } } : {}) };
     if (args.json) return json(data);
     const delegated = ws.db.db.query<{ subject: string }, []>("SELECT subject FROM delegations ORDER BY subject").all().map((r) => r.subject).filter((s) => !closed.has(s));
     for (const subject of delegated) for (const line of delegationNotice(ws.db, subject)) say(line);
@@ -196,6 +199,7 @@ const status = defineCommand({
     // Each declared remote host's last check and the main session's setting, for it to judge by (BR-2192, D-187).
     if (remote !== undefined) say("Remote hosts (canon machine remote <host> --slots <n>|--off|--auto):");
     for (const line of remote === undefined ? [] : remoteLines(ws.db, remote)) say(`  ${line}`);
+    if (pool > 0) say(`Worktree pool: ${pool} of ${ws.config.worktreePool} (worktree.pool) ready for the next start`);
     say("Handoffs:");
     for (const h of data.handoffs) say(`  ${h.subject.padEnd(8)} ${reasonText(h)}: next: ${firstLine(h.next)}  (${h.actor}, ${h.updated_at})`);
     say(`Questions waiting for a human: ${data.questions.length}`);

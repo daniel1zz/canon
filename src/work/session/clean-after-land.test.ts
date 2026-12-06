@@ -58,7 +58,8 @@ describe("the landed worktree removed after land --finish (BR-2486)", () => {
     await p.exited;
     if (!r.ok) throw new Error(r.error.message);
     expect(r.value.removed).toEqual([s.worktree]);
-    expect(said).toEqual([`removed ${s.worktree}`]);
+    // reason: a landed worktree goes into the worktree pool while it has room, and the line says so (BR-2703)
+    expect(said).toEqual([`removed ${s.worktree} (into the worktree pool, for the next start to reuse)`]);
   });
 
   test.skipIf(process.platform === "linux")("BR-2486: a process that stays inside past the last try keeps the worktree, saying so and how to remove it later", async () => {

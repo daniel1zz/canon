@@ -299,6 +299,12 @@ describe("the config schema", () => {
     const props: Record<string, { description: string; default?: unknown }> = { ...top };
     for (const [g, p] of Object.entries(top["policies"]?.properties ?? {})) props[`policies.${g}`] = p;
     delete props["policies"];
+    // a dotted key other than a policy group is written inside its parent key's mapping (worktree.pool, BR-2703)
+    for (const [, k] of CONFIG_KEYS) {
+      const [head, sub] = k.key.split(".");
+      const inner = head !== "policies" && sub !== undefined ? top[head!]?.properties?.[sub] : undefined;
+      if (inner) props[k.key] = inner;
+    }
     // a key only local.yaml may set is not canon/config.yaml's, which is all the schema describes (BR-2688)
     const written = CONFIG_KEYS.filter(([, k]) => k.local !== "only");
     expect(Object.keys(props).sort()).toEqual(written.map(([, k]) => k.key).sort());

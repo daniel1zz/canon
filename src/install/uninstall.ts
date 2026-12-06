@@ -13,7 +13,7 @@ import { CoordDb } from "../work/db.ts";
 import { liveClaims } from "../work/claims/claims.ts";
 import { land } from "../work/land/land.ts";
 import { sync } from "../work/remote/remote.ts";
-import { clean, keepReason, startChore, worktreesDir } from "../work/session/session.ts";
+import { changeWorktrees, clean, keepReason, startChore, worktreesDir } from "../work/session/session.ts";
 import { liveWatcher } from "../work/watch/watch.ts";
 import { currentActor, openWorkspace, type Say, type Workspace } from "../work/workspace.ts";
 import { branchSubject, isChore } from "../work/session/subject.ts";
@@ -55,9 +55,8 @@ export function inFlight(ws: Workspace): Result<string[]> {
   const held = new Set(claims.map((c) => c.holder));
   const wts = listWorktreesLocked(ws.primary);
   if (!wts.ok) return wts;
-  const dir = worktreesDir(ws) + "/";
   const withWorktree = new Set<string>();
-  for (const w of wts.value.filter((w) => w.path.startsWith(dir))) {
+  for (const w of changeWorktrees(ws, wts.value)) {
     if (w.branch) withWorktree.add(w.branch);
     if (held.has(w.path)) continue;
     const why = keepReason(ws, w, new Set());
@@ -269,7 +268,8 @@ function cleanUp(root: string, config: Config | undefined, opts: UninstallOption
 
   if (config && db) {
     const ws: Workspace = { root, primary, db, config, actor: actor.value };
-    const c = clean(ws, say);
+    // reason: uninstall leaves no worktree behind, so nothing goes into the worktree pool and the pooled ones are deleted (BR-2280, BR-2703)
+    const c = clean(ws, say, undefined, { pool: false });
     if (!c.ok) return c;
     if (c.value.removed.length > 0) did = true;
     kept.push(...c.value.kept);

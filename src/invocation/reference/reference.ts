@@ -22,6 +22,17 @@ const KEYS = [...CONFIG_KEYS].map(([, k]) => k).sort((a, b) => a.listed - b.list
 /** The keys canon/config.yaml may write, which the schema describes; a key only local.yaml may set is not one (BR-2688). */
 const SCHEMA_KEYS = KEYS.filter((k) => k.local !== "only");
 
+/**
+ * The properties of a mapping key with the keys declared inside it added (`worktree.pool` inside `worktree`, BR-2703): a dotted
+ * key other than a policy group lives in its parent key's mapping, as canon/config.yaml writes it.
+ */
+function withEntries(parent: string, schema: JsonSchema): JsonSchema {
+  const inside = SCHEMA_KEYS.filter((k) => k.key.startsWith(`${parent}.`) && parent !== POLICIES);
+  if (inside.length === 0) return {};
+  const own = (schema["properties"] ?? {}) as Record<string, JsonSchema>;
+  return { properties: { ...own, ...Object.fromEntries(inside.map((k) => [k.key.slice(parent.length + 1), { ...k.schema, description: k.doc }])) } };
+}
+
 export function configSchema(): JsonSchema {
   // reason: null means unset (BR-2116), so a key's needs apply only when it is not null, and are met only by values
   // that are not null; a plain property dependency would refuse `shared: null` that canon accepts (BR-2175, issue #62)
@@ -39,7 +50,7 @@ export function configSchema(): JsonSchema {
     additionalProperties: false,
     // reason: a dotted key lives under its group's parent mapping, as canon/config.yaml writes it (BR-2638)
     properties: {
-      ...Object.fromEntries(SCHEMA_KEYS.filter((k) => !k.key.includes(".")).map((k) => [k.key, { ...k.schema, description: k.doc }])),
+      ...Object.fromEntries(SCHEMA_KEYS.filter((k) => !k.key.includes(".")).map((k) => [k.key, { ...k.schema, description: k.doc, ...withEntries(k.key, k.schema) }])),
       ...(SCHEMA_KEYS.some((k) => k.key.startsWith(`${POLICIES}.`)) ? { [POLICIES]: { type: ["object", "null"], additionalProperties: false, description: "Policies a project sets, by group; each group is declared by the domain that uses it (BR-2638).", properties: Object.fromEntries(SCHEMA_KEYS.filter((k) => k.key.startsWith(`${POLICIES}.`)).map((k) => [k.key.slice(POLICIES.length + 1), { ...k.schema, description: k.doc }])) } } : {}),
     },
     ...(Object.keys(dependencies).length ? { dependencies } : {}),

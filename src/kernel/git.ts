@@ -346,13 +346,8 @@ export function addDeclaredWorktree(cwd: string, checkout: WorktreeCheckout | un
     if (!made.ok) return made;
     exists = true;
     if (Object.keys(env).length > 0) {
-      const gitdir = linkedGitDirOf(dir);
-      if (gitdir === undefined) return err("io", `${dir} has no .git file after git worktree add`);
-      try {
-        writeFileSync(join(gitdir, CHECKOUT_ENV_FILE), JSON.stringify(env));
-      } catch (e) {
-        return err("io", `cannot record the checkout environment of ${dir}: ${(e as Error).message}`);
-      }
+      const recorded = recordCheckoutEnv(dir, env);
+      if (!recorded.ok) return recorded;
     }
     if (sparse !== undefined) {
       const set = gitEnv(dir, locked, "sparse-checkout", "set", ...sparseArgs(sparse));
@@ -364,6 +359,50 @@ export function addDeclaredWorktree(cwd: string, checkout: WorktreeCheckout | un
   // reason: only a worktree this call added is removed again; a failed add may have met a directory that was already there
   if (!made.ok) return exists ? undone(cwd, dir, made.error.message) : made;
   return deferred ? populate(cwd, dir, env, hooks) : made;
+}
+
+/**
+ * Records `env` as the checkout environment of the linked worktree `dir` (BR-2702), so every later git command canon runs
+ * there carries it; an empty `env` removes the record.
+ */
+export function recordCheckoutEnv(dir: string, env: Readonly<Record<string, string>>): Result<void> {
+  const gitdir = linkedGitDirOf(dir);
+  if (gitdir === undefined) return err("io", `${dir} has no .git file of a linked worktree`);
+  try {
+    if (Object.keys(env).length > 0) writeFileSync(join(gitdir, CHECKOUT_ENV_FILE), JSON.stringify(env));
+    else rmSync(join(gitdir, CHECKOUT_ENV_FILE), { force: true });
+    return ok(undefined);
+  } catch (e) {
+    return err("io", `cannot record the checkout environment of ${dir}: ${(e as Error).message}`);
+  }
+}
+
+/**
+ * Makes the sparse checkout of the existing worktree `dir` what `sparse` declares (undefined: a full checkout), read back
+ * from git and changed only when it differs: `git sparse-checkout set` or `disable`, which update the files (BR-2702, BR-2703).
+ * The caller holds the exclusive worktree lock: the first `sparse-checkout set` writes the shared .git/config (BR-2223).
+ * True when it changed the checkout.
+ */
+export function matchSparse(dir: string, sparse: WorktreeCheckout["sparse"]): Result<boolean> {
+  const locked = { [WORKTREE_LOCK_ENV]: "1" };
+  const on = git(dir, "config", "--bool", "core.sparseCheckout");
+  const isOn = on.ok && on.value === "true";
+  if (sparse === undefined) {
+    if (!isOn) return ok(false);
+    const off = gitEnv(dir, locked, "sparse-checkout", "disable");
+    return off.ok ? ok(true) : off;
+  }
+  if (isOn) {
+    const cone = git(dir, "config", "--bool", "core.sparseCheckoutCone");
+    const isCone = cone.ok && cone.value === "true";
+    const list = git(dir, "sparse-checkout", "list");
+    const have = list.ok ? list.value.split("\n").filter((l) => l !== "") : undefined;
+    const want = "include" in sparse ? [...new Set(sparse.include)].sort() : ["/*", ...sparse.exclude.map((d) => `!/${d}/`)];
+    const same = have !== undefined && isCone === ("include" in sparse) && have.length === want.length && have.every((p, i) => p === want[i]);
+    if (same) return ok(false);
+  }
+  const set = gitEnv(dir, locked, "sparse-checkout", "set", ...sparseArgs(sparse));
+  return set.ok ? ok(true) : set;
 }
 
 /** Checks HEAD out into the --no-checkout worktree `dir`; `read-tree` when no checkout hook may run (BR-2014). */
@@ -398,6 +437,14 @@ export function sparseLine(dir: string): string | undefined {
 /** `git worktree remove <args>` under the exclusive worktree lock: removing deletes a registration file by file (BR-2223, D-33). */
 export function removeWorktree(cwd: string, ...args: string[]): Result<string> {
   return lockedWorktreeChange(cwd, ["remove", ...args]);
+}
+
+/**
+ * `git worktree move|remove|prune <args>` for a caller that already holds the exclusive worktree lock
+ * (withWorktreeLock "change", BR-2223): the worktree pool moves worktrees and drops broken ones in one locked step (BR-2703).
+ */
+export function worktreeHeld(cwd: string, op: "move" | "remove" | "prune", ...args: string[]): Result<string> {
+  return gitEnv(cwd, { [WORKTREE_LOCK_ENV]: "1" }, "worktree", op, ...args);
 }
 
 /** listWorktrees under the shared worktree lock, so it never reads a registration another canon process is adding (BR-2223, D-33). */

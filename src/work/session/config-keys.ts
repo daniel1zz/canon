@@ -10,6 +10,11 @@ export const DEFAULT_REGENERABLE: readonly string[] = [
   "target", "__pycache__", ".pytest_cache", ".mypy_cache", ".venv", "venv", ".gradle", "*.pyc", ".DS_Store",
 ];
 
+/** How many cleaned worktrees wait in the pool for the next start when `worktree.pool` is not written (BR-2703, D-193). */
+export const DEFAULT_WORKTREE_POOL = 4;
+
+const POOL_DOC = "How many cleaned change worktrees canon keeps in `<worktrees>/.pool/` for the next `canon work start` or `canon chore start` to reuse, switching only the files that differ instead of a full checkout (BR-2703); 0 turns the pool off, so cleaned worktrees are deleted. Each pooled worktree keeps a checkout and its regenerable ignored files (such as node_modules) on disk.";
+
 /** An environment variable name `worktree.env` may set (BR-2702). */
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -27,8 +32,9 @@ function dirList(name: string, v: unknown): Result<readonly string[]> {
 /** `worktree` of canon/config.yaml: a sparse checkout declaration and a checkout environment (BR-2702). */
 function readWorktreeCheckout(v: unknown): Result<WorktreeCheckout | undefined> {
   if (v === null) return ok(undefined);
-  if (!isMapping(v)) return err("invalid", "`worktree` must be a mapping of sparse and env");
-  for (const k of Object.keys(v)) if (k !== "sparse" && k !== "env") return err("invalid", `unknown entry \`worktree.${k}\` (known: sparse, env)`);
+  if (!isMapping(v)) return err("invalid", "`worktree` must be a mapping of sparse, env and pool");
+  // reason: `pool` is its own key, `worktree.pool`, read by readPoolSize (BR-2703)
+  for (const k of Object.keys(v)) if (k !== "sparse" && k !== "env" && k !== "pool") return err("invalid", `unknown entry \`worktree.${k}\` (known: sparse, env, pool)`);
   let sparse: WorktreeCheckout["sparse"];
   if (v["sparse"] !== undefined && v["sparse"] !== null) {
     const s = v["sparse"];
@@ -115,6 +121,19 @@ export const sessionKeys = {
     },
     listed: 125,
     checked: 55,
+  }),
+  worktreePool: configKey<number>({
+    key: "worktree.pool",
+    doc: POOL_DOC,
+    default: DEFAULT_WORKTREE_POOL,
+    schema: { type: "integer", minimum: 0, default: DEFAULT_WORKTREE_POOL },
+    read: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? ok(v) : err("invalid", `\`worktree.pool\` must be a whole number of 0 or more (0: no pool), got ${JSON.stringify(v)}`)),
+    flow: {
+      steps: ["start.worktree", "stop.clean"],
+      role: TUNABLE,
+    },
+    listed: 126,
+    checked: 56,
   }),
   regenerable: configKey<readonly string[]>({
     key: "regenerable",

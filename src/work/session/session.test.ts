@@ -744,10 +744,12 @@ describe("clean named changes", () => {
     expect([bad.code, bad.err]).toEqual([3, "canon: foo is not a change: nothing was removed\n"]);
     expect(existsSync(one.worktree)).toBe(true);
     const named = cli(root, one.change, two.change);
-    expect([named.code, named.out]).toEqual([0, `removed ${one.worktree}\nremoved ${two.worktree}\n`]);
+    // reason: a removed worktree goes into the worktree pool while it has room, and the line says where (BR-2703)
+    const pooled = (wt: string, slot: number) => `removed ${wt} (into the worktree pool as ${join(wt, "..", ".pool", String(slot))})\n`;
+    expect([named.code, named.out]).toEqual([0, pooled(one.worktree, 1) + pooled(two.worktree, 2)]);
     expect(existsSync(three.worktree)).toBe(true);
     const all = cli(root);
-    expect([all.code, all.out]).toEqual([0, `removed ${three.worktree}\n`]);
+    expect([all.code, all.out]).toEqual([0, pooled(three.worktree, 3)]);
   }, 30_000); // reason: four spawned CLI runs plus three landings; the CLI surface is what it tests (C-111)
 });
 
@@ -865,7 +867,7 @@ describe("start and clean leave nothing half made", () => {
     const again = clean(ws(root), (l) => lines.push(l), [three.change]);
     if (!again.ok) throw new Error(again.error.message);
     expect(again.value.removed).toEqual([three.worktree]);
-    expect(lines).toEqual([`removed ${three.worktree}`]);
+    expect(lines).toEqual([`removed ${three.worktree} (into the worktree pool as ${join(three.worktree, "..", ".pool", "1")})`]);
     expect(hasBranch(root, three.branch)).toBe(false);
   });
 });
