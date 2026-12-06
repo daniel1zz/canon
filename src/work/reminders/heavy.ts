@@ -12,6 +12,8 @@ export interface FullRun {
   readonly subject: string;
   /** When it began running, ISO 8601: for a run that waited for the load, when it passed the load gate (BR-2582). */
   readonly since: string;
+  /** Its project's `full_test_slots` is `auto`: it took no numbered slot, the load gate let it go (BR-2579); absent otherwise. */
+  readonly auto?: true;
 }
 
 /** A heavy step in the load queue (BR-2630): how the agenda names it and how long it has waited. */
@@ -56,7 +58,7 @@ export function runningFullRuns(slots: Slots = machineSlots, load: Loads = machi
   let waiting = 0;
   for (const e of entries.value) {
     if (e.startedAt === undefined) waiting++;
-    else if (!gated.has(e.pid)) running.push({ subject: e.subject ?? "main", since: new Date(e.startedAt).toISOString() });
+    else if (!gated.has(e.pid)) running.push({ subject: e.subject ?? "main", since: new Date(e.startedAt).toISOString(), ...(e.auto === true ? { auto: true as const } : {}) });
   }
   const own = (worktree: string) => here === undefined || worktree === here.primary || worktree.startsWith(`${here.primary}.worktrees/`);
   const loadWaiting = waits.value.map((w) => ({ subject: own(w.worktree) ? w.subject : `${w.subject}（${w.worktree}）`, kind: w.kind, since: new Date(w.queuedAt).toISOString() }));

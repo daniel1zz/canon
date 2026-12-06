@@ -204,7 +204,8 @@ export function heavyLine(h: HeavyRuns, now: number): string | undefined {
   if (h.running.length === 0 && h.waiting === 0 && h.loadWaiting.length === 0 && !laneBusy) return undefined;
   // reason: the critical-path lane runs past the load, so it is said apart from what waits for it (BR-2643)
   const lane = laneBusy && h.lane ? `; critical lane: ${h.lane.running.map((r) => `${r.subject} ${age(now - Date.parse(r.since))}`).join(", ") || "none running"}${h.lane.waiting > 0 ? `, ${h.lane.waiting} waiting` : ""}` : "";
-  const running = h.running.map((r) => `${r.subject ?? "main"} full test run ${age(now - Date.parse(r.since))}`).join(", ");
+  // reason: a run whose project writes full_test_slots: auto did not wait for a numbered slot, so the line says so (BR-2579)
+  const running = h.running.map((r) => `${r.subject ?? "main"} full test run${r.auto ? " (auto)" : ""} ${age(now - Date.parse(r.since))}`).join(", ");
   const shown = h.loadWaiting.slice(0, DELEGATE_SHOWN).map((w) => `${w.subject} ${w.kind} ${age(now - Date.parse(w.since))}`).join(", ");
   const more = h.loadWaiting.length > DELEGATE_SHOWN ? `, … +${h.loadWaiting.length - DELEGATE_SHOWN}` : "";
   const load = h.loadWaiting.length > 0 ? `; ${h.loadWaiting.length} waiting for the load (${shown}${more})` : "";

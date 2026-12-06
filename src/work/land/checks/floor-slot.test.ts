@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { project, ws } from "../../testkit.ts";
 import { acquireSlot, machineSlots, type SlotDeps } from "../../verify/slot.ts";
 import { floorWithReport } from "./floor.ts";
+import { ok } from "../../../kernel/result.ts";
 
 const slots = (): SlotDeps => ({ ...machineSlots, dir: mkdtempSync(join(tmpdir(), "canon-floor-slots-")), pollMs: 20, gone: () => false });
 
@@ -20,7 +21,8 @@ describe("the whole floor takes a full run slot", () => {
     if (!holder.ok || holder.value === "aborted") throw new Error("no slot");
     const said: string[] = [];
     let ran = false;
-    const run = floorWithReport(w.db, w.config, root, "true", async () => ((ran = true), 0), () => {}, undefined, { actor: w.actor, worktree: root, say: (l) => said.push(l), slots: d });
+    // reason: the place in the queue decides only with a number; the default is auto (BR-2579)
+    const run = floorWithReport(w.db, w.config, root, "true", async () => ((ran = true), 0), () => {}, undefined, { actor: w.actor, worktree: root, say: (l) => said.push(l), slots: d, config: () => ok({ ...w.config, fullTestSlots: 1 }) });
     await Bun.sleep(200);
     expect(ran).toBe(false);
     expect(said).toEqual([expect.stringContaining("1 full run(s) ahead on this machine: C-5 (/other/wt, running 0 min)")]);

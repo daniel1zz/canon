@@ -675,10 +675,10 @@ function fakeCpu(idleCpus: number) {
 }
 
 /** The fixture's worktree with `n` test files `src/t<i>.test.ts` that import the changed `src/a.ts`, run by `script`. */
-function jobsFixture(n: number, script: string, testJobs: string) {
+function jobsFixture(n: number, script: string, testJobs: string, extra = "") {
   const { wt } = fixture("sh wrap.sh {file} {report}");
   const tests = Object.fromEntries(Array.from({ length: n }, (_, i) => [`src/t${i + 1}.test.ts`, 'import "./a.ts";\n']));
-  write(wt, { ...tests, "run.sh": script, "select.sh": "cat > /dev/null\n", "src/a.ts": "export const a = 2;\n", "canon/config.yaml": `floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\ntest_select_command: "sh select.sh"\ntest_jobs: ${testJobs}\n` });
+  write(wt, { ...tests, "run.sh": script, "select.sh": "cat > /dev/null\n", "src/a.ts": "export const a = 2;\n", "canon/config.yaml": `floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\ntest_select_command: "sh select.sh"\ntest_jobs: ${testJobs}\n${extra}` });
   // only the t files are meant to run here: b.test.ts and c.test.ts go, and select.sh selects nothing
   sh(wt, "rm", "-q", "src/b.test.ts", "src/c.test.ts");
   return wt;
@@ -1313,6 +1313,8 @@ describe("test files that mostly wait", () => {
 });
 
 describe("canon work test takes a machine-wide slot when it is a full run", () => {
+  // reason: the place in the queue decides only with a number; the default is auto (BR-2579)
+  const ONE = "full_test_slots: 1\n";
   /** Takes the only slot as another process (a fake pid the fake process table calls alive) and gives it back through the result. */
   async function holder(d: WorkTestDeps) {
     const r = await acquireSlot({ ...d.slots, self: () => ({ pid: 4242, start: "other" }) }, { subject: "C-77", worktree: "/other/wt", kind: "work-test", max: 1, say: () => {}, aborted: () => false, record: () => {} });
@@ -1323,7 +1325,7 @@ describe("canon work test takes a machine-wide slot when it is a full run", () =
     ws(wt).db.db.query<{ kind: string; detail: string }, []>("SELECT kind, detail FROM events WHERE kind LIKE 'test.full.%' ORDER BY id").all().map((e) => ({ kind: e.kind, ...(JSON.parse(e.detail) as Record<string, unknown>) }));
 
   test("BR-2576 BR-2578: a full run behind another says who is ahead, starts when it ends, and records wait, start and end", async () => {
-    const wt = jobsFixture(1, "true\n", "1");
+    const wt = jobsFixture(1, "true\n", "1", ONE);
     const { d } = fakeDeps();
     const other = await holder(d);
     const lines: string[] = [];
@@ -1341,7 +1343,7 @@ describe("canon work test takes a machine-wide slot when it is a full run", () =
   });
 
   test("BR-2576: named test files take no slot, print no waiting line and record no full-run event", async () => {
-    const wt = jobsFixture(1, "true\n", "1");
+    const wt = jobsFixture(1, "true\n", "1", ONE);
     const { d } = fakeDeps();
     const other = await holder(d);
     const lines: string[] = [];
@@ -1353,7 +1355,7 @@ describe("canon work test takes a machine-wide slot when it is a full run", () =
   });
 
   test("BR-2576: --all is a full run and waits too", async () => {
-    const wt = jobsFixture(1, "true\n", "1");
+    const wt = jobsFixture(1, "true\n", "1", ONE);
     const { d } = fakeDeps();
     const other = await holder(d);
     const lines: string[] = [];
@@ -1365,8 +1367,8 @@ describe("canon work test takes a machine-wide slot when it is a full run", () =
   });
 
   test("BR-2580 BR-2466: the wait for a slot does not count toward test_timeout_minutes", async () => {
-    const wt = jobsFixture(1, "true\n", "1");
-    write(wt, { "canon/config.yaml": `floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\ntest_select_command: "sh select.sh"\ntest_jobs: 1\ntest_timeout_minutes: 0.1\n` });
+    const wt = jobsFixture(1, "true\n", "1", ONE);
+    write(wt, { "canon/config.yaml": `floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\ntest_select_command: "sh select.sh"\ntest_jobs: 1\ntest_timeout_minutes: 0.1\n${ONE}` });
     const { d } = fakeDeps();
     const other = await holder(d);
     const run = workTest(ws(wt), false, () => {}, d);
@@ -1378,7 +1380,7 @@ describe("canon work test takes a machine-wide slot when it is a full run", () =
   }, 20000);
 
   test("BR-2576: SIGTERM while waiting runs no test, leaves the queue and exits 143", async () => {
-    const wt = jobsFixture(1, "touch ran\n", "1");
+    const wt = jobsFixture(1, "touch ran\n", "1", ONE);
     const { d, signals, exits } = fakeDeps();
     const other = await holder(d);
     const lines: string[] = [];
@@ -1425,8 +1427,65 @@ describe("full_test_slots", () => {
       expect(r.code).toBe(2);
       expect(r.err).toContain("full_test_slots");
     }
-    write(wt, { "canon/config.yaml": 'floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\nfull_test_slots: 2\n' });
-    expect(canon(wt, "check").code).not.toBe(2);
+    for (const good of ["2", "auto", "null"]) {
+      write(wt, { "canon/config.yaml": `floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\nfull_test_slots: ${good}\n` });
+      expect([good, canon(wt, "check").code]).not.toEqual([good, 2]);
+    }
+  });
+
+  /** Another process holding a slot with a number, as a project that writes `full_test_slots: 1` does. */
+  async function holder(d: WorkTestDeps) {
+    const r = await acquireSlot({ ...d.slots, self: () => ({ pid: 4242, start: "other" }) }, { subject: "C-77", worktree: "/other/wt", kind: "work-test", max: 1, say: () => {}, aborted: () => false, record: () => {} });
+    if (!r.ok || r.value === "aborted") throw new Error("no slot");
+    return r.value;
+  }
+
+  test("BR-2579 D-194: unset is auto: with the load under the limit a full run starts beside another full run, says it does not wait for a slot, and records start with auto", async () => {
+    const wt = jobsFixture(1, "true\n", "1");
+    const { d } = fakeDeps();
+    const other = await holder(d);
+    const lines: string[] = [];
+    const r = await workTest(ws(wt), false, (l) => lines.push(l), d);
+    expect(r.ok && r.value.failed).toBe(0);
+    expect(lines.some((l) => l.startsWith("canon: waiting for a full test run slot"))).toBe(false);
+    expect(lines).toContainEqual(expect.stringContaining("canon: full_test_slots: auto: this full run does not wait for a slot behind the 1 full run(s) on this machine (C-77 (/other/wt, running 0 min)); the machine load gate decides when it starts"));
+    const start = ws(wt).db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'test.full.start'").get()!;
+    expect(JSON.parse(start.detail)).toMatchObject({ auto: true });
+    other.release("passed");
+  });
+
+  test("BR-2579 BR-2630 D-194: with auto and the load at its limit the full run waits at the load gate, runs no file, and starts when the load falls", async () => {
+    const wt = jobsFixture(1, "touch ran\n", "1", "full_test_slots: auto\n");
+    const w = { load: 17 };
+    const { d } = fakeDeps({ load: { ...machineLoad, dir: mkdtempSync(join(tmpdir(), "canon-load-")), pollMs: 30, gone: () => false, read: () => ({ load5: w.load, cpus: 8 }), idle: async () => undefined } });
+    const lines: string[] = [];
+    const run = workTest(ws(wt), false, (l) => lines.push(l), d);
+    await waitFor("the load wait", () => lines.some((l) => l.includes("canon: waiting for the machine load")));
+    expect(existsSync(join(wt, "ran"))).toBe(false);
+    w.load = 1;
+    const r = await run;
+    expect(r.ok && r.value.failed).toBe(0);
+    expect(existsSync(join(wt, "ran"))).toBe(true);
+  });
+
+  test("BR-2579 BR-2688: a full run waiting behind one with full_test_slots 1 goes at the next poll once this clone's local.yaml says 2", async () => {
+    const wt = jobsFixture(1, "true\n", "1", "full_test_slots: 2\n");
+    const local = join(Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: wt }).stdout.toString().trim(), "canon", "local.yaml");
+    mkdirSync(dirname(local), { recursive: true });
+    writeFileSync(local, "full_test_slots: 1\n");
+    const { d } = fakeDeps();
+    const other = await holder(d);
+    const lines: string[] = [];
+    let done = false;
+    const run = workTest(ws(wt), false, (l) => lines.push(l), d).then((r) => ((done = true), r));
+    await waitFor("the slot wait", () => lines.some((l) => l.includes("1 full run(s) ahead on this machine: C-77")));
+    await Bun.sleep(150);
+    expect(done).toBe(false);
+    writeFileSync(local, "full_test_slots: 2\n");
+    const r = await run;
+    expect(r.ok && r.value.failed).toBe(0);
+    other.release("passed");
+    rmSync(local, { force: true });
   });
 });
 

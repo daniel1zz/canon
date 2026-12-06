@@ -19,10 +19,10 @@ const put = (root: string, files: Record<string, string>) => { for (const [p, t]
 const WRAP = "f=\"$1\"; r=\"$2\"\nprintf '<testsuites><testsuite name=\"t\"></testsuite></testsuites>' > \"$r\"\necho \"$f\" >> runs.log\n";
 
 /** A change in its worktree; with `held`, a change on main waits on it. `policies` is YAML under policies:. */
-function fixture(held: boolean, policies = "") {
+function fixture(held: boolean, policies = "", extra = "") {
   const root = project(); roots.push(root);
   put(root, {
-    "canon/config.yaml": `floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\ntest_jobs: 1\n${policies ? `policies:\n${policies}` : ""}`,
+    "canon/config.yaml": `floor: "true"\ntests: ["src/**/*.test.ts"]\ntest_command: "sh wrap.sh {file} {report}"\ntest_jobs: 1\n${extra}${policies ? `policies:\n${policies}` : ""}`,
     "canon/product.md": "# Product\n\nShared work.\n",
     "wrap.sh": WRAP, ".gitignore": "runs.log\n", "src/d.test.ts": "export {};\n",
   });
@@ -71,7 +71,8 @@ test("BR-2643: one at a time: a lane run waits while another holds the lane, and
 
 test("BR-2643 BR-2630 BR-2640: a change nobody waits on, a full run, and critical_lane false all wait for the load as before: the lane is the exception only while critical_lane is not false", async () => {
   for (const [held, policies, only] of [[false, "", ["src/d.test.ts"]], [true, "  capacity:\n    critical_lane: false\n", ["src/d.test.ts"]], [true, "", []]] as const) {
-    const f = fixture(held, policies);
+    // reason: with auto, the default, a full run waits for the load in the slot queue instead; a number keeps it waiting at the gate (BR-2579)
+    const f = fixture(held, policies, only.length === 0 ? "full_test_slots: 1\n" : "");
     const w = { load: 24 };
     const d = { ...deps(0), load: { ...deps(0).load, read: () => ({ load5: w.load, cpus: 8 }) } };
     const lines: string[] = [];

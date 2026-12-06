@@ -6,13 +6,13 @@ import { readReport, REPORT_PLACEHOLDER, type TestCase } from "../../verify/repo
 import { recordReport } from "../../verify/ledger.ts";
 import { runSelectCommand } from "../../verify/select-command.ts";
 import { acquireSlot, machineSlots, type SlotDeps } from "../../verify/slot.ts";
-import type { Say, Workspace } from "../../workspace.ts";
+import { readWorkConfig, type Say, type Workspace } from "../../workspace.ts";
 import { readConfig, type Config } from "../../../invocation/config.ts";
 import { testFilesFor } from "../../../knowledge/check/tests.ts";
 import { git } from "../../../kernel/git.ts";
 import { landingGroups, type Running } from "../outcome.ts";
 import { forgetEnded } from "../../verify/stop-groups.ts";
-import { heavyEnv } from "../../verify/heavy-step.ts";
+import { heavyEnv, slotLimit } from "../../verify/heavy-step.ts";
 import { remoteEnv } from "../../verify/remote-hosts.ts";
 import type { Passed } from "../../verify/load-gate.ts";
 import type { Result } from "../../../kernel/result.ts";
@@ -164,7 +164,7 @@ export async function floorWithReport(
   if (!fullRun) return reportedFloor(db, config, cwd, command, run, note, failed);
   const subject = null;
   const taken = await acquireSlot(fullRun.slots ?? machineSlots, {
-    subject, worktree: fullRun.worktree, kind: "floor", max: config.fullTestSlots, say: fullRun.say,
+    subject, worktree: fullRun.worktree, kind: "floor", max: slotLimit(fullRun.config ?? (() => readWorkConfig(cwd))), say: fullRun.say,
     aborted: () => false,
     record: (kind, detail) => void db.event(fullRun.actor, kind, subject, detail),
   });
@@ -199,6 +199,8 @@ export interface FullRun {
   readonly slots?: SlotDeps;
   /** Passes the load gate once the slot is taken: a full run takes its slot first, then waits for the load (BR-2630). */
   readonly gate?: () => Promise<Result<Passed>>;
+  /** Reads the project's configuration on every poll of the queue (BR-2579); read at `cwd` as a workspace reads it when absent. */
+  readonly config?: () => Result<Config>;
 }
 
 async function reportedFloor(

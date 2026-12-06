@@ -60,9 +60,9 @@ function queue(gone: (pid: number) => boolean = () => false) {
   let seq = 0;
   const slots: Slots = { dir, gone: (p) => gone(p.pid) };
   /** A run of `subject` (null: main's floor) by process `pid`: started `startedMin` minutes ago, or waiting. */
-  const add = (subject: string | null, pid: number, startedMin?: number) => {
+  const add = (subject: string | null, pid: number, startedMin?: number, auto = false) => {
     seq++;
-    const entry = { seq, pid, pidStart: `start-${pid}`, subject, worktree: `/w/${pid}`, kind: subject === null ? "floor" : "work-test", queuedAt: Date.now(), ...(startedMin === undefined ? {} : { startedAt: Date.now() - startedMin * 60_000 }) };
+    const entry = { seq, pid, pidStart: `start-${pid}`, subject, worktree: `/w/${pid}`, kind: subject === null ? "floor" : "work-test", queuedAt: Date.now(), ...(startedMin === undefined ? {} : { startedAt: Date.now() - startedMin * 60_000 }), ...(auto ? { auto: true } : {}) };
     writeFileSync(join(dir, `${String(seq).padStart(12, "0")}-${pid}.json`), JSON.stringify(entry));
   };
   const end = (pid: number) => { for (let n = 1; n <= seq; n++) rmSync(join(dir, `${String(n).padStart(12, "0")}-${pid}.json`), { force: true }); };
@@ -231,6 +231,16 @@ test("BR-2581 BR-2607: busy says why and still lists both ways; a full test run 
   const slots = roomOf({ ...w, config: { ...w.config, delegateMaxWorkers: 10 } } as Workspace, CALM(), 9, 1);
   expect([slots.room, slots.reasons]).toEqual([false, ["9 of delegate_max_workers (10) in use; 1 full test run(s) take the last slot(s)"]]);
   expect(roomOf(w, machine(1, true)(), 0, 0).reasons).toEqual(["memory pressure warn"]);
+});
+
+test("BR-2582 BR-2579 D-194: a full run whose project writes full_test_slots: auto is marked auto in the heavy line and the JSON", () => {
+  const root = fresh();
+  const w = ws(root);
+  const q = queue();
+  q.add("C-637", 1, 12);
+  q.add("C-640", 2, 3, true);
+  expect(must(runningFullRuns(q.slots)).running.map((r) => [r.subject, r.auto ?? false])).toEqual([["C-637", false], ["C-640", true]]);
+  expect(agendaLines(must(agenda(w, { read: CALM, slots: q.slots })))).toEqual(["heavy: C-637 full test run 12m, C-640 full test run (auto) 3m"]);
 });
 
 test("BR-2582: the full test runs running and waiting come from the machine-wide queue; a run whose process is gone is neither", () => {

@@ -1,6 +1,8 @@
 import { ok, type Result } from "../../kernel/result.ts";
+import type { Config } from "../../invocation/config.ts";
 import type { Workspace } from "../workspace.ts";
 import { machineLoad, passLoadGate, type LoadDeps, type Passed, type StepKind } from "./load-gate.ts";
+import type { SlotRequest } from "./slot.ts";
 
 /**
  * The gate of one heavy step (BR-2630): the load queue of load-gate.ts with this repository's `heavy_max_load_per_cpu` (BR-2665)
@@ -57,4 +59,15 @@ export async function passHeavyStep(ws: Pick<Workspace, "db" | "actor" | "config
     kind: step.kind, subject: step.subject, worktree: step.worktree, perCpu: ws.config.heavyMaxLoadPerCpu, minIdle: ws.config.heavyMinIdlePercent, say: step.say, aborted: step.aborted ?? (() => false),
     record: (kind, detail) => void ws.db.event(ws.actor, kind, step.subject === "main" ? null : step.subject, detail),
   });
+}
+
+/**
+ * The `max` of a full run's slot request (BR-2579): `read` gives the project's configuration again on every poll, so a change
+ * to `full_test_slots` in canon/config.yaml or local.yaml reaches a run already waiting.
+ */
+export function slotLimit(read: () => Result<Pick<Config, "fullTestSlots">>): SlotRequest["max"] {
+  return () => {
+    const c = read();
+    return c.ok ? ok(c.value.fullTestSlots) : c;
+  };
 }

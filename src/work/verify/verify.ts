@@ -29,10 +29,10 @@ import { availableParallelism } from "node:os";
 import { jobCap, readCpu, startPool, type CpuSample, type CpuState, type FileResult, type Outcome } from "./pool.ts";
 import { acquireSlot, machineLane, machineSlots, type Slot, type SlotDeps } from "./slot.ts";
 import { criticalHolds } from "./critical-lane.ts";
-import { heavyEnv, passHeavyStep } from "./heavy-step.ts";
+import { heavyEnv, passHeavyStep, slotLimit } from "./heavy-step.ts";
 import { remoteEnv } from "./remote-hosts.ts";
 import { machineLoad, type LoadDeps } from "./load-gate.ts";
-import type { Workspace } from "../workspace.ts";
+import { readWorkConfig, type Workspace } from "../workspace.ts";
 
 /**
  * `canon work test` (BR-2157, BR-2158, BR-2159, D-23): before landing, run only the test files this change can
@@ -332,7 +332,7 @@ export async function takeTurn(ws: Workspace, say: (line: string) => void, deps:
     // reason: named files are not a full run and take no slot (BR-2576)
     if (only.length === 0) {
       const taken = await acquireSlot(deps.slots, {
-        subject, worktree: ws.root, kind: "work-test", max: ws.config.fullTestSlots, say,
+        subject, worktree: ws.root, kind: "work-test", max: slotLimit(() => readWorkConfig(ws.root)), say,
         aborted: () => stoppedWhileWaiting !== undefined,
         record: req.record ?? ((kind, detail) => void ws.db.event(ws.actor, kind, subject, detail)),
       });

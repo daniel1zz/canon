@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { releaseClaim } from "../claims/claims.ts";
@@ -345,6 +345,9 @@ describe("canon work test --changes: setup, rebase failures and what runs once",
 describe("canon work test --changes is one full run", () => {
   test("BR-2576: --changes is a full run: it waits behind another full run, takes one slot for the whole run however many changes it names, and starts when the other ends", async () => {
     const { root, log } = fixture();
+    // reason: the place in the queue decides only with a number; the default is auto (BR-2579)
+    appendFileSync(join(root, "canon/config.yaml"), "full_test_slots: 1\n");
+    sh(root, "commit", "-qam", "one full run at a time");
     const a = change(root, "A", { "src/a.ts": "export const a = 2;\n" });
     const b = change(root, "B", { "src/x.ts": "export const x = 2;\n" });
     const signals = new EventEmitter();

@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { configKey, optionalString, positiveNumber, positiveValue, stringValue, TUNABLE, optional, required } from "../../invocation/key.ts";
 import { REPORT_PLACEHOLDER, REPORT_RECIPES } from "./report.ts";
+import type { SlotLimit } from "./slot.ts";
 
 /** Where `test_command` takes the test file's path (BR-2160). */
 export const FILE_PLACEHOLDER = "{file}";
@@ -92,7 +93,7 @@ export const verifyKeys = {
     key: "test_jobs",
     doc: "The most test files `canon work test` runs at once: a whole number of at least 1, or `auto` (half of the CPUs); another file is started only while a CPU is idle, so 1 means one at a time (BR-2302, D-56).",
     default: "auto",
-    schema: { oneOf: [{ type: "integer", minimum: 1 }, { const: "auto" }, { type: "null" }], default: "auto" },
+    schema: { anyOf: [{ type: "integer", minimum: 1 }, { enum: ["auto"] }, { type: "null" }], default: "auto" },
     read: (v) => (v === null || v === "auto" ? ok("auto") : typeof v === "number" && Number.isInteger(v) && v >= 1 ? ok(v) : err("invalid", "`test_jobs` must be a whole number of at least 1, or `auto`")),
     flow: {
       steps: ["test.run"],
@@ -131,13 +132,14 @@ export const verifyKeys = {
     listed: 220,
     checked: 220,
   }),
-  fullTestSlots: configKey<number>({
+  fullTestSlots: configKey<SlotLimit>({
     key: "full_test_slots",
     local: true,
-    doc: "The most full test runs (`canon work test` with no test file named, and the background floor of main) that go on at once on this machine, counting every worktree and every project using canon here; the others wait in line and say how many are ahead. Default 1 (BR-2579).",
-    default: 1,
-    schema: { type: ["integer", "null"], minimum: 1, default: 1 },
-    read: (v) => (v === null ? ok(1) : typeof v === "number" && Number.isInteger(v) && v >= 1 ? ok(v) : err("invalid", "`full_test_slots` must be a whole number of at least 1")),
+    doc: "How many full test runs (`canon work test` with no test file named, and the background floor of main) go on at once on this machine, counting every worktree and every project using canon here; the others wait in line and say how many are ahead. `auto` (the default) does not count them: a full run goes when the machine load gate would let a step go now, auto runs in queue order, one at a time and an interval apart; a whole number of at least 1 caps them, 1 runs one at a time. Read again while a run waits (BR-2579).",
+    default: "auto",
+    schema: { anyOf: [{ type: "integer", minimum: 1 }, { enum: ["auto"] }, { type: "null" }], default: "auto" },
+    // reason: the owner chose auto as the default on 2026-12-06 (BR-2579, D-194)
+    read: (v) => (v === null || v === "auto" ? ok("auto") : typeof v === "number" && Number.isInteger(v) && v >= 1 ? ok(v) : err("invalid", "`full_test_slots` must be `auto` or a whole number of at least 1")),
     flow: {
       steps: ["test.run"],
       role: TUNABLE,

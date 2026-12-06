@@ -58,16 +58,27 @@ export interface Entry {
   readonly queuedAt: number;
   /** When it took its slot; absent while it waits. */
   readonly startedAt?: number;
+  /** Its project's `full_test_slots` was `auto` when it took its slot: its place did not count, the load gate decides (BR-2579). */
+  readonly auto?: boolean;
 }
 
 export type Outcome = "passed" | "failed" | "stopped";
+
+/**
+ * `full_test_slots`: a whole number of slots, or `auto`: the place in this queue does not count and the load gate the run
+ * passes next decides when it goes, one step at a time and an interval apart (BR-2579, BR-2630, D-194).
+ */
+export type SlotLimit = number | "auto";
 
 export interface SlotRequest {
   readonly subject: string | null;
   readonly worktree: string;
   readonly kind: Entry["kind"];
-  /** `full_test_slots`: the most full runs at once, by this run's own project. */
-  readonly max: number;
+  /**
+   * `full_test_slots` of this run's own project: a fixed value, or a reader asked again on every poll, so a change to
+   * canon/config.yaml or local.yaml reaches a run already waiting (BR-2579).
+   */
+  readonly max: SlotLimit | (() => Result<SlotLimit>);
   readonly say: (line: string) => void;
   /** Turns true when the run is stopped while it waits. */
   readonly aborted: () => boolean;
@@ -86,6 +97,7 @@ export interface Slot {
 }
 
 const MUTEX = ".mutex";
+
 /** A mutex directory with no owner written for this long was left by a process that died between mkdir and writing it. */
 const MUTEX_ORPHAN_MS = 5000;
 
@@ -177,6 +189,11 @@ export function waitingLine(ahead: readonly Entry[], now: number): string {
   return `canon: waiting for a full test run slot: ${ahead.length} full run(s) ahead on this machine: ${ahead.map((e) => describe(e, now)).join(", ")}; the wait does not count toward test_timeout_minutes`;
 }
 
+/** What a run with `full_test_slots: auto` says when it takes its slot beside other full runs (BR-2579). */
+export function autoLine(beside: readonly Entry[], now: number): string {
+  return `canon: full_test_slots: auto: this full run does not wait for a slot behind the ${beside.length} full run(s) on this machine (${beside.map((e) => describe(e, now)).join(", ")}); the machine load gate decides when it starts`;
+}
+
 /** Every live full run on the machine, in queue order, for the agenda and for tests (BR-2576). Drops the entries of processes that are gone. */
 export async function fullRuns(d: SlotDeps = machineSlots): Promise<Result<readonly Entry[]>> {
   try {
@@ -218,10 +235,12 @@ export function fullRunsNow(d: Pick<SlotDeps, "dir" | "gone"> = machineSlots): R
 
 /**
  * Takes a slot: queues behind the full runs already there, says how many are ahead and which when it has to wait, and
- * returns once its place is within `max` (BR-2576, BR-2577). "aborted" when `aborted()` turned true while waiting, after
- * leaving the queue.
+ * returns once its place is within `max` (BR-2576, BR-2577). With `max` `auto` the place does not count: the run takes its
+ * slot at once and the load gate it passes next decides when it starts (BR-2579, BR-2630). `max` is read again on every
+ * poll. "aborted" when `aborted()` turned true while waiting, after leaving the queue.
  */
 export async function acquireSlot(d: SlotDeps, req: SlotRequest): Promise<Result<Slot | "aborted">> {
+  const limitNow = (): Result<SlotLimit> => (typeof req.max === "function" ? req.max() : ok(req.max));
   try {
     mkdirSync(d.dir, { recursive: true });
     const me = d.self();
@@ -231,6 +250,13 @@ export async function acquireSlot(d: SlotDeps, req: SlotRequest): Promise<Result
     let entry: Entry | undefined;
     let shown = "";
     for (;;) {
+      // reason: read on every poll, so a change to canon/config.yaml or local.yaml reaches a run already waiting (BR-2579)
+      const limit = limitNow();
+      if (!limit.ok) {
+        if (entry) rmSync(fileOf(d.dir, entry), { force: true });
+        return limit;
+      }
+      const max = limit.value;
       const step = await withMutex(d, () => {
         const { live } = liveEntries(d);
         if (!entry) {
@@ -240,16 +266,18 @@ export async function acquireSlot(d: SlotDeps, req: SlotRequest): Promise<Result
         }
         const index = live.findIndex((e) => e.seq === entry!.seq && e.pid === me.pid);
         if (index < 0) throw new Error("this run's queue file was removed by another process");
-        if (index < req.max) {
-          entry = { ...entry, startedAt: d.now() };
+        // reason: with auto the load gate, not the place, decides; it lets one step go at a time, an interval apart (BR-2579, BR-2630)
+        if (max === "auto" || index < max) {
+          entry = { ...entry, startedAt: d.now(), ...(max === "auto" ? { auto: true } : {}) };
           writeEntry(d.dir, entry);
-          return { go: true as const, ahead: index };
+          return { go: true as const, ahead: live.slice(0, index) };
         }
         return { go: false as const, ahead: live.slice(0, index) };
       });
       if (step.go) {
+        if (max === "auto" && step.ahead.length > 0) req.say(autoLine(step.ahead, d.now()));
         let started = entry!.startedAt!;
-        req.record("test.full.start", base);
+        req.record("test.full.start", max === "auto" ? { ...base, auto: true } : base);
         let released = false;
         let mine = entry!;
         return ok({
