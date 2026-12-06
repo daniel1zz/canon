@@ -71,7 +71,7 @@ function readWorktreeCheckout(v: unknown): Result<WorktreeCheckout | undefined> 
 /** `worktree.template` of canon/config.yaml: false turns the template off, else the paths it leaves out (BR-2705). */
 export type TemplateDeclaration = false | { readonly exclude: readonly string[] };
 
-const TEMPLATE_DOC = "The worktree template on macOS APFS (BR-2705): canon keeps one checkout of main under the git common directory, made once from the primary checkout with its ignored files (dependencies, caches), and makes every new worktree as a clonefile copy of it, switching only the files that differ, instead of a full checkout. `exclude` lists repository-relative globs of untracked or ignored files the template does not take from the primary checkout, e.g. `.claude/*.local.json`; `false` turns the template off. Elsewhere, or when a clone cannot be made, worktrees are checked out in full and one line says why.";
+const TEMPLATE_DOC = "The worktree template on macOS APFS (BR-2705): canon keeps one checkout of main under the git common directory, made once from the primary checkout with only the ignored files `regenerable` names (dependencies, caches; never other ignored files such as .env, never untracked files), and makes every new worktree as a clonefile copy of it, switching only the files that differ, instead of a full checkout. `exclude` lists repository-relative globs of regenerable files the template still leaves out; `false` turns the template off. Elsewhere, or when a clone cannot be made, worktrees are checked out in full and one line says why.";
 
 /** A glob of `worktree.template.exclude`: repository-relative, no `..` segment, not inside `.git`. */
 function templateGlob(g: unknown): g is string {
@@ -201,10 +201,11 @@ export const sessionKeys = {
  * The worktree template every worktree canon makes is cloned from (BR-2705), as addDeclaredWorktree takes it; undefined when
  * the project turned it off.
  */
-export function templateSpec(ws: { readonly primary: string; readonly config: { readonly main: string; readonly worktrees: string | undefined; readonly worktreeTemplate: TemplateDeclaration } }): TemplateSpec | undefined {
+export function templateSpec(ws: { readonly primary: string; readonly config: { readonly main: string; readonly worktrees: string | undefined; readonly worktreeTemplate: TemplateDeclaration; readonly regenerable: readonly string[] } }): TemplateSpec | undefined {
   const t = ws.config.worktreeTemplate;
   if (t === false) return undefined;
-  return { main: ws.config.main, exclude: t.exclude, worktrees: worktreesDirOf(ws.config, ws.primary) };
+  // reason: the template takes only the ignored files `canon work clean` counts as regenerable, never a local secret (BR-2705, BR-2019)
+  return { main: ws.config.main, exclude: t.exclude, worktrees: worktreesDirOf(ws.config, ws.primary), regenerable: ws.config.regenerable };
 }
 
 /** Where change worktrees live (BR-2047): configured (relative to the primary checkout) or `<primary>.worktrees`. */

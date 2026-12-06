@@ -101,10 +101,12 @@ export function globPlan(globs: readonly string[], fixed: readonly string[] = []
   const whole = globs.map((g) => new Bun.Glob(g));
   const parts = globs.map((g) => g.split("/"));
   const fixedSet = new Set(fixed);
+  // reason: every directory above a fixed path is opened; a set keeps that one lookup however many paths are skipped
+  const above = new Set(fixed.flatMap((f) => f.split("/").slice(0, -1).map((_, i, segs) => segs.slice(0, i + 1).join("/"))));
   return {
     skip: (rel) => fixedSet.has(rel) || whole.some((g) => g.match(rel)),
     open: (rel) => {
-      if (fixed.some((f) => f.startsWith(`${rel}/`))) return true;
+      if (above.has(rel)) return true;
       const segs = rel.split("/");
       return parts.some((p) => {
         for (let i = 0; i < segs.length; i++) {

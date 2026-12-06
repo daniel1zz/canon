@@ -28,7 +28,7 @@ function project(manyFiles = false): { base: string; primary: string; spec: Temp
   mkdirSync(join(primary, "src"), { recursive: true });
   must(git(primary, "init", "-q", "-b", "main"));
   if (manyFiles) must(git(primary, "config", "feature.manyFiles", "true"));
-  writeFileSync(join(primary, ".gitignore"), "node_modules/\n.claude/*.local.json\n");
+  writeFileSync(join(primary, ".gitignore"), "node_modules/\n.claude/*.local.json\n.env\nsecrets/\n");
   writeFileSync(join(primary, "a.txt"), "a\n");
   writeFileSync(join(primary, "src", "b.txt"), "b\n");
   mkdirSync(join(primary, "big"));
@@ -44,9 +44,12 @@ function project(manyFiles = false): { base: string; primary: string; spec: Temp
   mkdirSync(join(primary, "node_modules", "pkg"), { recursive: true });
   writeFileSync(join(primary, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
   writeFileSync(join(primary, ".claude", "settings.local.json"), "{\"secret\": true}\n");
+  writeFileSync(join(primary, ".env"), "TOKEN=secret\n");
+  mkdirSync(join(primary, "secrets", "node_modules"), { recursive: true });
+  writeFileSync(join(primary, "secrets", "node_modules", "key.pem"), "secret\n");
   writeFileSync(join(primary, "scratch.txt"), "not committed\n");
   const common = must(git(primary, "rev-parse", "--path-format=absolute", "--git-common-dir"));
-  return { base, primary, spec: { main: "main", exclude: [".claude/*.local.json"], worktrees: `${primary}.worktrees` }, template: templateDir(common) };
+  return { base, primary, spec: { main: "main", exclude: [".claude/*.local.json"], worktrees: `${primary}.worktrees`, regenerable: ["node_modules", "dist"] }, template: templateDir(common) };
 }
 
 /** The total of trace2's refresh/sum_scan in `trace`: how many index entries git hashed again because their stat differed. */
@@ -183,6 +186,25 @@ test.skipIf(!onMac)("BR-2705: the post-checkout hook runs once for a cloned work
   const r = addDeclaredWorktree(primary, undefined, c, ["-q", "--detach", c, "main"], { template: spec });
   expect(r.ok).toBe(false);
   expect(existsSync(c)).toBe(false);
+});
+
+test.skipIf(!onMac)("BR-2705: an ignored .env in the primary checkout never reaches a new worktree, an ignored node_modules (regenerable) does; a changed `regenerable` makes the template again", () => {
+  const { base, primary, spec, template } = project();
+  const dir = join(base, "wt");
+  must(addDeclaredWorktree(primary, undefined, dir, ["-q", "--detach", dir, "main"], { template: spec }));
+  expect(readFileSync(join(dir, "node_modules", "pkg", "index.js"), "utf8")).toBe("module.exports = 1;\n");
+  expect(existsSync(join(dir, ".env"))).toBe(false);
+  expect(existsSync(join(template, ".env"))).toBe(false);
+  // an ignored directory that is not regenerable stays out whole, even with a regenerable name inside it
+  expect(existsSync(join(dir, "secrets"))).toBe(false);
+  expect(git(dir, "status", "--porcelain")).toEqual({ ok: true, value: "" });
+  // the project stops counting node_modules as regenerable: the next worktree comes from a template made again without it
+  const next = join(base, "next");
+  must(addDeclaredWorktree(primary, undefined, next, ["-q", "--detach", next, "main"], { template: { ...spec, regenerable: ["dist"] } }));
+  expect(existsSync(join(next, "node_modules"))).toBe(false);
+  expect(existsSync(join(template, "node_modules"))).toBe(false);
+  expect(existsSync(join(next, ".env"))).toBe(false);
+  expect(git(next, "status", "--porcelain")).toEqual({ ok: true, value: "" });
 });
 
 test.skipIf(!onMac)("BR-2705: dropTemplate removes the template and its registration (canon uninstall)", () => {

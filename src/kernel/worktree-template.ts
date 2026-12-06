@@ -1,14 +1,14 @@
-import { copyFileSync, existsSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { type Cloner, cloneTree, type ClonePlan, globPlan } from "./clonefile.ts";
-import { git, gitEnv, recordCheckoutEnv, sparseArgs, WORKTREE_LOCK_ENV, WORKTREE_LOCK_WAIT_MS, withLockFile, withWorktreeLock, worktreeHeld, type WorktreeCheckout } from "./git.ts";
+import { git, gitEnv, ignoredPaths, recordCheckoutEnv, unregenerable, sparseArgs, WORKTREE_LOCK_ENV, WORKTREE_LOCK_WAIT_MS, withLockFile, withWorktreeLock, worktreeHeld, type WorktreeCheckout } from "./git.ts";
 import { restampIndex } from "./index-stat.ts";
 import { err, ok, type Result } from "./result.ts";
 
 /**
  * The worktree template (C-850): one checkout of main kept under the git common directory, registered as its own worktree,
- * holding the ignored files the primary checkout had when it was made (dependencies, import caches) minus the paths the
- * project leaves out. A new worktree on APFS is registered with `git worktree add --no-checkout`, gets a clonefile(2) copy of
+ * holding only those ignored files of the primary checkout, when it was made, that canon counts as regenerable (dependencies,
+ * caches, BR-2019) minus the paths the project leaves out: never a local secret such as `.env`, never an untracked file. A new worktree on APFS is registered with `git worktree add --no-checkout`, gets a clonefile(2) copy of
  * each top-level entry of the template and a copy of its index, has that index re-stamped with the clones' stat
  * (index-stat.ts), and is switched to its target with a two-tree read-tree that rewrites only the files that differ. The
  * template is updated and cloned under its own lock, and cloned only after git's default check found it clean.
@@ -21,7 +21,13 @@ export interface TemplateSpec {
   readonly exclude: readonly string[];
   /** The absolute directory of change worktrees; never copied into the template when it is inside the primary checkout. */
   readonly worktrees: string;
+  /** Names of ignored files canon counts as regenerable (`regenerable`, BR-2019): the only ignored files the template takes. */
+  readonly regenerable: readonly string[];
 }
+
+/** `<git common dir>/canon/worktree-template.json`: the `regenerable` and `exclude` the template was made with. */
+const madeWithPath = (common: string): string => `${templateDir(common)}.json`;
+const madeWith = (spec: TemplateSpec): string => JSON.stringify({ regenerable: spec.regenerable, exclude: spec.exclude });
 
 /**
  * How cloneFromTemplate ended. `done`: the worktree is made, or failed the way a full checkout would have (the add itself),
@@ -74,6 +80,7 @@ function dropAt(cwd: string, tree: string): void {
     worktreeHeld(cwd, "prune");
   });
   rmSync(tree, { recursive: true, force: true });
+  rmSync(`${tree}.json`, { force: true });
 }
 
 /** Removes the worktree template of the repository containing `cwd` (`canon uninstall`, BR-2280). True when there was one. */
@@ -112,8 +119,20 @@ function seed(cwd: string, spec: TemplateSpec, tree: string, tip: string, clone:
   const made = added.ok ? added.value : added;
   if (!made.ok) return made;
   const inside = relative(real(primary.value), real(spec.worktrees));
-  const fixed = [".git", ...(inside !== "" && !inside.startsWith("..") && !isAbsolute(inside) ? [inside] : [])];
   const filled = ((): Result<unknown> => {
+    // reason: an ignored file canon does not count as regenerable may be a local secret (.env) or someone's work; it is
+    // never copied into every worktree and into review trees (BR-2705, BR-2019). Untracked files are someone's work too.
+    const ignored = ignoredPaths(primary.value);
+    if (!ignored.ok) return ignored;
+    const untracked = git(primary.value, "ls-files", "-z", "--others", "--exclude-standard", "--directory");
+    if (!untracked.ok) return untracked;
+    const strip = (p: string): string => p.replace(/\/+$/, "");
+    const fixed = [
+      ".git",
+      ...(inside !== "" && !inside.startsWith("..") && !isAbsolute(inside) ? [inside] : []),
+      ...unregenerable(ignored.value, spec.regenerable).map(strip),
+      ...untracked.value.split("\0").filter((p) => p !== "").map(strip),
+    ];
     const cloned = cloneTree(primary.value, tree, globPlan(spec.exclude, fixed), clone);
     if (!cloned.ok) return cloned;
     const from = indexOf(primary.value);
@@ -127,7 +146,22 @@ function seed(cwd: string, spec: TemplateSpec, tree: string, tip: string, clone:
     dropAt(cwd, tree);
     return err("io", `cannot make the worktree template from ${primary.value}: ${filled.error.message}`);
   }
+  try {
+    writeFileSync(`${tree}.json`, madeWith(spec));
+  } catch (e) {
+    dropAt(cwd, tree);
+    return err("io", `cannot record how the worktree template was made: ${(e as Error).message}`);
+  }
   return ok(undefined);
+}
+
+/** Whether the template was made with the `regenerable` and `exclude` the project declares now. */
+function madeAsDeclared(common: string, spec: TemplateSpec): boolean {
+  try {
+    return readFileSync(madeWithPath(common), "utf8") === madeWith(spec);
+  } catch {
+    return false;
+  }
 }
 
 function copy(from: string, to: string): Result<void> {
@@ -156,6 +190,8 @@ function readyTemplate(cwd: string, spec: TemplateSpec, common: string, env: Rea
   const tip = git(cwd, "rev-parse", "--verify", "--quiet", `${spec.main}^{commit}`);
   if (!tip.ok) return err("io", `${spec.main} has no commit to keep the worktree template at`);
   let fresh = false;
+  // reason: a template made under another `regenerable` or `exclude` may hold files the project now keeps out (BR-2705)
+  if (registered(tree, common) && !madeAsDeclared(common, spec)) dropAt(cwd, tree);
   if (!registered(tree, common)) {
     const made = seed(cwd, spec, tree, tip.value, clone);
     if (!made.ok) return made;

@@ -428,6 +428,10 @@ describe("a failing main", () => {
     const s = startNew(root, "Other work");
     expect(briefAfterGuide(s.worktree)).not.toContain("main is failing");
     expect(briefAfterGuide(root)).not.toContain("main is failing");
+    // reason: brief started a background watcher on the untested main (BR-2219); while it still runs, the watch below
+    // only says another one is running and the failure is recorded later. Its end is waited for, so the watch below tests
+    // FAIL itself; worktree creation taking a few more git commands (BR-2705) made that background run outlast the brief
+    for (const w of watcherRows(root)) await waitGone(w.pid, "the floor watcher canon brief started", 60_000);
     commit(root, "FAIL", "x\n");
     await watch(ws(root), quiet);
     const text = briefAfterGuide(s.worktree);
