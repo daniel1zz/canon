@@ -7,6 +7,7 @@ import { BRIEF_COMMAND, MODEL_COMMAND } from "./hook.ts";
 import { BUILTIN_TYPES, idsIn } from "../knowledge/documents/types.ts";
 import { stripCode } from "../knowledge/documents/model.ts";
 import { WORKFLOW_GUIDE } from "../invocation/guide.ts";
+import { spawnGit } from "../kernel/git-launch.ts";
 
 // reason: these tests spawn the canon CLI, and one compiles it; at load a spawn alone can take seconds (C-111)
 setDefaultTimeout(60_000);
@@ -29,7 +30,7 @@ function canon(cwd: string, env: Record<string, string>, ...args: string[]) {
 
 function gitRepo(): string {
   const root = mkdtempSync(join(tmpdir(), "canon-skills-repo-"));
-  Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: root });
+  spawnGit(["init", "-q", "-b", "main"], { cwd: root });
   return root;
 }
 
@@ -40,7 +41,7 @@ describe("project-level skills", () => {
     const repo = dir({ ".claude/skills/canon-a/SKILL.md": "a newer on main\n", "dist/skills-abc1234/canon-a/SKILL.md": "a as published\n" });
     symlinkSync("skills-abc1234", join(repo, "dist/skills"));
     for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"], ["add", ".claude"], ["commit", "-qm", "skills"], ["worktree", "add", "-q", "../" + repo.split("/").pop() + "-wt", "-b", "wt"]]) {
-      expect(Bun.spawnSync(["git", ...args], { cwd: repo }).exitCode).toBe(0);
+      expect(spawnGit(args, { cwd: repo }).exitCode).toBe(0);
     }
     const wt = `${repo}-wt`;
     const r = installSkills(wt, join(repo, "dist/skills"), false);
@@ -82,7 +83,7 @@ describe("project-level skills", () => {
     const r = installSkills(repo, join(repo, ".claude/skills"), false);
     expect(r.ok && r.value).toEqual({ written: [], unchanged: [], removed: [], kept: [] });
     expect(existsSync(join(repo, ".claude/skills", MANIFEST))).toBe(false);
-    Bun.spawnSync(["git", "init", "-q"], { cwd: repo });
+    spawnGit(["init", "-q"], { cwd: repo });
     const cli = canon(repo, { CANON_SKILLS_SOURCE: join(repo, ".claude/skills") }, "install");
     expect(cli.code).toBe(0);
     expect(cli.out).not.toContain("skill canon-"); // the skills are the source here; only the session hook is added (BR-2087)
@@ -318,7 +319,7 @@ describe("canon's always-loaded rules (BR-2651)", () => {
 
   test("BR-2651: in canon's own repository the rules are the source, so nothing is written to .claude/rules", () => {
     const repo = dir({ ".claude/skills/canon-a/SKILL.md": "a\n", ".claude/rules/canon-r.md": "r\n" });
-    Bun.spawnSync(["git", "init", "-q"], { cwd: repo });
+    spawnGit(["init", "-q"], { cwd: repo });
     expect(canon(repo, { CANON_SKILLS_SOURCE: join(repo, ".claude/skills") }, "install").code).toBe(0);
     expect(existsSync(join(repo, ".claude/rules/.canon-rules.json"))).toBe(false);
     expect(readFileSync(join(repo, ".claude/rules/canon-r.md"), "utf8")).toBe("r\n");

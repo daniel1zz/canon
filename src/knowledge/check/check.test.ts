@@ -10,6 +10,7 @@ import { check, checkNotes, staleReportNotes } from "./check.ts";
 import type { TestReports } from "../../work/verify/ledger.ts";
 import type { TestCase } from "../../work/verify/report.ts";
 import { sources, verify } from "./sources.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 // Fixture ids are assembled at runtime, so this file's own text names no rule.
 const br = (n: number) => ["BR", n].join("-");
@@ -368,7 +369,7 @@ describe("source paths", () => {
   const decision = (sources: string) =>
     ({ [`canon/decisions/${d(1)}.md`]: `---\nid: ${d(1)}\ntitle: X\nstatus: proposed\n---\n## 背景\n\nB.\n\n## 方案\n\n1. A：采用。\n${sources}\n2. B：否决。\n\n## 决定\n\nA.\n\n## 后果\n\nC.\n` });
   const git = (cwd: string, ...args: string[]) => {
-    const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const r = spawnGit(args, { cwd, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(r.stderr.toString());
   };
   const findings = (root: string) => check({ root, ...readCorpus(root), testFiles: [] }).filter((f) => f.rule === "source-malformed").map((f) => f.message);
@@ -619,7 +620,7 @@ describe("code layout (D-15)", () => {
 
 describe("backticked repository paths", () => {
   const sh = (cwd: string, ...args: string[]) => {
-    const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const r = spawnGit(args, { cwd, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(r.stderr.toString());
   };
   /** A git repo whose history had src/old.ts, src/coord/db.ts and src/lib/state.ts, all since deleted; src/kernel/git.ts stays. */

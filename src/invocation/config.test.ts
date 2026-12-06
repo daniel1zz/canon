@@ -6,13 +6,14 @@ import { check } from "../knowledge/check/check.ts";
 import { testFilesFor } from "../knowledge/check/tests.ts";
 import { readCorpus } from "../knowledge/documents/read.ts";
 import { readConfig } from "./config.ts";
+import { spawnGit } from "../kernel/git-launch.ts";
 
 const MAIN = join(import.meta.dir, "main.ts");
 const br = (n: number) => ["BR", n].join("-");
 
 function repo(files: Record<string, string> = {}): string {
   const root = mkdtempSync(join(tmpdir(), "canon-config-"));
-  Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: root });
+  spawnGit(["init", "-q", "-b", "main"], { cwd: root });
   for (const [p, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, p)), { recursive: true });
     writeFileSync(join(root, p), text);
@@ -328,9 +329,9 @@ describe("this clone's local.yaml", () => {
     // a policy group local.yaml writes replaces the whole group: critical_lane goes back to its default
     expect(r.value.capacityPolicy).toMatchObject({ memory_psi_percent: 20, critical_lane: true });
     expect(r.value.agendaPolicy).toMatchObject({ slow_hours: 12 });
-    Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: root });
+    spawnGit(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: root });
     const wt = `${root}-wt`;
-    Bun.spawnSync(["git", "worktree", "add", "-q", wt], { cwd: root });
+    spawnGit(["worktree", "add", "-q", wt], { cwd: root });
     mkdirSync(join(wt, "canon"), { recursive: true });
     writeFileSync(join(wt, "canon", "config.yaml"), base);
     const w = readConfig(wt);

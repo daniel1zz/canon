@@ -5,6 +5,7 @@ import { err, ok, type Result } from "../../kernel/result.ts";
 import { git } from "../../kernel/git.ts";
 import { DUPLICATE_CRITERIA, NO_VERDICT, parseAnswer, runReviews, type AnswerParser, type ReviewLimits, type ReviewVerdict } from "./review.ts";
 import { addedLines } from "../check/restatement/restatement.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 /**
  * The release check of canon's own repository (BR-2411, D-91): before a build is published, the standing text canon ships to
@@ -65,7 +66,7 @@ export function loadBaseline(cwd: string, primary: string, texts: readonly Shipp
   const old = new Map<string, string>();
   for (const t of texts) {
     // reason: a skill the release did not have is new, all of its lines changed; `git show` fails only for that once the commit exists
-    const r = Bun.spawnSync(["git", "show", `${commit}:${t.path}`], { cwd, stdout: "pipe", stderr: "pipe" });
+    const r = spawnGit(["show", `${commit}:${t.path}`], { cwd, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode === 0) old.set(t.path, r.stdout.toString());
   }
   return ok({ commit, texts: old, guide: guideOf(commit) });

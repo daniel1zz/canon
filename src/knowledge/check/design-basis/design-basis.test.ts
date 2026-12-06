@@ -7,6 +7,7 @@ import { readCorpus } from "../../documents/read.ts";
 import { designStats, renderDesignStats } from "../../../work/stats/design.ts";
 import { reviewPrompt } from "../../review/review.ts";
 import { DEFAULT_DESIGN_SIGNALS, designBasisNote, revisionReasonFindings, touchedClasses } from "./design-basis.ts";
+import { spawnGit } from "../../../kernel/git-launch.ts";
 
 const MAIN = join(import.meta.dir, "../../../invocation/main.ts");
 function canon(cwd: string, ...args: string[]) {
@@ -176,7 +177,7 @@ describe("design basis on the record (BR-2494)", () => {
     const commitAt = (t: number, msg: string) => {
       sh(root, "add", "-A");
       const env = { ...process.env, GIT_AUTHOR_DATE: `@${t} +0000`, GIT_COMMITTER_DATE: `@${t} +0000` };
-      expect(Bun.spawnSync(["git", "commit", "-qm", msg], { cwd: root, env }).exitCode).toBe(0);
+      expect(spawnGit(["commit", "-qm", msg], { cwd: root, env }).exitCode).toBe(0);
     };
     writeFileSync(join(dir, "D-1.md"), d("D-1", ""));
     commitAt(T0, "d1");

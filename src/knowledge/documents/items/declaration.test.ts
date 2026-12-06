@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readConfig } from "../../../invocation/config.ts";
 import { parseItemDeclarations } from "./declaration.ts";
+import { spawnGit } from "../../../kernel/git-launch.ts";
 
 /** `types.<type>.items` read on its own (BR-2546): the declaration checks are config errors, named by type, section and reason. */
 
@@ -16,7 +17,7 @@ function canon(cwd: string, ...args: string[]) {
 
 function repo(config: string, files: Record<string, string> = {}): string {
   const root = mkdtempSync(join(tmpdir(), "canon-items-decl-"));
-  Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: root });
+  spawnGit(["init", "-q", "-b", "main"], { cwd: root });
   for (const [path, text] of Object.entries({ "canon/config.yaml": `floor: "true"\ntests: []\n${config}`, ...files })) {
     mkdirSync(join(root, path, ".."), { recursive: true });
     writeFileSync(join(root, path), text);

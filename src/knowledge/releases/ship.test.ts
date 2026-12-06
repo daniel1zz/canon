@@ -6,6 +6,7 @@ import { land } from "../../work/land/land.ts";
 import { FAST, project, quiet, sh, startNew, ws } from "../../work/testkit.ts";
 import { behaviourHash } from "../documents/behaviour.ts";
 import { parseDocFile } from "../documents/docfile.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 // reason: a ship spawns canon, opens a change and lands it; a loaded machine took longer than bun's 5 s default
 setDefaultTimeout(60_000);
@@ -318,7 +319,7 @@ describe("canon release ship: shipping and the landing gate", () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain("chore-"); // the refused ship names its chore and keeps it for the retry (BR-2334)
     expect(sh(root, "show", `main:canon/releases/${R(1)}.md`)).not.toContain("status: shipped");
-    expect(Bun.spawnSync(["git", "rev-parse", "--verify", "--quiet", `refs/tags/release/${R(1)}`], { cwd: root }).exitCode).not.toBe(0);
+    expect(spawnGit(["rev-parse", "--verify", "--quiet", `refs/tags/release/${R(1)}`], { cwd: root }).exitCode).not.toBe(0);
   });
 
   test("BR-2334: a tag that cannot be made is a warning, the landed record stands and the exit code is 0", () => {

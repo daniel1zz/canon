@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { locateFromFiles } from "../kernel/repo-location.ts";
 import { err, ok, type Result } from "../kernel/result.ts";
+import { spawnGit } from "../kernel/git-launch.ts";
 
 /**
  * Coordination state: live, shared by every worktree of one checkout, never committed (design §2).
@@ -470,7 +471,7 @@ export class CoordDb {
   static pathFor(cwd: string): Result<string> {
     let common = locateFromFiles(cwd, "git-common-dir");
     if (common === undefined) {
-      const r = Bun.spawnSync(["git", "rev-parse", "--git-common-dir"], { cwd, stdout: "pipe", stderr: "pipe" });
+      const r = spawnGit(["rev-parse", "--git-common-dir"], { cwd, stdout: "pipe", stderr: "pipe" });
       if (r.exitCode !== 0) return err("io", `not inside a git repository: ${r.stderr.toString().trim()}`);
       common = r.stdout.toString().trim();
     }

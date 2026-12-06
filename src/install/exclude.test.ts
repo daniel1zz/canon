@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnGit } from "../kernel/git-launch.ts";
 
 const MAIN = join(import.meta.dir, "..", "invocation", "main.ts");
 const LINE = "/.claude/worktrees/";
@@ -17,7 +18,7 @@ function canon(cwd: string, ...args: string[]) {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit(args, { cwd, stdout: "pipe", stderr: "pipe" });
   if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
   return r.stdout.toString().trim();
 }
@@ -34,7 +35,7 @@ function setLinksSince(root: string) {
   writeFileSync(config, `${readFileSync(config, "utf8")}links_since: "${git(root, "rev-parse", "HEAD")}"\n`);
   git(root, "add", "-A");
   const c = git(root, "commit-tree", git(root, "write-tree"), "-p", "HEAD", "-m", "links_since");
-  Bun.spawnSync(["git", "update-ref", "refs/heads/main", c], { cwd: root, env: { ...process.env, CANON_LAND_MAIN: c } });
+  spawnGit(["update-ref", "refs/heads/main", c], { cwd: root, env: { ...process.env, CANON_LAND_MAIN: c } });
 }
 
 const excludePath = (root: string) => join(root, ".git/info/exclude");

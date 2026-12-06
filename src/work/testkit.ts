@@ -1,7 +1,7 @@
 import { afterEach } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { openWorkspace, type Workspace } from "./workspace.ts";
 import { git, repoLocation } from "../kernel/git.ts";
 import { start, type Started } from "./session/session.ts";
@@ -37,13 +37,13 @@ export async function reviewLandings(root: string, guide?: string): Promise<stri
  */
 export const landingProcess = (): { CANON_LAND_RUN: string } => ({ CANON_LAND_RUN: `${process.pid}:${mkdtempSync(join(tmpdir(), "canon-run-"))}` });
 
-/** Counts the subprocesses started with `command` until restored. */
+/** Counts the subprocesses started with `command` until restored; a command started by absolute path counts by its name (C-846 starts git so). */
 export function spawns(command: string): { readonly count: number; restore(): void } {
   const original = Bun.spawnSync;
   const counter = { count: 0, restore: () => void ((Bun as { spawnSync: typeof Bun.spawnSync }).spawnSync = original) };
   (Bun as { spawnSync: unknown }).spawnSync = (...args: Parameters<typeof Bun.spawnSync>) => {
     const argv = Array.isArray(args[0]) ? args[0] : (args[0] as { cmd: string[] }).cmd;
-    if (argv[0] === command) counter.count++;
+    if (argv[0] === command || basename(argv[0] ?? "") === command) counter.count++;
     return original(...args);
   };
   return counter;

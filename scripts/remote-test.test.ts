@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mergeJunit } from "./remote-test.ts";
+import { spawnGit } from "../src/kernel/git-launch.ts";
 
 // C-831, D-187: with remote hosts from canon (BR-2689) scripts/test.sh hands test files to them. A fake ssh runs the
 // remote command here, in a directory standing in for the remote home; a fake bun records where each test file ran.
@@ -80,7 +81,7 @@ cd "$FAKE_REMOTE_HOME" && HOME="$FAKE_REMOTE_HOME" exec sh -c "$*"
   writeFileSync(join(remoteBin, "uname"), '#!/bin/sh\necho "$FAKE_REMOTE_UNAME"\n');
   for (const f of [join(bin, "bun"), join(bin, "ssh"), join(remoteBin, "uname")]) chmodSync(f, 0o755);
   const git = (...args: string[]) => {
-    const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+    const r = spawnGit(["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(r.stderr.toString());
   };
   git("init", "-q", "-b", "main");

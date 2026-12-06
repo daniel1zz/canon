@@ -16,12 +16,13 @@ import { delegation, delegationNotice, type ContractItem, type Delegation } from
 import { startNotices } from "./notices.ts";
 import { parseDocFile } from "../../knowledge/documents/docfile.ts";
 import { isDeepStrictEqual } from "node:util";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 export const hash = (s: string | Uint8Array) => createHash("sha256").update(s).digest("hex");
 
 /** Read exact blob bytes, including the final newline (BR-2497's full content hash). */
 export function blob(ws: Workspace, revision: string, path: string): Buffer | undefined {
-  const r = Bun.spawnSync(["git", "show", `${revision}:${path}`], { cwd: ws.primary, stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit(["show", `${revision}:${path}`], { cwd: ws.primary, stdout: "pipe", stderr: "pipe" });
   return r.exitCode === 0 ? r.stdout : undefined;
 }
 

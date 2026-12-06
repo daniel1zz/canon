@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { BRIEF_COMMAND, CHECK_AS_COMMAND, GOAL_COMMAND, MODEL_COMMAND, OWNER_RECORD_COMMAND, RECORD_COMMAND, RESTATEMENT_COMMAND, RESTATEMENT_MATCHER, SNAPSHOT_COMMAND, planUnhook } from "./hook.ts";
 import { CoordDb } from "../work/db.ts";
 import { enqueue, tryTurn } from "../work/land/queue/queue.ts";
+import { spawnGit } from "../kernel/git-launch.ts";
 
 /** The PreToolUse entry canon installs (BR-2185); a project with canon's current settings has it. */
 const SNAPSHOT_ENTRY = { matcher: "Bash", hooks: [{ type: "command", command: SNAPSHOT_COMMAND }] };
@@ -37,12 +38,12 @@ function canon(cwd: string, env: Record<string, string>, ...args: string[]) {
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
 
-const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
+const git = (cwd: string, ...args: string[]) => spawnGit(args, { cwd, stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
 
 /** Commits the index onto main past canon's guard, as a fixture standing in for a landed change (BR-2123). */
 function commitOnMain(root: string, message: string) {
   const c = git(root, "commit-tree", git(root, "write-tree"), "-p", "HEAD", "-m", message);
-  Bun.spawnSync(["git", "update-ref", "refs/heads/main", c], { cwd: root, env: { ...process.env, CANON_LAND_MAIN: c } });
+  spawnGit(["update-ref", "refs/heads/main", c], { cwd: root, env: { ...process.env, CANON_LAND_MAIN: c } });
 }
 
 /** A canon project initialised from a fixture skills source and committed on main. */

@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { guideFor, WORKFLOW_GUIDE } from "./guide.ts";
+import { spawnGit } from "../kernel/git-launch.ts";
 
 const MAIN = join(import.meta.dir, "main.ts");
 
@@ -20,7 +21,7 @@ function business(root: string, domain: string): void {
 
 function repo(): string {
   const root = mkdtempSync(join(tmpdir(), "canon-next-cli-"));
-  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]]) Bun.spawnSync(["git", ...args], { cwd: root });
+  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]]) spawnGit(args, { cwd: root });
   return root;
 }
 
@@ -59,8 +60,8 @@ describe("exit codes", () => {
     expect(d.code).toBe(0);
     expect(d.out.trim()).toMatch(/^canon\/decisions\/D-1\.md$/);
     expect(canon(root, "show", ["D", 1].join("-")).out).toContain("## 背景"); // BR-2037: Chinese template
-    Bun.spawnSync(["git", "add", "-A"], { cwd: root });
-    Bun.spawnSync(["git", "commit", "-qm", "init"], { cwd: root });
+    spawnGit(["add", "-A"], { cwd: root });
+    spawnGit(["commit", "-qm", "init"], { cwd: root });
     const w = canon(root, "work", "start", "--owner-gate", "none: test", "--advances", "none: test", "--title", "中文变更");
     expect(w.code).toBe(0);
     expect(w.out).toContain("(branch change/C-1)");
@@ -152,8 +153,8 @@ describe("exit codes", () => {
 });
 
 function committed(root: string) {
-  Bun.spawnSync(["git", "add", "-A"], { cwd: root });
-  Bun.spawnSync(["git", "commit", "-qm", "c"], { cwd: root });
+  spawnGit(["add", "-A"], { cwd: root });
+  spawnGit(["commit", "-qm", "c"], { cwd: root });
 }
 
 describe("search events", () => {
@@ -436,7 +437,7 @@ describe("session continuity", () => {
       const name = readdirSync(dir).find((f) => f === `${change}.md` || f.startsWith(`${change}-`))!;
       const text = readFileSync(join(dir, name), "utf8");
       writeFileSync(join(dir, name), `${text.slice(0, text.indexOf("---\n", 4) + 4)}\n## 为什么\n\nx\n\n## 要改什么\n\nx\n\n## 教训\n\n无。\n\n## 任务\n\n- [x] x\n`);
-      Bun.spawnSync(["git", "commit", "-qam", "fill"], { cwd: wt });
+      spawnGit(["commit", "-qam", "fill"], { cwd: wt });
     };
     const one = canon(root, "work", "start", "--owner-gate", "none: test", "--advances", "none: test", "--title", "One").out.match(/cd (.+)/)![1]!.trim();
     const stopped = canon(one, "work", "stop", "--reason", "partial", "--next", "write the test");
@@ -539,8 +540,8 @@ describe("overlap in brief", () => {
     expect(canon(a, "brief").out).not.toContain("Overlap");
     for (const [dir, text] of [[a, "a"], [b, "b"]] as const) {
       writeFileSync(join(dir, "shared.txt"), text);
-      Bun.spawnSync(["git", "add", "shared.txt"], { cwd: dir });
-      Bun.spawnSync(["git", "commit", "-qm", "s"], { cwd: dir });
+      spawnGit(["add", "shared.txt"], { cwd: dir });
+      spawnGit(["commit", "-qm", "s"], { cwd: dir });
     }
     expect(canon(a, "brief").out).toContain("Overlap: C-2 also changes shared.txt");
     expect(canon(b, "brief").out).toContain("Overlap: C-1 also changes shared.txt");
@@ -555,11 +556,11 @@ describe("dropping from the command line", () => {
     const wt = canon(root, "work", "start", "--owner-gate", "none: test", "--advances", "none: test", "--title", "Risky").out.match(/cd (.+)/)![1]!.trim();
     writeFileSync(join(wt, "wip.txt"), "wip");
     expect(canon(wt, "work", "stop", "--reason", "partial", "--release", "--next", "drop it").code).toBe(0); // a live claim refuses the drop (BR-2064)
-    Bun.spawnSync(["git", "update-ref", "refs/canon/archive/C-1", "HEAD"], { cwd: root });
+    spawnGit(["update-ref", "refs/canon/archive/C-1", "HEAD"], { cwd: root });
     const blocked = canon(root, "work", "drop", "C-1");
     expect(blocked.code).toBe(4);
     expect(Bun.spawnSync(["test", "-d", wt]).exitCode).toBe(0);
-    Bun.spawnSync(["git", "update-ref", "-d", "refs/canon/archive/C-1"], { cwd: root });
+    spawnGit(["update-ref", "-d", "refs/canon/archive/C-1"], { cwd: root });
     const r = canon(root, "work", "drop", "C-1");
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/archived to refs\/canon\/archive\/C-1\//);
@@ -695,8 +696,8 @@ describe("a state directory canon cannot write (D-181)", () => {
   test("BR-2479 BR-2022: canon finding advise from a Codex session whose sandbox forbids writing <git common dir>/canon exits 4, records nothing and says which directory to add with --add-dir", () => {
     const root = repo();
     expect(canon(root, "init", "--floor", "true").code).toBe(0);
-    Bun.spawnSync(["git", "add", "-A"], { cwd: root });
-    Bun.spawnSync(["git", "commit", "-qm", "init"], { cwd: root });
+    spawnGit(["add", "-A"], { cwd: root });
+    spawnGit(["commit", "-qm", "init"], { cwd: root });
     expect(canon(root, "check").code).toBeLessThan(2); // opens the coordination database once, as any earlier command would
     const dir = join(realpathSync(root), ".git", "canon");
     const db = new Database(join(dir, "state.db"));
@@ -726,8 +727,8 @@ describe("a state directory canon cannot write (D-181)", () => {
   test("BR-2479: other canon commands that hit the same unwritable state directory (canon finding tier, canon human ask) also exit 4 with the directory and the --add-dir hint, and record nothing", () => {
     const root = repo();
     expect(canon(root, "init", "--floor", "true").code).toBe(0);
-    Bun.spawnSync(["git", "add", "-A"], { cwd: root });
-    Bun.spawnSync(["git", "commit", "-qm", "init"], { cwd: root });
+    spawnGit(["add", "-A"], { cwd: root });
+    spawnGit(["commit", "-qm", "init"], { cwd: root });
     expect(canon(root, "check").code).toBeLessThan(2);
     const dir = join(realpathSync(root), ".git", "canon");
     const db = new Database(join(dir, "state.db"));

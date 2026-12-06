@@ -7,6 +7,7 @@ import { land } from "../../work/land/land.ts";
 import { runLandedReviews } from "./landed-queue.ts";
 import { openFindings } from "./findings/findings.ts";
 import { FAST, project, sh, startNew, ws } from "../../work/testkit.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 const CLI = join(import.meta.dir, "../../invocation/main.ts");
 const id = ["BR", 1].join("-");
@@ -52,7 +53,7 @@ const cli = (cwd: string, ...args: string[]) => {
 describe("review_criteria configuration errors (C-814)", () => {
   function repo(files: Record<string, string>): string {
     const root = mkdtempSync(join(tmpdir(), "canon-criteria-"));
-    Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: root });
+    spawnGit(["init", "-q", "-b", "main"], { cwd: root });
     for (const [p, text] of Object.entries(files)) {
       mkdirSync(dirname(join(root, p)), { recursive: true });
       writeFileSync(join(root, p), text);

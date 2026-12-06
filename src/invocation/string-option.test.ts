@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineCommand } from "citty";
 import { argumentProblem, bindValues } from "./strict.ts";
+import { spawnGit } from "../kernel/git-launch.ts";
 
 const MAIN = join(import.meta.dir, "main.ts");
 
@@ -14,7 +15,7 @@ function canon(cwd: string, ...args: string[]) {
 
 function project(): string {
   const root = mkdtempSync(join(tmpdir(), "canon-string-option-"));
-  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]]) Bun.spawnSync(["git", ...args], { cwd: root });
+  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]]) spawnGit(args, { cwd: root });
   expect(canon(root, "init", "--floor", "true").code).toBe(0);
   return root;
 }

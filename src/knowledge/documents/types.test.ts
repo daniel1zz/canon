@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 const MAIN = join(import.meta.dir, "..", "..", "invocation", "main.ts");
 // Ids are assembled at runtime so this file does not itself name rules when canon check scans the repo.
@@ -11,7 +12,7 @@ const SPEC = "types:\n  spec:\n    prefix: SP\n    dir: specs\n    statuses: [dr
 
 function repo(config: string, files: Record<string, string> = {}): string {
   const root = mkdtempSync(join(tmpdir(), "canon-types-"));
-  Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: root });
+  spawnGit(["init", "-q", "-b", "main"], { cwd: root });
   const all = { "canon/config.yaml": `floor: "true"\ntests: []\n${config}`, "canon/rules/billing/README.md": "---\ncode: [src/billing]\n---\n# billing\n\nMoney.\n\n## 术语\n\n- **退款**：钱退回\n\n## 业务\n\n- **x**：y\n", ...files };
   for (const [p, text] of Object.entries(all)) {
     mkdirSync(dirname(join(root, p)), { recursive: true });

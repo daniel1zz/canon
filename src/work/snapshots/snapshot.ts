@@ -6,6 +6,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { git, gitEnv, toplevel } from "../../kernel/git.ts";
 import { CoordDb } from "../db.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 /**
  * Snapshots of a worktree's uncommitted work, taken before every Bash call by the PreToolUse hook canon installs
@@ -150,7 +151,7 @@ function pruneOnce(root: string, now: Date): Result<void> {
     else seen.add(bucket);
   }
   if (doomed.length === 0) return ok(undefined);
-  const r = Bun.spawnSync(["git", "update-ref", "--stdin"], { cwd: root, stdin: new TextEncoder().encode(doomed.map((d) => `delete ${d}\n`).join("")), stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit(["update-ref", "--stdin"], { cwd: root, stdin: new TextEncoder().encode(doomed.map((d) => `delete ${d}\n`).join("")), stdout: "pipe", stderr: "pipe" });
   return r.exitCode === 0 ? ok(undefined) : err("io", `cannot delete ${doomed.length} old snapshot(s): ${r.stderr.toString().trim()}`);
 }
 

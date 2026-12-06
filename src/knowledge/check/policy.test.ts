@@ -7,6 +7,7 @@ import { CONFIGURABLE_CHECKS, check, checkNotes, type CheckPolicy } from "./chec
 import { readConfig } from "../../invocation/config.ts";
 import { FAST, project, quiet, sh, startNew, ws } from "../../work/testkit.ts";
 import { land } from "../../work/land/land.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 // reason: the landing case lands for real; a loaded machine took longer than bun's 5 s default
 setDefaultTimeout(60_000);
@@ -54,7 +55,7 @@ test("BR-2641: a reminder set to refuse becomes a finding: decision-options", ()
   const change = startNew(root, "one way");
   mkdirSync(join(change.worktree, "canon/decisions"), { recursive: true });
   writeFileSync(join(change.worktree, "canon/decisions/D-1.md"), "---\nid: D-1\ntitle: One way\nstatus: accepted\n---\n\n## 背景\n\nx\n\n## 方案\n\n1. [采用] Only this\n\n## 决定\n\nx\n\n## 后果\n\nx\n");
-  const since = Bun.spawnSync(["git", "merge-base", "HEAD", "main"], { cwd: change.worktree }).stdout.toString().trim();
+  const since = spawnGit(["merge-base", "HEAD", "main"], { cwd: change.worktree }).stdout.toString().trim();
   const input = { root: change.worktree, ...readCorpus(change.worktree), testFiles: [], architecture: { refs: [], since } };
   expect(kinds(check(input))).not.toContain("decision-options");
   expect(kinds(checkNotes(input))).toContain("decision-options");

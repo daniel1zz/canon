@@ -2,6 +2,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { project, sh, ws } from "../testkit.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 // reason: each case spawns canon; a loaded machine took longer than bun's 5 s default
 setDefaultTimeout(60_000);
@@ -83,7 +84,7 @@ test("BR-2629: each 决定 item of a recently added accepted decision that names
   // reason: committed 40 days ago, so its items are listed only with --all
   const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
   sh(root, "add", "-A");
-  Bun.spawnSync(["git", "commit", "-qm", "old decision"], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: old, GIT_AUTHOR_DATE: old } });
+  spawnGit(["commit", "-qm", "old decision"], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: old, GIT_AUTHOR_DATE: old } });
   put(root, `canon/decisions/${id("D", 7)}.md`, decision(7, "accepted", `- ${id("BR", 5)}：按这个做\n- 另外要做 Y，\n  续行也算这一条\n\n第二段没有列表`));
   put(root, `canon/decisions/${id("D", 8)}.md`, decision(8, "accepted", Array.from({ length: 31 }, (_, i) => `- 第 ${i + 1} 条`).join("\n")));
   put(root, `canon/decisions/${id("D", 9)}.md`, decision(9, "proposed", "- 没接受的"));
@@ -112,7 +113,7 @@ test("BR-2629 BR-2469: a decision a rule or a change refers back to contributes 
   // reason: committed 40 days ago, so D-3's item shows only with --all; D-2's never, because C-4 names it
   const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
   sh(root, "add", "-A");
-  Bun.spawnSync(["git", "commit", "-qm", "old decisions"], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: old, GIT_AUTHOR_DATE: old } });
+  spawnGit(["commit", "-qm", "old decisions"], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: old, GIT_AUTHOR_DATE: old } });
   put(root, `canon/decisions/${id("D", 12)}.md`, decision(12, "accepted", "- 规则回指了但这条没写编号"));
   put(root, `canon/decisions/${id("D", 13)}.md`, decision(13, "accepted", "- 变更标题写到了但这条没写编号"));
   put(root, `canon/decisions/${id("D", 14)}.md`, decision(14, "accepted", "- 没有回指的一条"));

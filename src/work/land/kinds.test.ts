@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { readConfig } from "../../invocation/config.ts";
 import { land } from "./land.ts";
 import { FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 // reason: the landing cases make worktrees and land; a loaded machine takes longer than bun's 5 s default
 setDefaultTimeout(60_000);
@@ -23,7 +24,7 @@ afterEach(() => {
 function configured(yaml: string): string {
   const root = mkdtempSync(join(tmpdir(), "canon-kinds-"));
   roots.push(root);
-  Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: root });
+  spawnGit(["init", "-q", "-b", "main"], { cwd: root });
   mkdirSync(join(root, "canon"));
   writeFileSync(join(root, "canon/config.yaml"), yaml);
   return root;

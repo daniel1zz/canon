@@ -6,6 +6,7 @@ import { moveMain } from "../land/finish/finish.ts";
 import { ensureWatcher } from "../watch/watch.ts";
 import { stopGroupSync } from "../verify/stop-groups.ts";
 import { remoteKeys } from "./config-keys.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 /**
  * Keeps main in step with the configured git remote (D-38): every landing pushes main (BR-2259), a failed push is
@@ -50,7 +51,7 @@ type Timed = { readonly ok: true; readonly out: string } | { readonly ok: false;
 /** git talking to the remote: never prompts for a password, stopped after `ms` (BR-2260). */
 function gitRemote(cwd: string, ms: number, args: readonly string[]): Timed {
   // reason: git leads its own process group so a timeout stops what it started (pre-push hook, receive-pack, ssh), not only git (BR-2260)
-  const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: ms, detached: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const r = spawnGit(args, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: ms, detached: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   const stdout = r.stdout.toString();
   const stderr = r.stderr.toString();
   if (r.exitedDueToTimeout) {

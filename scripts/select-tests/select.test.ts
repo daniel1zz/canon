@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { importedPaths } from "./imports.ts";
 import { cliReader, selectTests } from "./select.ts";
+import { spawnGit } from "../../src/kernel/git-launch.ts";
 
 // reason: the script reads a test that builds a path to a `main.ts` from its own location as a spawned CLI (BR-2348); this file spawns the
 // script, and its fixtures spell such paths, so both are assembled from pieces for the script not to take them for one
@@ -308,7 +309,7 @@ describe("select-tests: the command canon runs", () => {
   };
   const withConfig = (files: Record<string, string>) => {
     const p = project({ "canon/config.yaml": 'tests: ["src/**/*.test.ts"]\n', ...files });
-    Bun.spawnSync(["git", "init", "-q"], { cwd: p.dir });
+    spawnGit(["init", "-q"], { cwd: p.dir });
     return p;
   };
 
@@ -335,7 +336,7 @@ describe("select-tests: the command canon runs", () => {
 
   test("BR-2351: a project without a tests list in canon/config.yaml selects nothing", () => {
     const p = project({ "canon/config.yaml": "floor: true\n", ...base });
-    Bun.spawnSync(["git", "init", "-q"], { cwd: p.dir });
+    spawnGit(["init", "-q"], { cwd: p.dir });
     const r = run(p.dir, "src/a.ts\n");
     expect([r.code, r.out]).toEqual([0, ""]);
   });

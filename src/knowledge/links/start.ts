@@ -6,6 +6,7 @@ import { CANON_DIR } from "../documents/read.ts";
 import { typeNamed, type DocType } from "../documents/types.ts";
 import { reviewedKeys, withReviewed } from "./reviewed.ts";
 import { computeLinks, fingerprint, proseIds, type DocAt, type Link, type LinkKind, type Start } from "./links.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 /**
  * BR-2424: the starting commit `links_since` names, read as one tree (one `git ls-tree`, one `git cat-file --batch`);
@@ -98,7 +99,7 @@ function partsOf(text: string): { body: string; status: string | undefined } | u
 function catBlobs(root: string, blobs: readonly string[]): Result<Map<string, string>> {
   const out = new Map<string, string>();
   if (blobs.length === 0) return ok(out);
-  const r = Bun.spawnSync(["git", "cat-file", "--batch"], { cwd: root, stdin: Buffer.from(`${blobs.join("\n")}\n`), stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit(["cat-file", "--batch"], { cwd: root, stdin: Buffer.from(`${blobs.join("\n")}\n`), stdout: "pipe", stderr: "pipe" });
   if (r.exitCode !== 0) return err("io", `git cat-file --batch: ${r.stderr.toString().trim()}`);
   const buf = r.stdout;
   const decoder = new TextDecoder();

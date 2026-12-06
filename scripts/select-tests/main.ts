@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { selectTests } from "./select.ts";
+import { spawnGit } from "../../src/kernel/git-launch.ts";
 
 /**
  * canon's `test_select_command` for this project (BR-2346, D-64): `bun scripts/select-tests/main.ts`, run at the repository
@@ -18,7 +19,7 @@ const tests = new Set<string>();
 for (const g of globs) for (const f of new Bun.Glob(g).scanSync({ cwd: root, onlyFiles: true })) if (!f.split("/").includes("node_modules")) tests.add(f);
 
 const git = (...args: string[]): string[] => {
-  const r = Bun.spawnSync(["git", ...args, "-z"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit([...args, "-z"], { cwd: root, stdout: "pipe", stderr: "pipe" });
   if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr.toString().trim()}`);
   return r.stdout.toString().split("\0").filter(Boolean);
 };

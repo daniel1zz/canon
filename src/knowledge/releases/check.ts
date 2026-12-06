@@ -4,6 +4,7 @@ import { section } from "../documents/templates.ts";
 import { git } from "../../kernel/git.ts";
 import type { Finding } from "../check/check.ts";
 import { compositionFindings, criteriaFindings, releaseScope, releasesListing } from "./features.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 /** The sections of a shipped release that never change (D-61): what it aims at, what it delivers, what it leaves out. */
 export const FROZEN_SECTIONS: readonly string[] = ["目标", "范围", "不做"];
@@ -117,7 +118,7 @@ function taggedAt(root: string, at: string, key: "release" | "feature", value: s
   const release = value;
   const pattern = `^${key}:[[:space:]]*["']?${value}["']?[[:space:]]*$`;
   // reason: git grep exits 1 for "no match", which git() reports as a failure; only exit 0 and 1 are answers (D-61)
-  const r = Bun.spawnSync(["git", "grep", "-l", "-E", pattern, at, "--", dir], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit(["grep", "-l", "-E", pattern, at, "--", dir], { cwd: root, stdout: "pipe", stderr: "pipe" });
   if (r.exitCode !== 0 && r.exitCode !== 1) return `${release} shipped at ${at}, but git cannot read that commit's ${dir}: ${r.stderr.toString().trim().split("\n")[0]}`;
   const ids = new Set<string>();
   for (const line of r.stdout.toString().split("\n").filter(Boolean)) {

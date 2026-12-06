@@ -11,6 +11,7 @@ import { land } from "../land/land.ts";
 import { addWorktree, git, listWorktreesLocked, withWorktreeLock } from "../../kernel/git.ts";
 
 import { hang, FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 describe("work start", () => {
   test("BR-2022: start of a change that is nowhere exits 3; when git cannot read main it exits 4, naming main (issue #77)", () => {
@@ -624,7 +625,7 @@ describe("concurrent starts", () => {
     mkdirSync(join(root, ".git/worktrees"), { recursive: true });
     const h = holder(root, 2_000);
     await inside(h);
-    expect(Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "plain", `${root}.wt/plain`, "main"], { cwd: root, stderr: "pipe" }).stderr.toString()).toContain("failed to read");
+    expect(spawnGit(["worktree", "add", "-q", "-b", "plain", `${root}.wt/plain`, "main"], { cwd: root, stderr: "pipe" }).stderr.toString()).toContain("failed to read");
     const s = cliStart(root, "Waits");
     const code = await s.exited;
     const done = Date.now();
@@ -640,7 +641,7 @@ describe("concurrent starts", () => {
     const root = project();
     const h = holder(root, 1_500);
     await inside(h);
-    const plain = Bun.spawnSync(["git", "worktree", "list", "--porcelain"], { cwd: root, stderr: "pipe" });
+    const plain = spawnGit(["worktree", "list", "--porcelain"], { cwd: root, stderr: "pipe" });
     expect(plain.stderr.toString()).toContain("failed to read .git/worktrees/half/commondir");
     const added = addWorktree(root, "-q", "-b", "after", `${root}.wt/after`, "main");
     const done = Date.now();

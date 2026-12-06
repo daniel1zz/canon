@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { project, sh, ws } from "../testkit.ts";
 import { corpusOf } from "../../invocation/command.ts";
 import { proposedNotice } from "./proposed.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 // Fixture ids are assembled at runtime so this file does not itself name decisions when canon check scans the repo.
 const d = (n: number) => ["D", n].join("-");
@@ -15,7 +16,7 @@ function commitAt(root: string, n: number, status: string, at: number) {
   writeFileSync(join(root, `canon/decisions/${d(n)}.md`), decision(n, status));
   sh(root, "add", "-A");
   const date = new Date(at).toISOString();
-  Bun.spawnSync(["git", "commit", "-qm", `decision ${n}`], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } });
+  spawnGit(["commit", "-qm", `decision ${n}`], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } });
 }
 
 describe("proposed decisions in the brief", () => {

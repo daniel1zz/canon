@@ -7,6 +7,7 @@ import { ownDiffId } from "../worktree-state.ts";
 import type { Priority } from "./queue.ts";
 import { marks } from "./urgent.ts";
 import { assignedTiers } from "../../priority/store.ts";
+import { spawnGit } from "../../../kernel/git-launch.ts";
 
 export { waitPollMs } from "./queue.ts";
 
@@ -68,7 +69,7 @@ export function lostTurn(ws: Workspace, subject: string | null, wt: string, stat
  * (an older git, a bad ref): then the real rebase at the turn decides, as before (BR-2015).
  */
 export function predictedConflicts(wt: string, base: string): { ok: true; files: string[] } | { ok: false; error: string } {
-  const r = Bun.spawnSync(["git", "-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", base, "HEAD"], { cwd: wt, stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit(["-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", base, "HEAD"], { cwd: wt, stdout: "pipe", stderr: "pipe" });
   const lines = r.stdout.toString().trim().split("\n");
   // reason: exit 1 is a conflict only when the merged tree's id came first; a bad ref also exits 1, with no tree (BR-2153).
   const merged = /^[0-9a-f]{40,64}$/.test(lines[0] ?? "");

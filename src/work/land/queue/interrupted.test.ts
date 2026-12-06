@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node
 import { join } from "node:path";
 import { FAST, HANG_SECONDS, boundedLoop, project, quiet, sh, startNew, ws, landingProcess } from "../../testkit.ts";
 import { land } from "../land.ts";
+import { spawnGit } from "../../../kernel/git-launch.ts";
 
 // reason: these tests start the real CLI and kill it with SIGKILL, so they wait out real processes (C-111 gave TIMED to such tests).
 const TIMED = 60_000;
@@ -373,7 +374,7 @@ describe("the next landing and the other commands report a killed landing", () =
     sh(p.s.worktree, "add", "-A");
     sh(p.s.worktree, "commit", "-qm", "branch x");
     const gitDir = sh(p.s.worktree, "rev-parse", "--path-format=absolute", "--git-dir");
-    Bun.spawnSync(["git", "rebase", "main"], { cwd: p.s.worktree, stdout: "pipe", stderr: "pipe" });
+    spawnGit(["rebase", "main"], { cwd: p.s.worktree, stdout: "pipe", stderr: "pipe" });
     expect(existsSync(join(gitDir, "rebase-merge")) || existsSync(join(gitDir, "rebase-apply"))).toBe(true);
     const status = await run(p.root, ["work", "status"]);
     expect(status.out).toContain("a rebase stopped midway");

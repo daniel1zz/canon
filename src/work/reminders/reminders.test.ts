@@ -13,6 +13,7 @@ import { holds } from "./handled.ts";
 import { watchDue, RECOMPUTE_MS } from "./watch.ts";
 import { lastEventId } from "../stats/window.ts";
 import { behaviourHash } from "../../knowledge/documents/behaviour.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 // reason: each case spawns canon or git several times; a loaded machine took longer than bun's 5 s default
 setDefaultTimeout(60_000);
@@ -635,7 +636,7 @@ test("BR-2684 BR-2528: workers-low counts live workers, repeats at its interval,
 test("BR-2684: landing-stalled reaches watch after two hours without main progress and resolves once when the tip advances despite a pending landing", async () => {
   const root = fresh();
   const old = new Date(Date.now() - 2 * 3600_000).toISOString();
-  const commit = Bun.spawnSync(["git", "commit", "--allow-empty", "-qm", "earlier landing"], {
+  const commit = spawnGit(["commit", "--allow-empty", "-qm", "earlier landing"], {
     cwd: root,
     env: { ...process.env, GIT_COMMITTER_DATE: old, GIT_AUTHOR_DATE: old },
   });

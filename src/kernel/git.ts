@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import { spawnGit } from "./git-launch.ts";
 import { locateFromFiles, REV_PARSE_ARGS, type RepoQuestion } from "./repo-location.ts";
 import { err, ok, type Result } from "./result.ts";
 
@@ -39,7 +40,7 @@ export function gitEnv(cwd: string, env: Readonly<Record<string, string>>, ...ar
   const all = declared.value === undefined ? env : { ...declared.value, ...env };
   let r;
   try {
-    r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", ...(Object.keys(all).length > 0 ? { env: { ...process.env, ...all } } : {}) });
+    r = spawnGit(args, { cwd, stdout: "pipe", stderr: "pipe", ...(Object.keys(all).length > 0 ? { env: { ...process.env, ...all } } : {}) });
   } catch (e) {
     const why = existsSync(cwd) ? (e instanceof Error ? e.message : String(e)) : `${cwd} does not exist`;
     return err("io", `git ${args.join(" ")}: ${why}`);

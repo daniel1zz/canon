@@ -6,6 +6,7 @@ import { CHECK_AS_COMMAND, planUnhook, RECORD_COMMAND, RESTATEMENT_COMMAND, REST
 import { boundedLoop, waitFor } from "../work/testkit.ts";
 import { CoordDb } from "../work/db.ts";
 import { processOf } from "../work/claims/liveness.ts";
+import { spawnGit } from "../kernel/git-launch.ts";
 
 // reason: every test drives the canon CLI through spawned processes, a landing included (C-111)
 setDefaultTimeout(60_000);
@@ -26,7 +27,7 @@ function canon(cwd: string, env: Record<string, string>, ...args: string[]) {
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
 
-const run = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+const run = (cwd: string, ...args: string[]) => spawnGit(args, { cwd, stdout: "pipe", stderr: "pipe" });
 const git = (cwd: string, ...args: string[]) => run(cwd, ...args).stdout.toString().trim();
 const onMain = (root: string, path: string) => run(root, "cat-file", "-e", `main:${path}`).exitCode === 0;
 const guard = (root: string) => join(root, ".git", "hooks", "reference-transaction");
@@ -109,7 +110,7 @@ describe("canon uninstall", () => {
     writeFileSync(join(root, ".claude/skills/canon-b/mine.md"), "mine\n");
     git(root, "add", "-A");
     const c = git(root, "commit-tree", git(root, "write-tree"), "-p", "HEAD", "-m", "edit");
-    Bun.spawnSync(["git", "update-ref", "refs/heads/main", c], { cwd: root, env: { ...process.env, CANON_LAND_MAIN: c } });
+    spawnGit(["update-ref", "refs/heads/main", c], { cwd: root, env: { ...process.env, CANON_LAND_MAIN: c } });
     const refused = canon(root, env, "uninstall");
     expect(refused.code).toBe(5);
     expect(refused.err).toContain(".claude/skills/canon-a/SKILL.md");
@@ -126,7 +127,7 @@ describe("canon uninstall", () => {
     writeFileSync(join(root, ".claude/rules/project.md"), "mine\n");
     git(root, "add", "-A");
     const c = git(root, "commit-tree", git(root, "write-tree"), "-p", "HEAD", "-m", "edit");
-    Bun.spawnSync(["git", "update-ref", "refs/heads/main", c], { cwd: root, env: { ...process.env, CANON_LAND_MAIN: c } });
+    spawnGit(["update-ref", "refs/heads/main", c], { cwd: root, env: { ...process.env, CANON_LAND_MAIN: c } });
     const refused = canon(root, env, "uninstall");
     expect(refused.code).toBe(5);
     expect(refused.err).toContain("canon rule files were edited");

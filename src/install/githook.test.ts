@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ensureGuard, GUARD_HEADER, guardScript } from "./githook.ts";
+import { spawnGit } from "../kernel/git-launch.ts";
 
 const MAIN = join(import.meta.dir, "..", "invocation", "main.ts");
 
@@ -25,7 +26,7 @@ function canon(cwd: string, ...args: string[]) {
 }
 
 function git(cwd: string, args: string[], env: Record<string, string> = {}) {
-  const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
+  const r = spawnGit(args, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
   return { code: r.exitCode, out: r.stdout.toString().trim(), err: r.stderr.toString() };
 }
 const sh = (cwd: string, ...args: string[]) => git(cwd, args).out;

@@ -23,6 +23,7 @@ import { accessSync, chmodSync, closeSync, constants, copyFileSync, cpSync, exis
 import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { spawnGit } from "../src/kernel/git-launch.ts";
 
 const TEST_SH = join(import.meta.dir, "test.sh");
 // reason: BatchMode so a host that wants a password fails instead of waiting for a prompt nobody answers (BR-2689);
@@ -64,7 +65,7 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
 process.on("exit", releaseAll);
 
 function git(...args: string[]): string {
-  const r = Bun.spawnSync(["git", ...args], { stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit(args, { stdout: "pipe", stderr: "pipe" });
   if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr.toString().trim()}`);
   return r.stdout.toString().trim();
 }
@@ -326,9 +327,9 @@ function keys(scratch: string): { tree: string; deps: string } {
   const real = resolve(git("rev-parse", "--git-path", "index"));
   if (existsSync(real)) writeFileSync(index, readFileSync(real));
   const env = { ...process.env, GIT_INDEX_FILE: index };
-  const add = Bun.spawnSync(["git", "add", "-A"], { env, stdout: "pipe", stderr: "pipe" });
+  const add = spawnGit(["add", "-A"], { env, stdout: "pipe", stderr: "pipe" });
   if (add.exitCode !== 0) throw new Error(`git add -A into a copy of the index failed: ${add.stderr.toString().trim()}`);
-  const tree = Bun.spawnSync(["git", "write-tree"], { env, stdout: "pipe", stderr: "pipe" });
+  const tree = spawnGit(["write-tree"], { env, stdout: "pipe", stderr: "pipe" });
   if (tree.exitCode !== 0) throw new Error(`git write-tree failed: ${tree.stderr.toString().trim()}`);
   const h = createHash("sha256");
   for (const f of ["package.json", "bun.lock"]) h.update(`${f}\0${existsSync(f) ? readFileSync(f) : ""}\0`);

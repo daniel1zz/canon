@@ -1,13 +1,14 @@
 import { parse } from "yaml";
 import { git } from "../../../kernel/git.ts";
 import { err, ok, type Result } from "../../../kernel/result.ts";
+import { spawnGit } from "../../../kernel/git-launch.ts";
 
 /** One key declaration in a domain's `config-keys.ts`, as `configKey` takes it (C-135). */
 const DECLARATION = /^\s*key: "([A-Za-z0-9_]+)",\s*$/gm;
 
 /** The config keys the `config-keys.ts` files of tree `rev` declare (BR-2248); one `git grep`. */
 function declaredKeys(cwd: string, rev: string): Result<Set<string>> {
-  const r = Bun.spawnSync(["git", "grep", "-h", "-E", "-e", '^[[:space:]]*key: "[A-Za-z0-9_]+",[[:space:]]*$', rev, "--", ":(glob)**/config-keys.ts"], { cwd, stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit(["grep", "-h", "-E", "-e", '^[[:space:]]*key: "[A-Za-z0-9_]+",[[:space:]]*$', rev, "--", ":(glob)**/config-keys.ts"], { cwd, stdout: "pipe", stderr: "pipe" });
   // reason: git grep exits 1 when nothing matches, which is a tree without declarations, not an error
   if (r.exitCode === 1 && r.stderr.toString().trim() === "") return ok(new Set());
   if (r.exitCode !== 0) return err("io", `git grep for config key declarations in ${rev.slice(0, 9)}: ${r.stderr.toString().trim()}`);
@@ -56,7 +57,7 @@ const CHECK_NAME = /"([a-z][a-z0-9-]*)"/g;
 
 /** The check names the `checks.ts` files of tree `rev` declare (BR-2248); one `git grep`. */
 function declaredChecks(cwd: string, rev: string): Result<Set<string>> {
-  const r = Bun.spawnSync(["git", "grep", "-h", "-E", "-e", '"[a-z][a-z0-9-]*"', rev, "--", ":(glob)**/checks.ts"], { cwd, stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit(["grep", "-h", "-E", "-e", '"[a-z][a-z0-9-]*"', rev, "--", ":(glob)**/checks.ts"], { cwd, stdout: "pipe", stderr: "pipe" });
   // reason: git grep exits 1 when nothing matches, which is a tree without check declarations, not an error
   if (r.exitCode === 1 && r.stderr.toString().trim() === "") return ok(new Set());
   if (r.exitCode !== 0) return err("io", `git grep for check name declarations in ${rev.slice(0, 9)}: ${r.stderr.toString().trim()}`);

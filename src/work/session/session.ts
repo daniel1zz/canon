@@ -33,6 +33,7 @@ import { mayDesign, recordedProfile } from "../delegation/designer.ts";
 import { delegationNotice } from "../delegation/records.ts";
 import { delegateImplicitly, implicitEligible } from "../delegation/implicit.ts";
 import { newChangeOverlap, startNotices } from "../delegation/notices.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 /**
  * The work flow (design §6): one change, one worktree, one agent from start to land. This part starts,
@@ -392,7 +393,7 @@ export function corpusOf(ws: Workspace, ref: string, subject?: string): Result<C
     const hasCorpus = git(ws.primary, "cat-file", "-e", `${main}:canon`).ok;
     if (hasCorpus) {
       // reason: the ref can be a change branch, whose name may hold shell syntax; no shell sees it (BR-2107).
-      const archive = Bun.spawnSync(["git", "archive", "--format=tar", main, "canon"], { cwd: ws.primary, stdout: "pipe", stderr: "pipe" });
+      const archive = spawnGit(["archive", "--format=tar", main, "canon"], { cwd: ws.primary, stdout: "pipe", stderr: "pipe" });
       if (archive.exitCode !== 0) return err("io", `cannot read canon/ from ${main}: ${archive.stderr.toString().trim()}`);
       const tar = Bun.spawnSync(["tar", "-x", "-C", dir], { stdin: archive.stdout, stderr: "pipe" });
       if (tar.exitCode !== 0) return err("io", `cannot read canon/ from ${main}: ${tar.stderr.toString().trim()}`);

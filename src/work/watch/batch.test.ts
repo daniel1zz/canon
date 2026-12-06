@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { project, sh, ws } from "../testkit.ts";
 import { watchDir } from "./watch.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 // reason: these tests start real `canon floor watch` processes, which take seconds under load
 setDefaultTimeout(90_000);
@@ -35,7 +36,7 @@ function land(root: string, path: string, text = "x\n", date?: string): string {
   mkdirSync(dirname(join(root, path)), { recursive: true });
   writeFileSync(join(root, path), text);
   sh(root, "add", path);
-  const r = Bun.spawnSync(["git", "commit", "-qm", `${path}`], { cwd: root, env: { ...process.env, ...(date ? { GIT_COMMITTER_DATE: date } : {}) } });
+  const r = spawnGit(["commit", "-qm", `${path}`], { cwd: root, env: { ...process.env, ...(date ? { GIT_COMMITTER_DATE: date } : {}) } });
   expect(r.exitCode).toBe(0);
   const sha = sh(root, "rev-parse", "main");
   ws(root).db.event("agent:a", "land.ok", `C-${sha.slice(0, 4)}`, { sha, base: "x", branch: "b" });

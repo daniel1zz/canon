@@ -6,6 +6,7 @@ import { git } from "../../kernel/git.ts";
 import { matchesPatterns } from "../land/lanes-config.ts";
 import { entryCommands, type HookEntry, type HookEvent } from "./config-keys.ts";
 import type { PortLookup } from "./ports.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 /**
  * Lifecycle hooks (D-2 §3, D-3): commands from `hooks.<event>` in `canon/config.yaml`, run with the event's
@@ -111,9 +112,9 @@ export function selectEntries(ctx: HookContext, entries: readonly HookEntry[], s
  * depend on rename detection settings. An error when git fails; undefined when the diff is empty.
  */
 export function patchId(cwd: string, base: string, head: string): { ok: true; id: string | undefined } | { ok: false; message: string } {
-  const diff = Bun.spawnSync(["git", "diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", base, head], { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+  const diff = spawnGit(["diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", base, head], { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
   if (diff.exitCode !== 0) return { ok: false, message: `git diff ${base.slice(0, 9)} ${head.slice(0, 9)}: ${diff.stderr.toString().trim()}` };
-  const id = Bun.spawnSync(["git", "patch-id", "--stable"], { cwd, stdout: "pipe", stderr: "pipe", stdin: diff.stdout });
+  const id = spawnGit(["patch-id", "--stable"], { cwd, stdout: "pipe", stderr: "pipe", stdin: diff.stdout });
   if (id.exitCode !== 0) return { ok: false, message: `git patch-id --stable: ${id.stderr.toString().trim()}` };
   return { ok: true, id: id.stdout.toString().trim().split(/\s+/)[0] || undefined };
 }

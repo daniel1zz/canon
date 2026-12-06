@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { git, repoLocation } from "../../kernel/git.ts";
 import type { CoordDb } from "../db.ts";
 import { nowMs } from "../../kernel/clock.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 /**
  * Runs one heavy command on a remote_hosts host (BR-2700, BR-2701, D-191): the worktree's tree as it is now goes to a
@@ -113,7 +114,7 @@ export function worktreeTree(root: string, scratch: string): string {
   if (existsSync(path)) writeFileSync(index, readFileSync(path));
   const env = { ...process.env, GIT_INDEX_FILE: index };
   for (const args of [["add", "-A"], ["write-tree"]]) {
-    const r = Bun.spawnSync(["git", ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
+    const r = spawnGit(args, { cwd: root, env, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")} into a copy of the index failed: ${r.stderr.toString().trim()}`);
     if (args[0] === "write-tree") return r.stdout.toString().trim();
   }

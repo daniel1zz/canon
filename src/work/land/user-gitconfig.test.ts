@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { project, sh } from "../testkit.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 // scripts/test.sh runs every test with one fixed git config, so a user's own git settings never meet canon's git calls
 // (C-223). This file alone points the canon it spawns, and the git it runs, at a config with settings that change what git
@@ -41,7 +42,7 @@ describe("canon's git flows under a user's unusual git config", () => {
       return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
     };
     const git = (cwd: string, ...args: string[]) => {
-      const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, ...env } });
+      const r = spawnGit(args, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, ...env } });
       if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
       return r.stdout.toString().trim();
     };

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ask } from "../humans/questions.ts";
 import { project, sh, startNew, ws } from "../testkit.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 /** The overview's quality line in a project without canon/quality (BR-2558). */
 const NO_QUALITY = "质量标准：还没有（canon/quality）。用 canon-product 按产品类型调研同类产品，列出方面、写 Q-n";
@@ -30,7 +31,7 @@ function write(root: string, files: Record<string, string>) {
   sh(root, "add", "-A");
   // reason: fixtures predate the 7-day window, so only the cases about recent goal changes see one (BR-2505)
   const date = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const r = Bun.spawnSync(["git", "commit", "-qm", "fixture"], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } });
+  const r = spawnGit(["commit", "-qm", "fixture"], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } });
   if (r.exitCode !== 0) throw new Error(r.stderr.toString());
 }
 
@@ -285,7 +286,7 @@ describe("recent changes to the goal", () => {
     }
     sh(root, "add", "-A");
     const date = new Date(Date.now() - daysAgo * 86_400_000).toISOString();
-    const r = Bun.spawnSync(["git", "commit", "-qm", message], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } });
+    const r = spawnGit(["commit", "-qm", message], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } });
     if (r.exitCode !== 0) throw new Error(r.stderr.toString());
   };
 

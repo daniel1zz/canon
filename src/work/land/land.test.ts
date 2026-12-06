@@ -10,6 +10,7 @@ import { CONTENT_REASONS } from "./repeat.ts";
 import { LAND_MARKER } from "./finish/finish.ts";
 import { ensureGuard } from "../../install/githook.ts";
 import { FAST, project, quiet, sh, startNew, waitFor, ws } from "../testkit.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 describe("work land", () => {
   test("BR-2017 BR-2039: lands a committed branch: main moves and the primary checkout's files follow", async () => {
@@ -27,7 +28,7 @@ describe("work land", () => {
     const root = project();
     expect(ensureGuard(root, "main")).toEqual({ ok: true, value: true });
     writeFileSync(join(root, "app.txt"), "direct\n");
-    expect(Bun.spawnSync(["git", "commit", "-qam", "direct"], { cwd: root }).exitCode).not.toBe(0); // the guard is live
+    expect(spawnGit(["commit", "-qam", "direct"], { cwd: root }).exitCode).not.toBe(0); // the guard is live
     sh(root, "checkout", "-q", "--", "app.txt");
     const a = startNew(root, "Checked out");
     writeFileSync(join(a.worktree, "a.txt"), "a\n");

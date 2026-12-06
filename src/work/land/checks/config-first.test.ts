@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { land } from "../land.ts";
 import { enqueue, finishEntry } from "../queue/queue.ts";
 import { FAST, project, quiet, sh, startNew, ws } from "../../testkit.ts";
+import { spawnGit } from "../../../kernel/git-launch.ts";
 
 // reason: the batch case drives two real landings behind a blocker, which takes longer than the 5 s default
 const TIMED = 30_000;
@@ -125,7 +126,7 @@ describe("a config key added and used in one landing", () => {
     // B left the batch, so C, queued after it, is on main below it (BR-2020)
     const cOnMain = sh(root, "log", "-1", "--format=%H", "main", "--", "c.txt");
     const bOnMain = sh(root, "log", "-1", "--format=%H", "main", "--", "canon/config.yaml");
-    expect(Bun.spawnSync(["git", "merge-base", "--is-ancestor", cOnMain, bOnMain], { cwd: root }).exitCode).toBe(0);
+    expect(spawnGit(["merge-base", "--is-ancestor", cOnMain, bOnMain], { cwd: root }).exitCode).toBe(0);
     expect(ws(root).db.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM events WHERE kind = 'batch.drop'").get()?.n).toBe(1);
     expect(ws(root).db.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM events WHERE kind = 'batch.fail'").get()?.n).toBe(0);
     // B went back to the queue, not refused, and its later landing passed this step since main then declared the key (BR-2173)

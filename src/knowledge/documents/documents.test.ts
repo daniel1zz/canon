@@ -9,6 +9,7 @@ import { templateFor } from "./templates.ts";
 import { readCorpus } from "./read.ts";
 import { createDoc, setMeta } from "./write.ts";
 import { ws } from "../../work/testkit.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 // reason: the CLI cases spawn canon several times each; under a loaded machine (load average 20 while other sessions ran
 // their suites) one such case took over bun's 5 s default, as in backlog.test.ts and drop.test.ts (C-111, C-238)
@@ -26,7 +27,7 @@ function canon(cwd: string, ...args: string[]) {
 /** A git repository with `canon init` run in it. */
 function project(): string {
   const root = mkdtempSync(join(tmpdir(), "canon-documents-"));
-  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]]) Bun.spawnSync(["git", ...args], { cwd: root });
+  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]]) spawnGit(args, { cwd: root });
   expect(canon(root, "init", "--floor", "true").code).toBe(0);
   return root;
 }
@@ -222,11 +223,11 @@ describe("status changes", () => {
 /** `project()` with what `canon init` wrote committed to main, so canon's git guard now holds main (BR-2126). */
 function guardedProject(): string {
   const root = project();
-  for (const args of [["add", "-A"], ["commit", "-qm", "canon init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: root }).exitCode).toBe(0);
+  for (const args of [["add", "-A"], ["commit", "-qm", "canon init"]]) expect(spawnGit(args, { cwd: root }).exitCode).toBe(0);
   return root;
 }
 
-const status = (root: string) => Bun.spawnSync(["git", "status", "--short"], { cwd: root }).stdout.toString();
+const status = (root: string) => spawnGit(["status", "--short"], { cwd: root }).stdout.toString();
 
 describe("creating documents where main is checked out and guarded", () => {
   test("BR-2409: every create command refuses with exit 1 in the guarded primary checkout, allocates no id, writes nothing, and points at canon work start", () => {
@@ -288,7 +289,7 @@ describe("creating documents where main is checked out and guarded", () => {
 
   test("BR-2409: without canon's guard, or before canon is on main, the primary checkout creates documents as before", () => {
     const unguarded = guardedProject();
-    const hooks = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks"], { cwd: unguarded }).stdout.toString().trim();
+    const hooks = spawnGit(["rev-parse", "--path-format=absolute", "--git-path", "hooks"], { cwd: unguarded }).stdout.toString().trim();
     rmSync(join(hooks, "reference-transaction"));
     expect(canon(unguarded, "note", "new", "--title", "x").out.trim()).toBe(`canon/notes/${id("N", 1)}-x.md`);
     const foreign = guardedProject();
@@ -297,7 +298,7 @@ describe("creating documents where main is checked out and guarded", () => {
     const uncommitted = project(); // canon init ran, nothing committed: main has no canon/config.yaml yet
     expect(canon(uncommitted, "decision", "new", "--amends", "none: test", "--title", "x").code).toBe(0);
     const detached = guardedProject();
-    expect(Bun.spawnSync(["git", "checkout", "-q", "--detach"], { cwd: detached }).exitCode).toBe(0);
+    expect(spawnGit(["checkout", "-q", "--detach"], { cwd: detached }).exitCode).toBe(0);
     expect(canon(detached, "note", "new", "--title", "x").code).toBe(0);
   });
 

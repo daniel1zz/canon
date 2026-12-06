@@ -1,6 +1,7 @@
 import { isAbsolute, normalize } from "node:path";
 import type { CoordDb } from "../db.ts";
 import { caseNames, type TestCase } from "./report.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 /**
  * The ledger of test reports (BR-2337, D-64): for each (test file path, git blob hash of its content) the testcases a
@@ -88,7 +89,7 @@ export interface TestReports {
 export function blobsOf(root: string, files: readonly string[]): Map<string, string> {
   const out = new Map<string, string>();
   if (files.length === 0) return out;
-  const r = Bun.spawnSync(["git", "hash-object", "--stdin-paths"], { cwd: root, stdin: new TextEncoder().encode(`${files.join("\n")}\n`), stdout: "pipe", stderr: "pipe" });
+  const r = spawnGit(["hash-object", "--stdin-paths"], { cwd: root, stdin: new TextEncoder().encode(`${files.join("\n")}\n`), stdout: "pipe", stderr: "pipe" });
   const lines = r.exitCode === 0 ? r.stdout.toString().trim().split("\n") : [];
   if (lines.length === files.length) files.forEach((f, i) => out.set(f, lines[i]!));
   return out;
