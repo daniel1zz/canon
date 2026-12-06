@@ -130,7 +130,8 @@ describe("Codex project assets through the CLI", () => {
     expect(sh(root, "show", "main:.agents/skills/canon-a/SKILL.md")).toBe("upstream v2");
     expect(sh(root, "status", "--porcelain")).toBe("");
     // BR-2486: canon update runs from the primary checkout, so it removes its landed worktree at once, leaving nothing for uninstall to wait for (BR-2283)
-    expect(sh(root, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length).toBe(1);
+    // reason: the landed worktree goes into the worktree pool (BR-2703), which is not in use; only the primary checkout is left working
+    expect(sh(root, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ") && !l.includes("/.pool/")).length).toBe(1);
     const removed = cli(root, source, "uninstall");
     expect(removed.code).toBe(0);
     expect(existsSync(join(root, ".agents/skills/canon-a"))).toBe(false);
