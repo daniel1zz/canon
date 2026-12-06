@@ -189,7 +189,7 @@ describe("scripts/test.sh with remote hosts", () => {
     writeFileSync(join(f.repo, ".gitignore"), "node_modules\n*.log\n");
     writeFileSync(join(f.repo, "kept.log"), "tracked though ignored\n");
     f.commit();
-    Bun.spawnSync(["git", "add", "-f", "kept.log"], { cwd: f.repo });
+    spawnGit(["add", "-f", "kept.log"], { cwd: f.repo });
     writeFileSync(join(f.repo, "new.txt"), "not committed\n");
     writeFileSync(join(f.repo, "skip.log"), "ignored, not sent\n");
     const gitLog = join(f.dir, "git.log");
@@ -198,7 +198,7 @@ describe("scripts/test.sh with remote hosts", () => {
     expect(readFileSync(gitLog, "utf8")).toBe("inside=true\nbranch=trunk\nstatus=\n");
     const trees = join(f.home, ".cache", "canon-remote", "trees");
     const [tree] = readdirSync(trees);
-    const there = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: join(trees, tree!), stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
+    const there = (...args: string[]) => spawnGit([...args], { cwd: join(trees, tree!), stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
     // the commit's tree is the hash the tree is kept under: the files sent, the force-added ignored one included
     expect(there("rev-parse", "HEAD^{tree}")).toBe(tree!);
     expect(there("ls-files").split("\n")).toEqual(expect.arrayContaining(["kept.log", "new.txt", "t/a.test.ts"]));

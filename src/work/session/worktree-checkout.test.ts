@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { start } from "./session.ts";
 import { project, quiet, sh, ws } from "../testkit.ts";
+import { spawnGit } from "../../kernel/git-launch.ts";
 
 const MAIN = join(import.meta.dir, "..", "..", "invocation", "main.ts");
 
@@ -45,7 +46,7 @@ describe("worktree checkout declaration", () => {
     expect(existsSync(join(wt, "frames/f1.png"))).toBe(true);
     expect(existsSync(join(wt, "src/main.ts"))).toBe(true);
     expect(sh(wt, "status", "--porcelain")).toBe("");
-    expect(Bun.spawnSync(["git", "config", "core.sparseCheckout"], { cwd: wt }).exitCode).toBe(1);
+    expect(spawnGit(["config", "core.sparseCheckout"], { cwd: wt }).exitCode).toBe(1);
     const gitdir = sh(wt, "rev-parse", "--absolute-git-dir");
     expect(readdirSync(gitdir).filter((f) => f.startsWith("canon-"))).toEqual([]);
     expect(said.some((l) => l.startsWith("sparse checkout"))).toBe(false);
@@ -62,7 +63,7 @@ describe("worktree checkout declaration", () => {
     expect(said).toContain("sparse checkout: frames not checked out; everything else is");
     // the change file was committed in the sparse worktree, and the primary checkout stays full
     expect(sh(wt, "log", "-1", "--format=%s")).toStartWith("canon: open");
-    expect(Bun.spawnSync(["git", "config", "core.sparseCheckout"], { cwd: root }).stdout.toString().trim()).not.toBe("true");
+    expect(spawnGit(["config", "core.sparseCheckout"], { cwd: root }).stdout.toString().trim()).not.toBe("true");
     expect(existsSync(join(root, "frames/f1.png"))).toBe(true);
   });
 
