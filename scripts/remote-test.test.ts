@@ -48,6 +48,9 @@ if [ "$1" = test ]; then
   if [ "$c" != none ]; then sum=$(cksum < "$c" | cut -d' ' -f1); fi
   if [ "$c" != none ] && [ -n "\${FAKE_RUN_CANON:-}" ]; then said=$(canon 2>&1 | tr ' ' _); fi
   echo "$where $c $sum $said" >> "$CANON_LOG"
+  if [ -n "\${FAKE_GIT_LOG:-}" ]; then
+    { echo "inside=$(git rev-parse --is-inside-work-tree 2>&1)"; echo "branch=$(git symbolic-ref --short HEAD 2>&1)"; echo "status=$(git status --porcelain 2>&1 | tr '\\n' '|')"; } >> "$FAKE_GIT_LOG"
+  fi
   sleep "\${FAKE_TEST_SLEEP:-0}"
   fail=0; case $file in *fail*) fail=1 ;; esac
   if [ -n "$out" ]; then
@@ -173,8 +176,50 @@ describe("scripts/test.sh with remote hosts", () => {
     const [tree] = readdirSync(trees);
     expect(readdirSync(trees)).toHaveLength(1);
     expect(readlinkSync(join(trees, tree!, "node_modules"))).toMatch(/^\.\.\/\.\.\/deps\/\w+\/node_modules$/);
-    expect(existsSync(join(trees, tree!, ".git"))).toBe(false);
+    expect(existsSync(join(trees, tree!, ".git"))).toBe(true);
     expect(readdirSync(f.slotDir)).toEqual([]);
+  });
+
+  test("C-840: the remote tree is a git repository on the project's main, nothing untracked, its tree the one here; a second run does not make it again", () => {
+    const f = fixture(1);
+    f.addTests("a.test.ts", "b.test.ts");
+    mkdirSync(join(f.repo, "canon"));
+    writeFileSync(join(f.repo, "canon", "config.yaml"), "version: 1\nmain: trunk\n");
+    writeFileSync(join(f.repo, ".gitignore"), "node_modules\n*.log\n");
+    writeFileSync(join(f.repo, "kept.log"), "tracked though ignored\n");
+    f.commit();
+    Bun.spawnSync(["git", "add", "-f", "kept.log"], { cwd: f.repo });
+    writeFileSync(join(f.repo, "new.txt"), "not committed\n");
+    writeFileSync(join(f.repo, "skip.log"), "ignored, not sent\n");
+    const gitLog = join(f.dir, "git.log");
+    expect(f.run(["t/a.test.ts"], { FAKE_GIT_LOG: gitLog }).code).toBe(0);
+    expect(f.ran()).toEqual(["t/a.test.ts remote"]);
+    expect(readFileSync(gitLog, "utf8")).toBe("inside=true\nbranch=trunk\nstatus=\n");
+    const trees = join(f.home, ".cache", "canon-remote", "trees");
+    const [tree] = readdirSync(trees);
+    const there = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: join(trees, tree!), stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
+    // the commit's tree is the hash the tree is kept under: the files sent, the force-added ignored one included
+    expect(there("rev-parse", "HEAD^{tree}")).toBe(tree!);
+    expect(there("ls-files").split("\n")).toEqual(expect.arrayContaining(["kept.log", "new.txt", "t/a.test.ts"]));
+    expect(there("ls-files")).not.toContain("skip.log");
+    expect(there("log", "--format=%an <%ae> %ad %cn <%ce> %cd", "--date=iso-strict")).toMatch(/^canon <canon@localhost> 2000-01-01T00:00:00Z canon <canon@localhost> 2000-01-01T00:00:00Z$/);
+    const head = there("rev-parse", "HEAD");
+    writeFileSync(join(trees, tree!, ".git", "made-once"), "");
+    expect(f.run(["t/b.test.ts"], { FAKE_GIT_LOG: gitLog }).code).toBe(0);
+    expect(f.ran()).toEqual(["t/a.test.ts remote", "t/b.test.ts remote"]);
+    expect(readFileSync(gitLog, "utf8")).toBe("inside=true\nbranch=trunk\nstatus=\n".repeat(2));
+    expect(existsSync(join(trees, tree!, ".git", "made-once"))).toBe(true);
+    expect(there("rev-parse", "HEAD")).toBe(head);
+    expect(readFileSync(join(f.dir, "ssh.log.commands"), "utf8").split("mkrepo \"$t.part\"").length - 1).toBe(1);
+  });
+
+  test("C-840: without main in canon/config.yaml the remote tree's branch is main", () => {
+    const f = fixture(1);
+    f.addTests("a.test.ts");
+    f.commit();
+    const gitLog = join(f.dir, "git.log");
+    expect(f.run(["t/a.test.ts"], { FAKE_GIT_LOG: gitLog }).code).toBe(0);
+    expect(readFileSync(gitLog, "utf8")).toBe("inside=true\nbranch=main\nstatus=\n");
   });
 
   test("C-831: one file runs here when every remote slot is held by a live process, and on the host when the holder is gone", () => {

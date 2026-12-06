@@ -123,17 +123,43 @@ export function worktreeTree(root: string, scratch: string): string {
 /** The cache on a host: `trees/<tree hash>` with `.canon-ready` once unpacked and prepared, `.canon-files` listing what was synced. */
 const BASE = 'b="$HOME/.cache/canon/heavy"';
 
+// reason: a tree prepared before C-840 has no .git; it counts as not ready, so it is prepared again as a repository (BR-2701)
 const CHECK = `${BASE}; t="$b/trees/$1"
-if [ -f "$t/.canon-ready" ]; then touch "$t/.canon-ready"; echo have; else echo need; fi`;
+if [ -f "$t/.canon-ready" ] && [ -d "$t/.git" ]; then touch "$t/.canon-ready"; echo have; else echo need; fi`;
 
 /**
- * Unpacks the tree sent on standard input into `trees/<key>` unless it is ready, runs remote_prepare ($2, empty for
- * none) in it once, marks it ready and prunes old trees. A lock per tree, so two canon processes never unpack the same
+ * Makes the unpacked tree in the current directory a git repository (BR-2701, C-840): every file in it, ignored or not,
+ * in one commit on branch $2 with a fixed author, committer and date; its tree must be $1, the hash computed here, or
+ * the repository is refused. The host's git settings that could change what is stored or run are overridden.
+ */
+const MAKE_REPO = `mkrepo() (
+  g() { git -c core.autocrlf=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c commit.gpgsign=false -c core.fsmonitor=false "$@"; }
+  g init -q && g symbolic-ref HEAD "refs/heads/$2" && g config core.autocrlf false || exit 1
+  g add -A -f || exit 1
+  w=$(g write-tree) || exit 1
+  if [ "$w" != "$1" ]; then echo "canon: the unpacked tree is $w, not $1" >&2; exit 1; fi
+  GIT_AUTHOR_NAME=canon GIT_AUTHOR_EMAIL=canon@localhost GIT_AUTHOR_DATE=2000-01-01T00:00:00Z
+  GIT_COMMITTER_NAME=canon GIT_COMMITTER_EMAIL=canon@localhost GIT_COMMITTER_DATE=2000-01-01T00:00:00Z
+  export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
+  g commit -q --no-verify -m "canon: the tree $1" || exit 1
+  mkdir -p .git/info && printf '%s\\n' /.canon-ready /.canon-files >> .git/info/exclude
+)`;
+
+/**
+ * Hides from git status what remote_prepare left in the tree that git would list as untracked (BR-2701, C-840): each
+ * such path, its pattern characters escaped, goes into .git/info/exclude.
+ */
+const EXCLUDE_UNTRACKED = `u=$(git -c core.quotePath=false ls-files -o --exclude-standard --directory) && { [ -z "$u" ] || printf '%s\\n' "$u" | sed 's/[][*?\\\\!#]/\\\\&/g; s|^|/|' >> .git/info/exclude; }`;
+
+/**
+ * Unpacks the tree sent on standard input into `trees/<key>` unless it is ready, makes it a git repository on branch $3,
+ * runs remote_prepare ($2, empty for none) in it once, marks it ready and prunes old trees. A lock per tree, so two canon processes never unpack the same
  * tree at once; a lock whose process is gone is void. The tree is unpacked in place, not renamed afterwards, so what
  * remote_prepare writes with absolute paths stays right (BR-2701).
  */
 export const PREPARE = `set -u
-${BASE}; k=$1; p=$2
+${BASE}; k=$1; p=$2; br=$3
+${MAKE_REPO}
 mkdir -p "$b/trees" || exit 1
 t="$b/trees/$k"; l="$t.lock"; n=0
 while ! mkdir "$l" 2>/dev/null; do
@@ -146,17 +172,19 @@ while ! mkdir "$l" 2>/dev/null; do
 done
 echo $$ > "$l/pid"
 trap 'rm -rf "$l"' EXIT
-if [ -f "$t/.canon-ready" ]; then
+if [ -f "$t/.canon-ready" ] && [ -d "$t/.git" ]; then
   cat > /dev/null
 else
   rm -rf "$t" && mkdir -p "$t" || exit 1
   if ! tar xf - -C "$t"; then echo "canon: unpacking the tree failed" >&2; rm -rf "$t"; exit 1; fi
-  (cd "$t" && find . \\( -type f -o -type l \\) -print | sed 's|^\\./||' > .canon-files) || exit 1
+  if ! (cd "$t" && mkrepo "$k" "$br"); then echo "canon: making the tree a git repository failed" >&2; rm -rf "$t"; exit 1; fi
+  (cd "$t" && find . -path ./.git -prune -o \\( -type f -o -type l \\) -print | sed 's|^\\./||' > .canon-files) || exit 1
   if [ -n "$p" ]; then
     (cd "$t" && sh -c "$p" < /dev/null >&2)
     c=$?
     if [ "$c" != 0 ]; then echo "canon: remote_prepare exited $c" >&2; rm -rf "$t"; exit 1; fi
   fi
+  (cd "$t" && ${EXCLUDE_UNTRACKED}) || { echo "canon: listing what remote_prepare left untracked failed" >&2; rm -rf "$t"; exit 1; }
   : > "$t/.canon-ready"
 fi
 touch "$t/.canon-ready"
@@ -326,6 +354,8 @@ export interface RemoteJob {
   readonly command: readonly string[];
   readonly bring: readonly string[];
   readonly prepare: string | undefined;
+  /** The project's main branch: the remote tree's git repository has its one commit there (BR-2701, C-840). */
+  readonly main: string;
   readonly db: CoordDb;
   readonly actor: string;
   readonly subject: string | null;
@@ -361,7 +391,7 @@ async function runIn(job: RemoteJob, scratch: string): Promise<RemoteOutcome> {
     const archived = git(job.root, "archive", "--format=tar", "-o", tar, tree);
     if (!archived.ok) return { kind: "not-started", reason: `git archive failed: ${archived.error.message}` };
     job.note(`canon heavy run: sending the tree ${tree.slice(0, 12)} to ${job.host}${job.prepare === undefined ? "" : " and running remote_prepare there"}`);
-    const prepared = await ssh(job.host, remoteSh(PREPARE, [tree, job.prepare ?? ""]), { stdin: tar });
+    const prepared = await ssh(job.host, remoteSh(PREPARE, [tree, job.prepare ?? "", job.main]), { stdin: tar });
     if (prepared.err.trim() !== "") process.stderr.write(prepared.err.endsWith("\n") ? prepared.err : `${prepared.err}\n`);
     if (prepared.code !== 0 || prepared.out.trim().split("\n").at(-1) !== "ready") return { kind: "not-started", reason: `preparing the tree failed (exit ${prepared.code})${lastLine(prepared.err) === "" ? "" : `: ${lastLine(prepared.err)}`}` };
     job.db.event(job.actor, "heavy.remote.tree", job.subject, { host: job.host, tree, prepare: job.prepare ?? null });

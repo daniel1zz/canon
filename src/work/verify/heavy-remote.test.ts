@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { project, sh, ws } from "../testkit.ts";
-import { MarkerFilter, badPattern } from "./remote-run.ts";
+import { MarkerFilter, badPattern, worktreeTree } from "./remote-run.ts";
 import { pickMachine } from "./heavy-run.ts";
 import { heavyRunArgs } from "./commands.ts";
 
@@ -81,7 +81,7 @@ const WHERE = 'echo "ran on ${FAKE_WHERE-here}"';
 const TWO = "remote_hosts:\n  - host: macbook\n  - host: studio2\n";
 
 describe("--host auto runs the command on the machine with the most free", () => {
-  test("BR-2700: macbook with 6 idle CPUs beats studio2's 4 and this machine's 1; output, standard error and exit code come back, the marker line does not", () => {
+  test("BR-2700 BR-2630: macbook with 6 idle CPUs beats studio2's 4 and this machine's 1; output, standard error and exit code come back, the marker line does not; a remote run does not pass this machine's load gate", () => {
     const f = fixture("", TWO);
     const r = cli(f, ["heavy", "run", "--host", "auto", "--", "sh", "-c", `${WHERE}; echo to-stderr >&2; exit 5`], { FAKE_LOAD_macbook: "2.00", FAKE_CPUS_studio2: "4" });
     expect(r.code).toBe(5);
@@ -91,6 +91,11 @@ describe("--host auto runs the command on the machine with the most free", () =>
     expect(r.err).not.toContain("canon-heavy-");
     expect(events(f.root, "heavy.remote.start")).toMatchObject([{ host: "macbook", command: "'sh' '-c' 'echo \"ran on ${FAKE_WHERE-here}\"; echo to-stderr >&2; exit 5'" }]);
     expect(events(f.root, "heavy.remote.end")).toMatchObject([{ host: "macbook", code: 5, ms: expect.any(Number) }]);
+    // BR-2630: the load gate is for running here; with this machine far over its limit and no idle CPU, a run on
+    // macbook starts at once instead of waiting in the load queue
+    const busy = cli(f, ["heavy", "run", "--host", "macbook", "--", "sh", "-c", WHERE], { CANON_MACHINE: "normal,20,8", CANON_MACHINE_IDLE: "0" });
+    expect(busy).toMatchObject({ code: 0, out: "ran on macbook\n" });
+    expect(busy.err).not.toContain("waiting for the machine load");
   });
 
   test("BR-2700: this machine with 7 idle CPUs beats macbook's 2: the command runs here after the load gate and no tree is sent", () => {
@@ -168,12 +173,37 @@ describe("the tree goes to a host once per content and remote_prepare runs once 
     expect(after).toHaveLength(7);
   });
 
-  test("BR-2701: what git ignores and .git are not sent", () => {
+  test("BR-2701: what git ignores and .git are not sent: the remote tree's git repository has none of this worktree's history", () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n");
     writeFileSync(join(f.root, ".gitignore"), "secret.txt\n");
     writeFileSync(join(f.root, "secret.txt"), "x\n");
-    const r = cli(f, ["heavy", "run", "--host", "macbook", "--", "sh", "-c", "ls -a | grep -c -e '^secret.txt$' -e '^.git$' || true"]);
-    expect(r).toMatchObject({ code: 0, out: "0\n" });
+    const r = cli(f, ["heavy", "run", "--host", "macbook", "--", "sh", "-c", "ls -a | grep -c -e '^secret.txt$' || true; git rev-list --all | wc -l | tr -d ' '; git log --format=%s"]);
+    const local = sh(f.root, "rev-parse", "HEAD");
+    expect(r).toMatchObject({ code: 0 });
+    const [secret, commits, subject] = r.out.trim().split("\n");
+    expect([secret, commits]).toEqual(["0", "1"]);
+    expect(subject).toStartWith("canon: the tree ");
+    expect(r.out).not.toContain(local);
+  });
+
+  test("BR-2701 C-840: the remote tree is a git repository on the project's main whose tree is the worktree's current one, nothing untracked even after remote_prepare; a second run does not make it again", () => {
+    const f = fixture('main: trunk\nremote_prepare: "mkdir -p build && echo x > build/out && echo y > \'odd [name]*.txt\'"\n', "remote_hosts:\n  - host: macbook\n");
+    sh(f.root, "branch", "-m", "main", "trunk");
+    writeFileSync(join(f.root, "note.txt"), "not committed\n");
+    const probe = ["heavy", "run", "--host", "macbook", "--", "sh", "-c", "git rev-parse --is-inside-work-tree; git symbolic-ref --short HEAD; git rev-parse 'HEAD^{tree}'; git status --porcelain"];
+    const scratch = mkdtempSync(join(tmpdir(), "canon-tree-")); roots.push(scratch);
+    const tree = worktreeTree(f.root, scratch);
+    const first = cli(f, probe);
+    expect(first).toMatchObject({ code: 0, out: `true\ntrunk\n${tree}\n` });
+    expect(first.err).toContain("sending the tree");
+    const repo = join(f.homes, "macbook", ".cache", "canon", "heavy", "trees", tree, ".git");
+    expect(existsSync(join(f.homes, "macbook", ".cache", "canon", "heavy", "trees", tree, "build", "out"))).toBe(true);
+    writeFileSync(join(repo, "made-once"), "");
+    const second = cli(f, probe);
+    expect(second).toMatchObject({ code: 0, out: `true\ntrunk\n${tree}\n` });
+    expect(second.err).not.toContain("sending the tree");
+    expect(existsSync(join(repo, "made-once"))).toBe(true);
+    expect(calls(f).filter((c) => c === "macbook prepare")).toHaveLength(1);
   });
 });
 

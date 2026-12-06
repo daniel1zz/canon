@@ -9,7 +9,9 @@
 //   several files      like the whole run, over those files.
 //
 // A remote host gets the tree under test (uncommitted changes included, no .git or node_modules) once per content, and
-// its dependencies once per package.json and bun.lock, under ~/.cache/canon-remote/; there each file runs through the
+// its dependencies once per package.json and bun.lock, under ~/.cache/canon-remote/. There the tree becomes a git
+// repository of its own (C-840): one commit of exactly the files sent, on the project's main branch, nothing untracked,
+// so what a test reads from git matches this worktree's current tree (not its history). Each file runs through the
 // same scripts/test.sh with no remote hosts, so the timeout, TMPDIR and git config are the ones used here. A file whose
 // remote run fails (ssh, preparing the tree) runs here instead; that is said, and is not a test failure.
 //
@@ -307,6 +309,13 @@ let canon: CanonCopy | undefined;
 
 // ---- the tree under test, prepared once per host ----
 
+const MAIN_KEY = /^main:[ \t]*["']?([^"'\s#]+)/m;
+/** The project's main branch: `main:` of canon/config.yaml, `main` when it says none (C-840). */
+function mainBranch(): string {
+  const config = "canon/config.yaml";
+  return (existsSync(config) ? MAIN_KEY.exec(readFileSync(config, "utf8"))?.[1] : undefined) ?? "main";
+}
+
 let keysCache: { tree: string; deps: string } | undefined;
 /** The content key of the tree under test (git's tree hash of the worktree as it is) and of its dependencies. */
 function keys(scratch: string): { tree: string; deps: string } {
@@ -326,8 +335,9 @@ function keys(scratch: string): { tree: string; deps: string } {
   return (keysCache = { tree: tree.stdout.toString().trim(), deps: existsSync("bun.lock") ? h.digest("hex").slice(0, 32) : "-" });
 }
 
+// reason: a tree prepared before C-840 has no .git; it counts as not ready, so it is prepared again as a repository
 const CHECK = `t="$HOME/.cache/canon-remote/trees/$1"
-if [ -f "$t/.canon-ready" ]; then touch "$t/.canon-ready"; echo have; else echo need; fi
+if [ -f "$t/.canon-ready" ] && [ -d "$t/.git" ]; then touch "$t/.canon-ready"; echo have; else echo need; fi
 c="$HOME/.cache/canon-remote/canon/$2"
 if [ "$2" = - ]; then echo -; elif [ -f "$c/.canon-ready" ]; then touch "$c/.canon-ready"; echo have; else echo need; fi
 uname -sm`;
@@ -360,18 +370,40 @@ const PRUNE = `prune() {
   done
 }`;
 
+/**
+ * Makes the unpacked tree in $1 a git repository (C-840): every file in it, ignored or not, in one commit on branch $3
+ * with a fixed author, committer and date; its tree must be $2, the tree hash computed here, or the repository is
+ * refused. What preparing adds afterwards (the node_modules link, the ready mark) goes into .git/info/exclude, so
+ * `git status --porcelain` is empty. The host's git settings that could change what is stored or run are overridden.
+ */
+const MAKE_REPO = `mkrepo() (
+  cd "$1" || exit 1
+  g() { git -c core.autocrlf=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c commit.gpgsign=false -c core.fsmonitor=false "$@"; }
+  g init -q && g symbolic-ref HEAD "refs/heads/$3" && g config core.autocrlf false || exit 1
+  g add -A -f || exit 1
+  w=$(g write-tree) || exit 1
+  if [ "$w" != "$2" ]; then echo "canon-remote: the unpacked tree is $w, not $2" >&2; exit 1; fi
+  GIT_AUTHOR_NAME=canon GIT_AUTHOR_EMAIL=canon@localhost GIT_AUTHOR_DATE=2000-01-01T00:00:00Z
+  GIT_COMMITTER_NAME=canon GIT_COMMITTER_EMAIL=canon@localhost GIT_COMMITTER_DATE=2000-01-01T00:00:00Z
+  export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
+  g commit -q --no-verify -m "canon: the tree $2" || exit 1
+  mkdir -p .git/info && printf '%s\\n' /node_modules /.canon-ready >> .git/info/exclude
+)`;
+
 const PREPARE = `set -eu
-b="$HOME/.cache/canon-remote"; k=$1; h=$2
+b="$HOME/.cache/canon-remote"; k=$1; h=$2; br=$3
 mkdir -p "$b/trees" "$b/deps" "$b/tmp" "$b/canon"
 PATH="$HOME/.bun/bin:$PATH"; export PATH
 ${LOCK}
 ${PRUNE}
+${MAKE_REPO}
 t="$b/trees/$k"
-if [ -f "$t/.canon-ready" ]; then
+if [ -f "$t/.canon-ready" ] && [ -d "$t/.git" ]; then
   cat > /dev/null
 else
   rm -rf "$t" "$t.part"; mkdir "$t.part"
   tar xf - -C "$t.part"
+  mkrepo "$t.part" "$k" "$br" || { rm -rf "$t.part"; exit 1; }
   if [ "$h" != - ]; then
     d="$b/deps/$h"
     if [ ! -f "$d/.canon-ready" ]; then
@@ -447,7 +479,7 @@ function prepare(host: string, scratch: string): Promise<string | undefined> {
       if (tree === "have") return undefined;
       const tar = join(scratch, `${k.tree}.tar`);
       if (!existsSync(tar)) git("archive", "--format=tar", "-o", tar, k.tree);
-      const r = await ssh(host, remoteSh(PREPARE, [k.tree, k.deps]), tar);
+      const r = await ssh(host, remoteSh(PREPARE, [k.tree, k.deps, mainBranch()]), tar);
       if (r.code !== 0 || r.out.trim().split("\n").at(-1) !== "ready") return `preparing the tree failed (exit ${r.code}): ${lastLine(r.err)}`;
       return undefined;
     })().catch((e: Error) => e.message);

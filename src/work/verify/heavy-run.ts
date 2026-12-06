@@ -82,7 +82,7 @@ export async function heavyRun(ws: Workspace, argv: readonly string[], say: (lin
       const { name, slot } = remote.value;
       let outcome: Awaited<ReturnType<typeof runRemote>>;
       try {
-        outcome = await runRemote({ root: ws.root, host: name, cwd: deps.cwd ?? process.cwd(), command: argv, bring, prepare: ws.config.remotePrepare, db: ws.db, actor: ws.actor, subject: claimOfWorktree(ws.db, ws.root)?.subject ?? null, note });
+        outcome = await runRemote({ root: ws.root, host: name, cwd: deps.cwd ?? process.cwd(), command: argv, bring, prepare: ws.config.remotePrepare, main: ws.config.main, db: ws.db, actor: ws.actor, subject: claimOfWorktree(ws.db, ws.root)?.subject ?? null, note });
       } finally {
         release(slot);
       }
