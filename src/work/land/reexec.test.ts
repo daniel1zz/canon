@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { boundedLoop, project, sh, startNew, waitFor, ws } from "../testkit.ts";
 import { isGone, processOf } from "../claims/liveness.ts";
 import { enqueue, finishEntry } from "./queue/queue.ts";
-import { InstallWatch, installedAt, takeOver, type Handover } from "./reexec.ts";
+import { HANDOVER_ENV, InstallWatch, installedAt, takeOver, type Handover } from "./reexec.ts";
 import { LAUNCHER_ENV } from "./detach.ts";
 
 // reason: these tests start the real CLI through a launcher script they replace, as installing a new canon does (BR-2704).
@@ -56,7 +56,7 @@ const entryOf = (root: string, wt: string) => ws(root).db.db.query<{ id: number;
 const events = (root: string, kind: string) => ws(root).db.db.query<{ detail: string }, [string]>("SELECT detail FROM events WHERE kind = ? ORDER BY id").all(kind).map((r) => JSON.parse(r.detail) as Record<string, unknown>);
 
 describe("a waiting background landing hands over to a newly installed canon (BR-2704)", () => {
-  test("BR-2704 BR-2390: replacing the launcher while the landing waits starts the new one on the same entry and run; the old one exits and the follower gets the final code", async () => {
+  test("BR-2704 BR-2390 BR-2392: replacing the launcher while the landing waits starts the new one on the same entry and run; the old one exits, the follower keeps following the new one and gets its final code, and landing again follows it too", async () => {
     const h = setup();
     const block = blocker(h.root);
     const p = follower(h.s.worktree, h.launcher);
@@ -78,14 +78,27 @@ describe("a waiting background landing hands over to a newly installed canon (BR
     const starts = events(h.root, "land.start");
     expect(starts.length).toBe(2);
     expect(starts[1]).toMatchObject({ pid: after.pid, run: starts[0]!["run"], reexec_of: before.id });
+    const run = String(starts[0]!["run"]);
+    expect(Number(readFileSync(join(run, "pid"), "utf8").split(/\s/)[0])).toBe(after.pid); // the follower now follows the process that took over
+    expect(existsSync(join(run, "exit"))).toBe(false); // the old landing left without an exit code
+    expect(p.exitCode).toBeNull(); // and the follower did not end with it
+
+    // landing again from the worktree follows the latest land.start, the new process, instead of starting a landing (BR-2392)
+    const again = follower(h.s.worktree, h.launcher);
+    await Bun.sleep(3_000); // time to start a landing of its own, which it must not
+    expect(again.exitCode).toBeNull();
 
     finishEntry(ws(h.root).db, block, "landed", "x");
     const r = await result(p);
     expect([r.code, r.err]).toEqual([0, ""]);
+    const r2 = await result(again);
+    expect(r2.code).toBe(0);
+    expect(r2.out).toContain("landed");
+    expect(events(h.root, "land.start").length).toBe(2); // neither follower started a landing of its own
     expect(r.out).toContain("handing this landing over to it at its place in the queue");
     expect(r.out).toContain(`took over queue entry ${before.id} from process ${before.pid}`);
     expect(r.out).toContain("landed");
-    expect(readFileSync(join(String(starts[0]!["run"]), "exit"), "utf8")).toBe("0");
+    expect(readFileSync(join(run, "exit"), "utf8")).toBe("0");
     expect(ws(h.root).db.db.query<{ state: string }, [number]>("SELECT state FROM queue WHERE id = ?").get(before.id)!.state).toBe("landed");
   }, TIMED);
 
@@ -111,6 +124,65 @@ describe("a waiting background landing hands over to a newly installed canon (BR
     expect(r.code).toBe(0);
     expect(r.out).toContain("the newly installed canon did not take this landing over: it exited 9 before taking the queue entry");
     expect(r.out).toContain("landed");
+  }, TIMED);
+
+  test("BR-2704 BR-2022: a new canon that cannot take the entry over (the handover names another branch) exits 4, and the old landing keeps waiting on it", async () => {
+    const h = setup();
+    const block = blocker(h.root);
+    const p = follower(h.s.worktree, h.launcher);
+    await waitFor("the landing to queue", () => entryOf(h.root, h.s.worktree)?.state === "waiting", 60_000);
+    const before = entryOf(h.root, h.s.worktree)!;
+
+    // reason: a real new canon whose handover does not match this landing, so it runs its take-over check and refuses (BR-2704)
+    const retarget = `const f = process.env.${HANDOVER_ENV}; await Bun.write(f, JSON.stringify({ ...(await Bun.file(f).json()), branch: "elsewhere" }));`;
+    installLauncher(h.launcher, h.log, "v2", `bun -e '${retarget}'\nexec bun ${CLI} "$@"`);
+    await waitFor("the failed handover to be recorded", () => events(h.root, "land.reexec").length > 0, 60_000);
+    // the real new canon ran its take-over check and refused: exit 4 is an environment error, not a refusal (BR-2022)
+    expect(events(h.root, "land.reexec")).toEqual([{ entry: before.id, installed: h.launcher, failed: "it exited 4 before taking the queue entry; what it said is in this landing's standard error" }]);
+    const [, second] = launches(h.log);
+    expect(second?.tag).toBe("v2");
+    const still = entryOf(h.root, h.s.worktree)!;
+    expect([still.id, still.pid, still.state]).toEqual([before.id, before.pid, "waiting"]);
+    expect(events(h.root, "land.start").length).toBe(1);
+    const run = String(events(h.root, "land.start")[0]!["run"]);
+    expect(existsSync(join(run, "exit"))).toBe(false); // the run is still the old landing's, which writes its code at the end
+    expect(readFileSync(join(run, "err"), "utf8")).toContain(`did not take over the landing waiting as process ${before.pid}: the handover is for branch elsewhere, but ${sh(h.s.worktree, "rev-parse", "--abbrev-ref", "HEAD").trim()} is checked out`);
+
+    finishEntry(ws(h.root).db, block, "landed", "x");
+    const r = await result(p);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("the newly installed canon did not take this landing over: it exited 4 before taking the queue entry");
+    expect(r.out).toContain("landed");
+    expect(readFileSync(join(run, "exit"), "utf8")).toBe("0");
+  }, TIMED);
+
+  test("BR-2704 BR-2022: a new canon acting as another actor is refused by the claim renewal before the take-over check, exits 5, and the old landing keeps waiting on it", async () => {
+    const h = setup();
+    const block = blocker(h.root);
+    const p = follower(h.s.worktree, h.launcher);
+    await waitFor("the landing to queue", () => entryOf(h.root, h.s.worktree)?.state === "waiting", 60_000);
+    const before = entryOf(h.root, h.s.worktree)!;
+
+    installLauncher(h.launcher, h.log, "v2", `CANON_ACTOR=agent:z exec bun ${CLI} "$@"`);
+    await waitFor("the failed handover to be recorded", () => events(h.root, "land.reexec").length > 0, 60_000);
+    // a claim held by another actor is a claim conflict, 5, not the environment error 4 of a refused take-over (BR-2022)
+    expect(events(h.root, "land.reexec")).toEqual([{ entry: before.id, installed: h.launcher, failed: "it exited 5 before taking the queue entry; what it said is in this landing's standard error" }]);
+    expect(launches(h.log).map((l) => l.tag)).toEqual(["v1", "v2"]);
+    const still = entryOf(h.root, h.s.worktree)!;
+    expect([still.id, still.pid, still.state]).toEqual([before.id, before.pid, "waiting"]);
+    expect(events(h.root, "land.start").length).toBe(1);
+    const run = String(events(h.root, "land.start")[0]!["run"]);
+    expect(existsSync(join(run, "exit"))).toBe(false);
+    const said = readFileSync(join(run, "err"), "utf8");
+    expect(said).toContain("canon: land refused (claimed): ");
+    expect(said).not.toContain("did not take over the landing waiting as process"); // it never reached the take-over check
+
+    finishEntry(ws(h.root).db, block, "landed", "x");
+    const r = await result(p);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("the newly installed canon did not take this landing over: it exited 5 before taking the queue entry");
+    expect(r.out).toContain("landed");
+    expect(readFileSync(join(run, "exit"), "utf8")).toBe("0");
   }, TIMED);
 
   test("BR-2704: a landing that has its turn and runs its floor does not hand over; it lands with the canon it started with", async () => {
