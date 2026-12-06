@@ -22,6 +22,9 @@ if [ -n "${CANON_SSHLOGINFILE:-}" ]; then
     exec bun "$(dirname "$0")/remote-test.ts" "$@"
   fi
 fi
+# reason: the tests run here must not see the hosts canon handed this run: a test of a canon without remote_hosts
+# would read them from its parent and fail whenever this machine declares a remote host (BR-2689, C-831)
+unset CANON_SSHLOGINFILE CANON_REMOTE_HOSTS
 
 # reason: bunfig.toml has no test timeout key, and setDefaultTimeout in a preload only covers the first file (C-247)
 TIMEOUT_MS=30000
