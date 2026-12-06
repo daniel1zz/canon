@@ -200,6 +200,40 @@ describe("a batch verifies its members at once (D-188)", () => {
       await run.done;
     }
   }, TIMED);
+
+  test("BR-2049 BR-2172: the leader beats between the synchronous steps of stacking the members and creating the batch worktrees, so members in other processes never give it up", async () => {
+    // reason: lander_stale_minutes 0.05 is 3 s; every checkout in a batch worktree takes 0.6 s, so stacking four members
+    // (a checkout and a rebase each) and creating the chain worktree take well over 3 s of synchronous git work in the leader,
+    // while one member's step stays well under it
+    const root = project();
+    writeFileSync(join(root, "canon/config.yaml"), readFileSync(join(root, "canon/config.yaml"), "utf8") + "land_batch_max: all\nlander_stale_minutes: 0.05\n");
+    sh(root, "commit", "-qam", "config");
+    const hooks = sh(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, "post-checkout"), '#!/bin/sh\ncase "$PWD" in */batch/*) sleep 0.6;; esac\n', { mode: 0o755 });
+    const [lead, ...members] = changes(root, ["lead", "m1", "m2", "m3", "m4"]);
+    // reason: the members land in processes of their own, so they poll and judge the leader's heartbeat while its process is busy;
+    // the entry they all queue behind beats until it is freed, since a process start can take longer than the 3 s stale time
+    const other = ws(root, "agent:b");
+    const blocker = enqueue(other.db, "/elsewhere", "C-99", "agent:b");
+    const beating = setInterval(() => other.db.db.query("UPDATE queue SET heartbeat = ? WHERE id = ?").run(new Date().toISOString(), blocker), 100);
+    try {
+      const runs: Promise<unknown>[] = [land(ws(lead!.worktree), FAST, () => {})];
+      await until(() => entryOf(root, lead!.worktree)?.state === "waiting");
+      for (const m of members) {
+        runs.push(spawnLand(m.worktree).exited);
+        await until(() => entryOf(root, m.worktree)?.state === "waiting");
+      }
+      clearInterval(beating);
+      finishEntry(other.db, blocker, "landed", "x");
+      await Promise.all(runs);
+    } finally {
+      clearInterval(beating);
+    }
+    expect(events(root, "queue.abandon")).toEqual([]);
+    expect(events(root, "batch.end").map((e) => e.landed)).toEqual([members.map((m) => entryOf(root, m.worktree)!.id)]);
+    expect(mainLog(root).map((c) => c.subject)).toEqual(["lead.txt", "m1.txt", "m2.txt", "m3.txt", "m4.txt"]);
+  }, TIMED);
 });
 
 describe("batch worktrees follow the project's worktree declaration", () => {

@@ -15,7 +15,7 @@ import { afterLand, closeSubject, finishLanding, idOfChangeFile, reopen } from "
 import { moveMainGuarded, snapshotDetail, staleEpoch, withDesigner, workerLandingRefusal, type RedMainCheck, type WorkerLanding } from "../checks/delegation.ts";
 import { landingGroups, type LandOptions, type LandOutcome, type Running } from "../outcome.ts";
 import { forgetEnded } from "../../verify/stop-groups.ts";
-import { batchCandidates, finishEntry, holdsTurn, inBatch, joinBatch, landBatched, landerOf, leaveBatch, lockBatch, refuseInBatch, unlockBatch } from "../queue/queue.ts";
+import { batchCandidates, finishEntry, heartbeat, holdsTurn, inBatch, joinBatch, landBatched, landerOf, leaveBatch, lockBatch, refuseInBatch, unlockBatch } from "../queue/queue.ts";
 import { lostTurn, priorityNow } from "../queue/wait.ts";
 import { ownDiffId, rebaseInProgress } from "../worktree-state.ts";
 import { closeRetired } from "../../../knowledge/review/findings/findings.ts";
@@ -168,9 +168,13 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
 
   ws.db.event(ws.actor, "batch.start", t.subject, { entry: t.entry, members: members.map((m) => ({ entry: m.id, change: m.subject })) });
   const dir = batchDir(ws, t.entry);
+  // reason: stacking the members and creating the batch worktrees are synchronous git work that never yields, so the
+  // landing's heartbeat timer cannot fire through them; the leader beats between those steps itself (BR-2049)
+  const beat = () => void heartbeat(ws.db, t.entry);
   for (const d of batchDirs(ws, t.entry)) rmSync(d, { recursive: true, force: true });
   pruneWorktrees(ws.primary);
   const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, t.head], { template: templateSpec(ws), say });
+  beat();
   if (!added.ok) {
     sendBack(members, "batch-failed");
     end("alone", "no-worktree");
@@ -216,6 +220,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     const check = async (l: Link, wt: string, out: Say): Promise<Steps> => {
       const co = git(wt, "checkout", "-q", "--detach", l.head);
       if (!co.ok) return { ok: false, reason: "environment", message: `checkout of ${l.head.slice(0, 9)} failed: ${co.error.message}` };
+      beat();
       if (l.entry !== t.entry) {
         const pause = redMainPause(ws, wt, ws.config.main, l.subject, l.base, l.head, laned?.held);
         if (pause?.kind === "wait") return { ok: false, reason: "red-main", message: pause.message };
@@ -243,6 +248,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     const chainDir = width > 1 ? `${dir}-chain` : dir;
     if (chainDir !== dir) {
       const made = addDeclaredWorktree(ws.primary, ws.config.worktree, chainDir, ["-q", "--detach", chainDir, t.head], { template: templateSpec(ws), say });
+      beat();
       if (!made.ok) return giveUp(`could not create a worktree to stack the batch in (${made.error.message.split("\n")[0]})`, "no-worktree");
     }
     type Member = (typeof members)[number];
@@ -256,6 +262,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     const stack = (from: number, prev: string): Planned[] => {
       const out: Planned[] = [];
       for (let at = from; at < members.length; at++) {
+        beat();
         const m = members[at]!;
         // reason: a member stacked on a change ahead of it on the chain replays only its own commits; from the fork with
         // main, `--onto` would replay the change underneath again (git skips applied patches against the upstream, not prev) and conflict
@@ -292,6 +299,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         out.push({ at, m, link });
         prev = top.value;
       }
+      beat();
       return out;
     };
 
@@ -319,7 +327,9 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         done: (async (): Promise<Verdict> => {
           try {
             if (!taken.ready) {
+              beat();
               const made = addDeclaredWorktree(ws.primary, ws.config.worktree, taken.dir, ["-q", "--detach", taken.dir, l.head], { template: templateSpec(ws), say: out });
+              beat();
               if (!made.ok) return { kind: "give-up", why: `could not create a worktree to test in (${made.error.message.split("\n")[0]})`, reason: "no-worktree" };
               // reason: setup runs in every batch worktree, and fails the batch there as in the first one (BR-2173, D-188)
               const code = await runSetup(taken.dir);
