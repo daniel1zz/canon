@@ -20,7 +20,8 @@ afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, 
  * (exit 255); `flaky*` answers the check of BR-2689 but nothing after it; any other host runs the command here with
  * HOME=<homes>/<host>, FAKE_WHERE=<host>, and fake getconf and sysctl reporting FAKE_CPUS_<host> CPUs (8 unset) at
  * load FAKE_LOAD_<host> (0.00 unset). FAKE_BRING=drop makes the fetch of --bring outputs lose its connection (exit
- * 255); FAKE_BRING=garbage makes it exit 0 with bytes that are not a tar.
+ * 255); FAKE_BRING=garbage makes it exit 0 with bytes that are not a tar. FAKE_PREPARE_TAIL=<text> sends that line after
+ * the tree's tar on the prepare call's standard input, as a connection whose input goes on past the archive would.
  */
 const FAKE_SSH = [
   "#!/bin/sh",
@@ -46,7 +47,8 @@ const FAKE_SSH = [
   '  garbage) echo "not a tar archive"; exit 0 ;;',
   'esac; fi',
   'mkdir -p "$FAKE_HOMES/$host"',
-  'HOME="$FAKE_HOMES/$host" FAKE_WHERE=$host FAKE_CPUS=$cpus FAKE_LOAD=$load PATH="$FAKE_REMOTE_BIN:$PATH" exec sh -c "$cmd"',
+  'run() { HOME="$FAKE_HOMES/$host" FAKE_WHERE=$host FAKE_CPUS=$cpus FAKE_LOAD=$load PATH="$FAKE_REMOTE_BIN:$PATH" exec sh -c "$cmd"; }',
+  'if [ "$what" = prepare ] && [ -n "${FAKE_PREPARE_TAIL-}" ]; then { cat; printf "%s\\n" "$FAKE_PREPARE_TAIL"; } | run; else run; fi',
   "",
 ].join("\n");
 const FAKE_GETCONF = '#!/bin/sh\n[ "$1" = _NPROCESSORS_ONLN ] && echo "$FAKE_CPUS"\n';
@@ -191,6 +193,19 @@ describe("the tree goes to a host once per content and remote_prepare runs once 
     const after = Bun.spawnSync(["ls", trees]).stdout.toString().trim().split("\n").filter((n) => !n.includes("."));
     expect(after.filter((n) => n.startsWith("old"))).toEqual([]);
     expect(after).toHaveLength(7);
+  });
+
+  test("BR-2701: remote_prepare reads an empty standard input, what it writes to standard output and standard error shows in canon heavy run's standard error and not its standard output, and it runs in the tree's root", () => {
+    const f = fixture('remote_prepare: "cat > $HOME/stdin.txt; pwd -P > $HOME/pwd.txt; echo prep-out; echo prep-err >&2"\n', "remote_hosts:\n  - host: macbook\n");
+    const scratch = mkdtempSync(join(tmpdir(), "canon-tree-")); roots.push(scratch);
+    const tree = worktreeTree(f.root, scratch);
+    const r = cli(f, ["heavy", "run", "--host", "macbook", "--", "echo", "cmd-out"], { FAKE_PREPARE_TAIL: "past-the-archive" });
+    expect(r).toMatchObject({ code: 0, out: "cmd-out\n" });
+    expect(r.err).toContain("prep-out\n");
+    expect(r.err).toContain("prep-err\n");
+    const home = join(f.homes, "macbook");
+    expect(readFileSync(join(home, "stdin.txt"), "utf8")).toBe("");
+    expect(readFileSync(join(home, "pwd.txt"), "utf8")).toBe(`${realpathSync(join(home, ".cache", "canon", "heavy", "trees", tree))}\n`);
   });
 
   test("BR-2701: what git ignores and .git are not sent: the remote tree's git repository has none of this worktree's history", () => {
