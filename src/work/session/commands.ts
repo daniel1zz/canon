@@ -53,6 +53,7 @@ import { readKinds } from "../land/kinds.ts";
 import { configAt } from "../delegation/delegate.ts";
 import { remindNew } from "../../knowledge/changes/duplicates.ts";
 import { statedArgs, statedFor, statedInput } from "../../knowledge/documents/stated.ts";
+import { remoteData, remoteLines } from "../verify/remote-settings.ts";
 
 /** `canon brief` and `canon work start`, `stop`, `status`, `clean`: a session and its change's worktree. */
 
@@ -164,7 +165,8 @@ const status = defineCommand({
     const states = must(changeStates(ws, { delegatable: false })).states;
     const stalled = states.flatMap((s) => (s.stalled ? [s.stalled] : []));
     const closed = new Set(states.filter(isClosed).map((s) => s.id));
-    const data = { chores, ...(stalled.length > 0 ? { stalled } : {}), ...(untested.length > 0 ? { untested } : {}), ...(unreviewed.length > 0 ? { unreviewed } : {}), ...(failedReviews.length > 0 ? { failed_reviews: failedReviews } : {}), claims: claimsWithState(ws.db), queue: activeQueue(ws.db).map((q) => ({ ...q, lander_gone: gone.has(q.id) })), landings: openAttempts(ws.db, ws.config.main), resolving: keptPlaces(ws.db), handoffs: handoffs(ws.db), questions: questions(ws.db, "pending"), design_requests: pendingRequests(ws.db), urgent: marks(ws.db), priorities: openPriorities(states).map((a) => ({ change: a.change, tier: a.tier, by: a.by, at: a.at, words: a.words, actor: a.actor, owner_tier: a.ownerTier, owner_words: a.ownerWords })) };
+    const remote = ws.config.remoteHosts;
+    const data = { chores, ...(stalled.length > 0 ? { stalled } : {}), ...(untested.length > 0 ? { untested } : {}), ...(unreviewed.length > 0 ? { unreviewed } : {}), ...(failedReviews.length > 0 ? { failed_reviews: failedReviews } : {}), claims: claimsWithState(ws.db), queue: activeQueue(ws.db).map((q) => ({ ...q, lander_gone: gone.has(q.id) })), landings: openAttempts(ws.db, ws.config.main), resolving: keptPlaces(ws.db), handoffs: handoffs(ws.db), questions: questions(ws.db, "pending"), design_requests: pendingRequests(ws.db), urgent: marks(ws.db), priorities: openPriorities(states).map((a) => ({ change: a.change, tier: a.tier, by: a.by, at: a.at, words: a.words, actor: a.actor, owner_tier: a.ownerTier, owner_words: a.ownerWords })), ...(remote === undefined ? {} : { remote_hosts: remoteData(ws.db, remote) }) };
     if (args.json) return json(data);
     const delegated = ws.db.db.query<{ subject: string }, []>("SELECT subject FROM delegations ORDER BY subject").all().map((r) => r.subject).filter((s) => !closed.has(s));
     for (const subject of delegated) for (const line of delegationNotice(ws.db, subject)) say(line);
@@ -191,6 +193,9 @@ const status = defineCommand({
     // Each open change with a tier set, who set it, when and why; a closed change's tier has no effect (BR-2603).
     if (data.priorities.length > 0) say("Priorities:");
     for (const a of openPriorities(states)) say(priorityLine(a));
+    // Each declared remote host's last check and the main session's setting, for it to judge by (BR-2192, D-187).
+    if (remote !== undefined) say("Remote hosts (canon machine remote <host> --slots <n>|--off|--auto):");
+    for (const line of remote === undefined ? [] : remoteLines(ws.db, remote)) say(`  ${line}`);
     say("Handoffs:");
     for (const h of data.handoffs) say(`  ${h.subject.padEnd(8)} ${reasonText(h)}: next: ${firstLine(h.next)}  (${h.actor}, ${h.updated_at})`);
     say(`Questions waiting for a human: ${data.questions.length}`);

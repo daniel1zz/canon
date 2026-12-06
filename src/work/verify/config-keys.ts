@@ -8,15 +8,15 @@ export const FILE_PLACEHOLDER = "{file}";
 /** A host of `remote_hosts`: ssh gets it as an argument, so it is not empty, has no white space and does not start with `-` (BR-2689). */
 export const REMOTE_HOST = /^[^\s-]\S*$/;
 
-/** One machine of `remote_hosts` (BR-2689). */
+/** One machine of `remote_hosts` (BR-2689): without `slots`, canon works out how many run there from its idle CPUs (D-187). */
 export interface RemoteHost {
   readonly host: string;
-  readonly slots: number;
+  readonly slots?: number;
 }
 
 function readRemoteHosts(v: unknown): Result<readonly RemoteHost[] | undefined> {
   if (v === null) return ok(undefined);
-  if (!Array.isArray(v)) return err("invalid", "`remote_hosts` must be a list of `{host, slots}`");
+  if (!Array.isArray(v)) return err("invalid", "`remote_hosts` must be a list of `{host}` or `{host, slots}`");
   const out: RemoteHost[] = [];
   for (const [i, item] of v.entries()) {
     const at = `\`remote_hosts\` item ${i + 1}`;
@@ -26,6 +26,10 @@ function readRemoteHosts(v: unknown): Result<readonly RemoteHost[] | undefined> 
     const { host, slots } = item as Record<string, unknown>;
     // reason: the host becomes an argument of ssh; one starting with `-` would be read as an option (BR-2689)
     if (typeof host !== "string" || !REMOTE_HOST.test(host)) return err("invalid", `${at}: \`host\` must be a name ssh connects to: not empty, no white space, not starting with \`-\`, got ${JSON.stringify(host)}`);
+    if (slots === undefined) {
+      out.push({ host });
+      continue;
+    }
     if (typeof slots !== "number" || !Number.isInteger(slots) || slots < 1) return err("invalid", `${at}: \`slots\` must be a whole number of at least 1, got ${JSON.stringify(slots)}`);
     out.push({ host, slots });
   }
@@ -172,9 +176,9 @@ export const verifyKeys = {
   remoteHosts: configKey<readonly RemoteHost[] | undefined>({
     key: "remote_hosts",
     local: "only",
-    doc: "This machine's other machines a heavy step's project command may hand test shards to: a list of `{host, slots}`, host a name ssh connects to, slots how many run there at once. Only in this clone's local.yaml. canon checks once per process which hosts answer (and print what remote_version_command prints here) and gives the command CANON_REMOTE_HOSTS and CANON_SSHLOGINFILE; unset, no ssh runs (BR-2689, D-184).",
+    doc: "This machine's other machines a heavy step's project command may hand test shards to: a list of `{host, slots}`, host a name ssh connects to, slots how many run there at once; without slots, as many as the host has idle CPUs when canon checks it (CPUs minus the 1-minute load, rounded down). Only in this clone's local.yaml. canon checks once per process which hosts answer (and print what remote_version_command prints here) and gives the command CANON_REMOTE_HOSTS and CANON_SSHLOGINFILE; canon machine remote overrides a host for a while; unset, no ssh runs (BR-2689, D-184, D-187).",
     default: undefined,
-    schema: { type: ["array", "null"], items: { type: "object", additionalProperties: false, required: ["host", "slots"], properties: { host: { type: "string", pattern: REMOTE_HOST.source }, slots: { type: "integer", minimum: 1 } } } },
+    schema: { type: ["array", "null"], items: { type: "object", additionalProperties: false, required: ["host"], properties: { host: { type: "string", pattern: REMOTE_HOST.source }, slots: { type: "integer", minimum: 1 } } } },
     read: readRemoteHosts,
     flow: {
       steps: ["test.run"],

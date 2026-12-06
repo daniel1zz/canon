@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { git } from "../../kernel/git.ts";
 import type { Workspace } from "../workspace.ts";
+import { remoteSettings } from "./remote-settings.ts";
 
 /**
  * The remote machines a heavy step's project command may hand shards to (BR-2689, D-184): this clone's local.yaml
@@ -107,33 +108,86 @@ function writeLoginFile(root: string, lines: readonly string[]): string {
   return file;
 }
 
+/** Separates the remote command's own output from the CPU count and load canon reads after it (BR-2689, D-187). */
+export const MEASURE_MARK = "--canon-measure--";
+
+/**
+ * What runs on a host over ssh: the remote_version_command (or `true`), then the host's CPU count and 1-minute load
+ * after MEASURE_MARK, keeping the command's exit code (BR-2689, D-187). The command runs in a subshell, so an `exit` in
+ * it ends only the command. CPUs: getconf on macOS and Linux; load: sysctl vm.loadavg on macOS, /proc/loadavg on Linux.
+ */
+export const remoteCommand = (command: string | undefined): string =>
+  `(${command ?? "true"}); s=$?; n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null); l=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null); printf '\\n%s\\n%s\\n%s\\n' '${MEASURE_MARK}' "$n" "$l"; exit $s`;
+
+/** The command's own output, and the CPUs and load after the mark; a number that cannot be read is undefined. */
+export function splitMeasure(out: string): { own: string; cpus: number | undefined; load: number | undefined } {
+  const at = out.lastIndexOf(`\n${MEASURE_MARK}\n`);
+  if (at < 0) return { own: out, cpus: undefined, load: undefined };
+  const [n = "", l = ""] = out.slice(at + MEASURE_MARK.length + 2).split("\n");
+  const cpus = /^\s*([1-9]\d*)\s*$/.exec(n)?.[1];
+  // reason: macOS prints `{ 4.70 3.20 2.10 }`, Linux `4.70 3.20 2.10 1/123 4567`; the first number is the 1-minute load
+  const load = /^\s*\{?\s*(\d+(?:\.\d+)?)\b/.exec(l)?.[1];
+  return { own: out.slice(0, at), cpus: cpus === undefined ? undefined : Number(cpus), load: load === undefined ? undefined : Number(load) };
+}
+
 /**
  * Checks every declared host at once and writes the sshlogin file (BR-2689); remoteEnv calls it once per process.
+ * A host the main session turned off with canon machine remote is left out unasked; one it set slots for is checked
+ * and uses those slots; one remote_hosts gives no slots uses its idle CPUs, measured in the same ssh call (D-187).
  * Exported for the tests that give it a shorter limit.
  */
 export async function probeHosts(ctx: RemoteContext, say: (line: string) => void, deps: ProbeDeps = { limitMs: HOST_LIMIT_MS }): Promise<Record<string, string>> {
   const limit = deps.limitMs;
+  const settings = remoteSettings(ctx.db);
   const hosts = ctx.config.remoteHosts!;
   const command = ctx.config.remoteVersionCommand;
-  const ssh = (host: string) => run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, command ?? "true"], ctx.root, limit);
+  const asked = hosts.filter((h) => settings.get(h.host)?.slots !== undefined || !settings.has(h.host));
+  const ssh = (host: string) => run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, remoteCommand(command)], ctx.root, limit);
   // reason: the local command and the hosts are asked at once, so the probe takes as long as its slowest host (BR-2689)
   const [local, ...checks] = await Promise.all([
     command === undefined ? Promise.resolve(undefined) : run(["sh", "-c", command], ctx.root, limit),
-    ...hosts.map((h) => ssh(h.host)),
+    ...asked.map((h) => ssh(h.host)),
   ]);
   const localFailed = local !== undefined && local.code !== 0 ? `remote_version_command failed here: ${failure("sh -c", local, limit)}` : undefined;
   const here = local?.out.trim();
   const usable: { host: string; slots: number }[] = [];
-  for (const [i, h] of hosts.entries()) {
-    const r = checks[i] as Ran;
-    const there = r.out.trim();
-    const why = localFailed ?? (r.code !== 0 ? failure("ssh", r, limit) : here !== undefined && there !== here ? `remote_version_command printed ${JSON.stringify(there)} there and ${JSON.stringify(here)} here` : undefined);
-    if (why === undefined) {
-      usable.push(h);
+  const leave = (host: string, reason: string, measured: { cpus?: number; load?: number } = {}) => {
+    say(`machine: ${host} left out: ${reason}`);
+    ctx.db.event(ctx.actor, "remote.skip", null, { host, reason, ...measured });
+  };
+  for (const h of hosts) {
+    const set = settings.get(h.host);
+    if (set !== undefined && set.slots === undefined) {
+      leave(h.host, `turned off by the main session (${set.actor}${set.until === undefined ? "" : ` until ${set.until}`}); canon machine remote ${h.host} --auto uses it again`);
       continue;
     }
-    say(`machine: ${h.host} left out: ${why}`);
-    ctx.db.event(ctx.actor, "remote.skip", null, { host: h.host, reason: why });
+    const r = checks[asked.indexOf(h)] as Ran;
+    const m = splitMeasure(r.out);
+    const there = m.own.trim();
+    const measured = { ...(m.cpus === undefined ? {} : { cpus: m.cpus }), ...(m.load === undefined ? {} : { load: m.load }) };
+    const why = localFailed ?? (r.code !== 0 ? failure("ssh", r, limit) : here !== undefined && there !== here ? `remote_version_command printed ${JSON.stringify(there)} there and ${JSON.stringify(here)} here` : undefined);
+    if (why !== undefined) {
+      leave(h.host, why, measured);
+      continue;
+    }
+    // reason: the main session's slots win over remote_hosts, and written slots over the measurement (D-187)
+    const fixed = set?.slots ?? h.slots;
+    if (fixed !== undefined) {
+      usable.push({ host: h.host, slots: fixed });
+      ctx.db.event(ctx.actor, "remote.ok", null, { host: h.host, ...measured, slots: fixed, by: set === undefined ? "remote_hosts" : "setting" });
+      continue;
+    }
+    if (m.cpus === undefined || m.load === undefined) {
+      leave(h.host, `could not read its ${m.cpus === undefined ? "CPU count" : "load"}: remote_hosts gives it no slots`, measured);
+      continue;
+    }
+    const idle = Math.max(0, Math.floor(m.cpus - m.load));
+    if (idle === 0) {
+      leave(h.host, `no idle CPU (${m.cpus} CPUs, load ${m.load})`, measured);
+      continue;
+    }
+    usable.push({ host: h.host, slots: idle });
+    ctx.db.event(ctx.actor, "remote.ok", null, { host: h.host, ...measured, slots: idle, by: "idle CPUs" });
   }
   const file = writeLoginFile(ctx.root, [":", ...usable.map((h) => `${h.slots}/${h.host}`)]);
   return { [REMOTE_HOSTS_ENV]: usable.map((h) => h.host).join(" "), [SSHLOGINFILE_ENV]: file };

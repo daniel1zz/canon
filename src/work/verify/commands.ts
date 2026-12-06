@@ -8,6 +8,10 @@ import { stopTest, testInBackground, TEST_RUN } from "./background.ts";
 import { failingOnMainToo, redMainTestLines } from "../watch/redmain.ts";
 import { testActor } from "./test-actor.ts";
 import { combinedTest } from "./combined.ts";
+import { isWorker } from "../delegation/worker.ts";
+import { duration } from "../reminders/handled.ts";
+import { localConfigPath } from "../../invocation/config.ts";
+import { clearRemote, remoteLines, setRemote, settingText } from "./remote-settings.ts";
 
 /** `canon work test`. */
 
@@ -63,4 +67,47 @@ const heavyRunCmd = takesMany(defineCommand({
   },
 }));
 
-export const verifyCommands: DomainCommands = { commands: [entry("test", 30, test, "work"), entry("run", 1, heavyRunCmd, "heavy")] };
+/** `canon machine remote [<host> --slots <n>|--off|--auto [--for <30m|4h|2d>]]`: the main session's say over a remote_hosts host (BR-2689, D-187). */
+const remoteCmd = defineCommand({
+  meta: { description: "List each remote_hosts host's last measured CPUs, load and slots and the setting in force; with a host, --slots <n> fixes its slots, --off stops using it, --auto goes back to remote_hosts, --for <30m|4h|2d> ends the setting by itself (main session or a person only)" },
+  args: {
+    host: { type: "positional", required: false, description: "A host remote_hosts declares" },
+    slots: { type: "string", description: "Use this many slots on the host, whatever its load (it must still answer and match remote_version_command)" },
+    off: { type: "boolean", description: "Do not use the host" },
+    auto: { type: "boolean", description: "Drop the setting: use the host as remote_hosts declares it" },
+    for: { type: "string", description: "With --slots or --off: for how long, 30m, 4h or 2d; then the host goes back to remote_hosts" },
+  },
+  run({ args }) {
+    const ws = workspace();
+    const hosts = ws.config.remoteHosts ?? [];
+    const given = [args.slots !== undefined, Boolean(args.off), Boolean(args.auto)].filter(Boolean).length;
+    if (args.host === undefined) {
+      if (given > 0 || args.for !== undefined) fail({ code: "invalid", message: "name the host to set: canon machine remote <host> --slots <n>|--off|--auto [--for <30m|4h|2d>]" });
+      if (hosts.length === 0) return say(`no remote_hosts declared in ${localConfigPath(ws.root) ?? "this clone's local.yaml"}`);
+      for (const line of remoteLines(ws.db, hosts)) say(line);
+      return;
+    }
+    // Refusals change nothing; usage first, then who runs it, then the host (BR-2699).
+    const host = String(args.host);
+    if (given !== 1) fail({ code: "invalid", message: "give exactly one of --slots <n>, --off or --auto" });
+    if (args.for !== undefined && args.auto) fail({ code: "invalid", message: "--for goes with --slots or --off; --auto has no end" });
+    const slots = args.slots === undefined ? undefined : Number(args.slots);
+    if (slots !== undefined && !(/^[1-9]\d*$/.test(String(args.slots).trim()))) fail({ code: "invalid", message: `--slots takes a whole number of at least 1, got ${JSON.stringify(args.slots)}; --off stops using the host` });
+    const forMs = args.for === undefined ? undefined : duration(String(args.for));
+    if (args.for !== undefined && forMs === undefined) fail({ code: "invalid", message: `--for takes a whole number with m, h or d (30m, 4h, 2d), got ${JSON.stringify(args.for)}` });
+    // reason: exit 1 like canon work batch: how much of another machine a run takes is the main session's call (D-187, BR-2022)
+    if (isWorker(ws.actor)) fail({ code: "refused", message: `${ws.actor} is a worker: the remote hosts' slots are the main session's and the owner's to set (D-187), so nothing was set` });
+    if (!hosts.some((h) => h.host === host)) fail({ code: "invalid", message: `${host} is not in remote_hosts (${hosts.length === 0 ? "none declared" : hosts.map((h) => h.host).join(", ")}): declare it in ${localConfigPath(ws.root) ?? "this clone's local.yaml"} first` });
+    if (args.auto) {
+      say(clearRemote(ws.db, ws.actor, host) ? `${host}: setting dropped; the next heavy step uses it as remote_hosts declares it` : `${host}: had no setting; used as remote_hosts declares it`);
+      return;
+    }
+    const s = setRemote(ws.db, ws.actor, host, slots, forMs);
+    say(`${host}: ${settingText(s)}; the next heavy step uses it${s.until === undefined ? "" : `, and after that it goes back to remote_hosts`}`);
+  },
+});
+
+export const verifyCommands: DomainCommands = {
+  groups: [{ name: "machine", rank: 123, meta: { description: "This machine's remote hosts: what canon measured on them and the main session's settings" } }],
+  commands: [entry("test", 30, test, "work"), entry("run", 1, heavyRunCmd, "heavy"), entry("remote", 1, remoteCmd, "machine")],
+};

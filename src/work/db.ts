@@ -263,6 +263,15 @@ CREATE TABLE IF NOT EXISTS land_groups (
   actor  TEXT NOT NULL,              -- who grouped it
   at     TEXT NOT NULL
 );
+-- The main session's setting for a remote_hosts host (BR-2689, D-187), set with canon machine remote: a fixed number of slots or off.
+-- No row means the host is used as remote_hosts declares it; a row whose until has passed counts as no row.
+CREATE TABLE IF NOT EXISTS remote_settings (
+  host   TEXT PRIMARY KEY,
+  slots  INTEGER,                    -- the fixed slots; null when the host is turned off
+  until  TEXT,                       -- when the setting ends; null for no end
+  actor  TEXT NOT NULL,              -- who set it
+  at     TEXT NOT NULL
+);
 -- A session's dispatch check at its stops (BR-2655, BR-2660, D-170): turned off, and what the check saw when it last held the session.
 CREATE TABLE IF NOT EXISTS dispatch_state (
   actor   TEXT PRIMARY KEY,
