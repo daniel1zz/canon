@@ -343,6 +343,24 @@ describe("clean keeps what git does not show", () => {
     expect(r.value.kept.join("\n")).toContain(`${secret.worktree}: ignored files that cannot be regenerated: .env`);
   });
 
+  test("BR-2019: a worktree whose commits are on main under other hashes (landed rebased or squashed) is removed; one with a commit main does not hold is kept", async () => {
+    const root = project();
+    const rewritten = await landed(root, "Rewritten");
+    writeFileSync(join(rewritten.worktree, "r.txt"), "r\n");
+    sh(rewritten.worktree, "add", "r.txt");
+    sh(rewritten.worktree, "commit", "-qm", "r");
+    // reason: the same patch reaches main as a new commit, the way a rebased or squashed landing does
+    sh(root, "cherry-pick", sh(rewritten.worktree, "rev-parse", "HEAD"));
+    const unlanded = await landed(root, "Unlanded");
+    writeFileSync(join(unlanded.worktree, "u.txt"), "u\n");
+    sh(unlanded.worktree, "add", "u.txt");
+    sh(unlanded.worktree, "commit", "-qm", "u");
+    const r = clean(ws(root), quiet);
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.removed).toEqual([rewritten.worktree]);
+    expect(r.value.kept.join("\n")).toContain(`${unlanded.worktree}: 1 commit(s) not on main`);
+  });
+
   test("BR-2179: canon's generated .canon is regenerable even when regenerable does not list it; a .env beside it is still work", async () => {
     const root = project();
     ignoring(root, "regenerable: [node_modules]\n");

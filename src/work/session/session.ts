@@ -569,12 +569,17 @@ export function keepReason(ws: Workspace, w: WorktreeInfo, held: ReadonlySet<str
     if (!w.branch) return "no branch is checked out, so its commits are on no branch";
   } else {
     const subject = branchSubject(w.branch);
+    // reason: a commit that landed rebased or squashed has another hash on main but the same patch; `git cherry` marks
+    // it "-", so only "+" lines are work main does not hold (BR-2019)
+    const cherry = git(ws.primary, "cherry", ws.config.main, w.head);
+    const lines = cherry.ok ? cherry.value.split("\n").filter((l) => l !== "") : undefined;
+    const unlanded = lines?.filter((l) => l.startsWith("+")).length;
     if (isChore(subject)) {
       const completed = ws.db.db.query("SELECT 1 FROM events WHERE subject = ? AND kind = 'land.ok' LIMIT 1").get(subject!);
-      if (!completed) return "chore has not completed a landing";
+      // reason: an empty chore that never landed keeps its worktree, or clean would delete its branch and its title with it (BR-2458)
+      if (!completed && (lines === undefined || lines.length === 0 || unlanded !== 0)) return "chore has not completed a landing";
     }
-    const ahead = git(ws.primary, "rev-list", "--count", `${ws.config.main}..${w.head}`);
-    if (!ahead.ok || ahead.value !== "0") return `${ahead.ok ? ahead.value : "?"} commit(s) not on ${ws.config.main}`;
+    if (unlanded === undefined || unlanded !== 0) return `${unlanded ?? "?"} commit(s) not on ${ws.config.main}`;
   }
   // `git status` and `git worktree remove` both ignore git-ignored files, so a `.env` would vanish silently.
   const ignored = ignoredPaths(w.path);
