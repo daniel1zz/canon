@@ -235,6 +235,28 @@ describe("taking a snapshot", () => {
       expect(snapshots(root, "C-51")).toHaveLength(1);
     });
 
+    test("BR-2182: a claimed worktree whose landing is queued or running is not scanned; one whose landing ended is again", () => {
+      const root = project();
+      const queued = claimedSibling(root, "C-71", "agent:abcd1234");
+      const landing = claimedSibling(root, "C-72", "agent:abcd1234");
+      const done = claimedSibling(root, "C-73", "agent:abcd1234");
+      const db = ws(root, "agent:abcd1234").db.db;
+      const at = new Date().toISOString();
+      const row = db.query("INSERT INTO queue(worktree, subject, state, enqueued_at, heartbeat) VALUES (?, ?, ?, ?, ?)");
+      row.run(queued, "C-71", "waiting", at, at);
+      row.run(landing, "C-72", "landing", at, at);
+      row.run(done, "C-73", "failed", at, at);
+      const r = hook(root, "abcd1234-0000-4000-8000-000000000000");
+      expect([r.code, r.out]).toEqual([0, ""]);
+      expect(snapshots(root, "C-71")).toHaveLength(0);
+      expect(snapshots(root, "C-72")).toHaveLength(0);
+      expect(snapshots(root, "C-73")).toHaveLength(1);
+      // the cwd is snapshotted even when it is a queued worktree
+      const own = canon(root, JSON.stringify({ cwd: queued, session_id: "abcd1234-0000", tool_name: "Bash", tool_input: { command: "ls" } }), "snapshot", "take", "--hook");
+      expect(own.code).toBe(0);
+      expect(snapshots(root, "C-71")).toHaveLength(1);
+    });
+
     test("BR-2182: a claimed worktree whose directory is gone is skipped", () => {
       const root = project();
       const gone = claimedSibling(root, "C-61", "agent:abcd1234");

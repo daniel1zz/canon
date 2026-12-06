@@ -187,7 +187,12 @@ export function claimedWorktrees(cwd: string, sessionId: string, agentId?: strin
     const db = new Database(path.value, { readonly: true });
     try {
       const rows = db
-        .query<{ worktree: string | null }, [string]>("SELECT worktree FROM claims WHERE holder = ?")
+        // reason: a worktree whose landing is queued or running must stay clean (BR-2106), so a snapshot finds nothing;
+        // a session holding dozens of queued changes ran git status in each one before every Bash call (BR-2182)
+        .query<{ worktree: string | null }, [string]>(
+          `SELECT c.worktree FROM claims c WHERE c.holder = ?
+             AND NOT EXISTS (SELECT 1 FROM queue q WHERE q.worktree = c.worktree AND q.state IN ('waiting','landing'))`,
+        )
         .all(actor);
       // reason: a hold row (a clean or drop in progress) names its worktree as `hold:<path>#...`; it is no claimed worktree (BR-2025)
       return ok([...new Set(rows.map((r) => r.worktree ?? "").filter((w) => w !== "" && !w.startsWith("hold:") && existsSync(w)))]);
