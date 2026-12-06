@@ -87,6 +87,7 @@ describe("an entry another lander marks abandoned", () => {
     const silent = enqueue(d, "/wt/s", "C-3", "x");
     const b = enqueue(d, "/wt/b", "C-4", "x");
     beat(d, silent, 5 * MIN);
+    beat(d, gone, 5_000); // older than two poll intervals, so its process is probed (BR-2098)
     tryTurn(d, b, 3 * MIN, NO_PRIORITY, { ms: 0, actor: "agent:b" });
     expect(row(d, gone)).toMatchObject({ state: "abandoned", keep_until: null });
     expect(row(d, silent)).toMatchObject({ state: "abandoned", keep_until: null });
@@ -108,6 +109,7 @@ describe("an entry another lander marks abandoned", () => {
     const d = db();
     const a = enqueue(d, "/wt/a", "C-2", "x", GONE);
     const b = enqueue(d, "/wt/b", "C-3", "x");
+    beat(d, a, 5_000); // older than two poll intervals, so its process is probed (BR-2098)
     tryTurn(d, b);
     expect(row(d, a)).toMatchObject({ state: "abandoned", keep_until: null });
     expect(eventsOf(d, "queue.abandon")).toEqual([]);

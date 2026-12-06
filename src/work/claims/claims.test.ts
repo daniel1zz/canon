@@ -3,13 +3,13 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CoordDb } from "../db.ts";
-import { isGone, processOf, selfProcess, sessionProcess, type Proc } from "./liveness.ts";
+import { isGone, processOf, selfProcess, sessionProcess, signalProbe, startReader, TABLE_REUSE_MS, type Proc } from "./liveness.ts";
 import { claims, claimsWithState, holdClaim, liveClaim, keepClaim, releaseClaim, releaseOwnClaim, renewClaim, takeClaim, unholdClaim } from "./claims.ts";
-import { enqueue, finishEntry, tryTurn } from "../land/queue/queue.ts";
+import { enqueue, finishEntry, probeAfterMs, QUEUE_STALE_MS, tryTurn } from "../land/queue/queue.ts";
 import { land } from "../land/land.ts";
 import { stop } from "../session/session.ts";
 import { computeStats } from "../stats/stats.ts";
-import { HANG_SECONDS, hang, FAST, project, quiet, sh, startNew, ws, landingProcess } from "../testkit.ts";
+import { HANG_SECONDS, hang, FAST, project, quiet, sh, spawns, startNew, ws, landingProcess } from "../testkit.ts";
 import { writeFileSync } from "node:fs";
 
 /** A real process that is gone by the time this returns: a pid and start time the probe will find missing. */
@@ -29,10 +29,11 @@ function db(): CoordDb {
 }
 
 describe("process liveness", () => {
-  test("BR-2098: an entry ahead whose lander process is gone is abandoned at once, though its heartbeat is fresh", async () => {
+  test("BR-2098: an entry ahead whose lander process is gone is abandoned at once, though its heartbeat is 5 s old", async () => {
     const d = db();
     const a = enqueue(d, "/wt/a", "C-1", "x", await deadProcess());
     const b = enqueue(d, "/wt/b", "C-2", "x", selfProcess());
+    d.db.query("UPDATE queue SET heartbeat = ? WHERE id = ?").run(new Date(Date.now() - 5000).toISOString(), a);
     expect(tryTurn(d, b)).toEqual({ mine: true, ahead: 0 });
     expect(d.db.query<{ state: string }, [number]>("SELECT state FROM queue WHERE id = ?").get(a)?.state).toBe("abandoned");
   });
@@ -43,8 +44,59 @@ describe("process liveness", () => {
     const b = enqueue(d, "/wt/b", "C-2", "x", selfProcess());
     expect(tryTurn(d, live).mine).toBe(true);
     expect(tryTurn(d, b)).toEqual({ mine: false, ahead: 1 });
-    d.db.query("UPDATE queue SET pid_start = ? WHERE id = ?").run("Thu Jan  1 00:00:00 1970", live);
+    d.db.query("UPDATE queue SET pid_start = ?, heartbeat = ? WHERE id = ?").run("Thu Jan  1 00:00:00 1970", new Date(Date.now() - 5000).toISOString(), live);
     expect(tryTurn(d, b)).toEqual({ mine: true, ahead: 0 });
+  });
+
+  test("BR-2098: an entry whose heartbeat is newer than two poll intervals counts as running and its process is not probed (C-836)", async () => {
+    const d = db();
+    const a = enqueue(d, "/wt/a", "C-1", "x", await deadProcess());
+    const b = enqueue(d, "/wt/b", "C-2", "x", selfProcess());
+    const n = spawns("ps");
+    try {
+      expect(tryTurn(d, b)).toEqual({ mine: false, ahead: 1 });
+      expect(n.count).toBe(0);
+    } finally {
+      n.restore();
+    }
+    d.db.query("UPDATE queue SET heartbeat = ? WHERE id = ?").run(new Date(Date.now() - probeAfterMs(QUEUE_STALE_MS) - 100).toISOString(), a);
+    expect(tryTurn(d, b)).toEqual({ mine: true, ahead: 0 });
+    expect(d.db.query<{ state: string; result: string }, [number]>("SELECT state, result FROM queue WHERE id = ?").get(a)?.state).toBe("abandoned");
+  });
+
+  test("BR-2098: a probe settles a pid no process has by kill 0 without reading the process table; a reused pid still counts as gone (C-836)", () => {
+    const tables: string[] = [];
+    const procs = new Map([[10, "Mon Dec  7 10:00:00 2026"], [11, "Mon Dec  7 11:00:00 2026"]]);
+    const read = startReader({ signal: (pid) => (procs.has(pid) ? "alive" : "gone"), table: (zone) => (tables.push(zone), procs), now: () => 0 });
+    expect(isGone({ pid: 99, start: "Mon Dec  7 09:00:00 2026" }, read)).toBe(true);
+    expect(tables).toEqual([]);
+    expect(isGone({ pid: 10, start: "Sun Dec  6 10:00:00 2026" }, read)).toBe(true); // pid reused by a later process
+    expect(isGone({ pid: 10, start: "Mon Dec  7 10:00:00 2026" }, read)).toBe(false);
+  });
+
+  test("BR-2098: one probing round reads the process table once for all its pids; a pid the reused table lacks or shows otherwise is read again (C-836)", () => {
+    let reads = 0;
+    let clock = 0;
+    const procs = new Map([[10, "A"], [11, "B"], [12, "C"]]);
+    const read = startReader({ signal: (pid) => (procs.has(pid) ? "alive" : "gone"), table: () => (reads++, new Map(procs)), now: () => clock });
+    expect([10, 11, 12].map((pid) => isGone({ pid, start: procs.get(pid)! }, read))).toEqual([false, false, false]);
+    expect(reads).toBe(1);
+    procs.set(13, "D"); // started after the table was read
+    expect(isGone({ pid: 13, start: "D" }, read)).toBe(false);
+    expect(reads).toBe(2);
+    procs.set(10, "E"); // pid 10 reused since the last read
+    expect(isGone({ pid: 10, start: "E" }, read)).toBe(false);
+    expect(reads).toBe(3);
+    clock = TABLE_REUSE_MS;
+    expect(isGone({ pid: 11, start: "B" }, read)).toBe(false);
+    expect(reads).toBe(4);
+  });
+
+  test("BR-2098: another user's process (EPERM) counts as present and is checked against the table; an unreadable table proves nothing (C-836)", () => {
+    expect(signalProbe(1)).toBe("alive");
+    const read = startReader({ signal: () => "alive", table: () => undefined, now: () => 0 });
+    expect(isGone({ pid: 1, start: "x" }, read)).toBeUndefined();
+    expect(isGone(selfProcess()!)).toBe(false);
   });
 
   test("BR-2098: an entry without a recorded process is judged by its heartbeat alone", () => {

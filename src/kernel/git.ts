@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { err, ok, type Result } from "./result.ts";
 
@@ -44,6 +44,60 @@ export function gitEnv(cwd: string, env: Readonly<Record<string, string>>, ...ar
     return err("io", `git ${args.join(" ")}: ${out}${LFS_MISSING.test(out) ? `\n${LFS_HINT}` : ""}`);
   }
   return ok(r.stdout.toString().trim());
+}
+
+const commonDirs = new Map<string, string | null>();
+
+/** The common git directory of the work tree whose root is `top`, from its `.git` entry alone; null when that does not say. */
+function commonDirOf(top: string): string | null {
+  const known = commonDirs.get(top);
+  if (known !== undefined) return known;
+  let dir: string | null = null;
+  try {
+    const dotGit = join(top, ".git");
+    if (statSync(dotGit).isDirectory()) dir = dotGit;
+    else {
+      const m = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf8"));
+      if (m) {
+        const gitdir = isAbsolute(m[1]!.trim()) ? m[1]!.trim() : join(top, m[1]!.trim());
+        const common = existsSync(join(gitdir, "commondir")) ? readFileSync(join(gitdir, "commondir"), "utf8").trim() : "";
+        dir = common === "" ? gitdir : isAbsolute(common) ? common : join(gitdir, common);
+      }
+    }
+  } catch {
+    dir = null;
+  }
+  commonDirs.set(top, dir);
+  return dir;
+}
+
+const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+/**
+ * The commit `refs/heads/<branch>` names, read from the ref files without starting git (C-836): the loose ref, else its
+ * line in packed-refs. Undefined whenever the files do not settle it (a symbolic ref, another ref store, GIT_DIR set), so
+ * the caller asks git instead.
+ */
+export function readBranchTip(top: string, branch: string): string | undefined {
+  if (process.env["GIT_DIR"] || process.env["GIT_COMMON_DIR"] || branch.startsWith("refs/") || branch.includes("..")) return undefined;
+  const dir = commonDirOf(top);
+  if (dir === null) return undefined;
+  const ref = `refs/heads/${branch}`;
+  try {
+    const loose = readFileSync(join(dir, ref), "utf8").trim();
+    return SHA.test(loose) ? loose : undefined;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+  }
+  try {
+    for (const line of readFileSync(join(dir, "packed-refs"), "utf8").split("\n")) {
+      const [sha, name] = line.split(" ");
+      if (name === ref && sha !== undefined && SHA.test(sha)) return sha;
+    }
+  } catch {
+    // reason: no packed-refs file; git decides below
+  }
+  return undefined;
 }
 
 /**

@@ -9,6 +9,22 @@ import { DEFAULT_TIER, TIERS, type Tier } from "../../priority/tiers.ts";
 /** Default; projects set their own in canon/config.yaml (`lander_stale_minutes`). */
 export const QUEUE_STALE_MS = 10 * 60 * 1000;
 
+/** How often a waiting lander tries for its turn, at most. */
+const POLL_MS = 2000;
+
+/**
+ * Each try for the turn is the waiting lander's heartbeat, so it comes at least three times per stale time, as
+ * the landing heartbeat does (BR-2044, BR-2049): a stale time under 2 s must not make a waiting lander look gone.
+ */
+export const waitPollMs = (staleMs: number) => Math.min(POLL_MS, Math.max(50, staleMs / 3));
+
+/**
+ * How old an entry's heartbeat must be before tryTurn probes its process (BR-2098): two poll intervals. A waiting lander
+ * beats at every poll and a landing one at least every 30 s (BR-2044, BR-2049), so a heartbeat newer than this shows a
+ * lander that ran a moment ago.
+ */
+export const probeAfterMs = (staleMs: number) => 2 * waitPollMs(staleMs);
+
 const now = () => new Date();
 const iso = (d: Date) => d.toISOString();
 
@@ -210,10 +226,16 @@ export function landsBefore(a: { id: number; subject: string | null }, b: { id: 
  */
 export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, priority: Priority = NO_PRIORITY, keep?: KeepAbandoned): Turn {
   // reason: with priorities any other active entry can be ahead (BR-2232), and an entry that took its kept place back
-  // can be ahead of one that is landing (BR-2177, BR-2178), so every other active entry is probed.
+  // can be ahead of one that is landing (BR-2177, BR-2178), so every other active entry may be probed. Only those whose
+  // heartbeat is older than two poll intervals are: a fresh heartbeat shows a running lander, and probing every entry at
+  // every poll of every waiter spawned ps a thousand times a second with 50 waiters (BR-2098, BR-2044, BR-2049, BR-2144, C-836).
+  // This entry's own batch leader is always probed, so a member never waits behind a dead leader (BR-2173).
+  const leader = db.db.query<{ batch: number | null }, [number]>("SELECT batch FROM queue WHERE id = ?").get(entryId)?.batch ?? -1;
   const ahead = db.db
-    .query<{ id: number; pid: number; pid_start: string }, [number]>("SELECT id, pid, pid_start FROM queue WHERE id != ? AND state IN ('waiting','landing') AND pid IS NOT NULL AND pid_start IS NOT NULL")
-    .all(entryId);
+    .query<{ id: number; pid: number; pid_start: string }, [number, string, number]>(
+      "SELECT id, pid, pid_start FROM queue WHERE id != ? AND state IN ('waiting','landing') AND pid IS NOT NULL AND pid_start IS NOT NULL AND (heartbeat < ? OR id = ?)",
+    )
+    .all(entryId, iso(new Date(now().getTime() - probeAfterMs(staleMs))), leader);
   const gone = ahead.filter((e) => isGone({ pid: e.pid, start: e.pid_start }) === true);
   const dead = gone.map((e) => e.id);
   const tx = db.db.transaction((): Turn => {

@@ -24,7 +24,8 @@ import { isWorker } from "../delegation/worker.ts";
 import { delegation } from "../delegation/records.ts";
 import { passHeavyStep } from "../verify/heavy-step.ts";
 import { duplicateHeadings, hasLessons, LESSONS_SECTION, linesSaid } from "../../knowledge/documents/templates.ts";
-import { git, isClean } from "../../kernel/git.ts";
+import { git, isClean, readBranchTip } from "../../kernel/git.ts";
+import { ok } from "../../kernel/result.ts";
 import { ensureWatcher, pathCanonReads, timingOf } from "../watch/watch.ts";
 import { missingMessage, passesMeta, planClose } from "../execution/landing.ts";
 import { runHooks } from "../hooks/hooks.ts";
@@ -457,7 +458,9 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn):
     lastAhead = turn.ahead;
     // Each time main moves while this lander waits, a merge of main and HEAD in memory predicts the rebase:
     // a conflict refuses now instead of when the turn comes, and the worktree is not touched (BR-2153, D-22).
-    const tip = git(wt, "rev-parse", main);
+    // reason: main's commit is read from the ref files at every poll, git only when they do not settle it (C-836)
+    const read = readBranchTip(wt, main);
+    const tip = read !== undefined ? ok(read) : git(wt, "rev-parse", main);
     if (tip.ok && tip.value !== lastMain) {
       lastMain = tip.value;
       const predicted = predictedConflicts(wt, tip.value);

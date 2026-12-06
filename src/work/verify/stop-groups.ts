@@ -76,15 +76,22 @@ function liveGroups(pids: readonly number[]): Set<number> | undefined {
 export function stopGroupsSync(pids: readonly number[], termWaitMs = TERM_WAIT_MS, killWaitMs = KILL_WAIT_MS): { readonly killed: boolean; readonly left: number[] } {
   // reason: without ps, kill(-group, 0) decides alone; a zombie leader then counts as running, which only makes the wait
   // longer and the report say a group is left; canon work land --stop checks again once this process is gone (BR-2393)
+  // reason: ps runs only while kill(-group, 0) still finds a group, and once per 50 ms step, not once per check (C-836)
   const alive = (): number[] => {
-    const live = liveGroups(pids);
-    return pids.filter((p) => groupAlive(p) && (live === undefined || live.has(p)));
+    const signalled = pids.filter(groupAlive);
+    if (signalled.length === 0) return [];
+    const live = liveGroups(signalled);
+    return signalled.filter((p) => live === undefined || live.has(p));
   };
   for (const p of pids) signalGroup(p, "SIGTERM");
-  for (let end = Date.now() + termWaitMs; alive().length > 0 && Date.now() < end; ) Bun.sleepSync(50);
-  if (alive().length === 0) return { killed: false, left: [] };
-  for (let end = Date.now() + killWaitMs; alive().length > 0 && Date.now() < end; Bun.sleepSync(50)) for (const p of alive()) signalGroup(p, "SIGKILL");
-  return { killed: true, left: alive() };
+  let left = alive();
+  for (let end = Date.now() + termWaitMs; left.length > 0 && Date.now() < end; left = alive()) Bun.sleepSync(50);
+  if (left.length === 0) return { killed: false, left: [] };
+  for (let end = Date.now() + killWaitMs; left.length > 0 && Date.now() < end; left = alive()) {
+    for (const p of left) signalGroup(p, "SIGKILL");
+    Bun.sleepSync(50);
+  }
+  return { killed: true, left };
 }
 
 /** stopGroupsSync for one group, with a shorter wait for SIGTERM (BR-2260). */

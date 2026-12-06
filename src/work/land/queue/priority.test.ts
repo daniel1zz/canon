@@ -6,7 +6,8 @@ import { selfProcess } from "../../claims/liveness.ts";
 import { recordFailure } from "../../watch/redmain.ts";
 import { priorityNow } from "./wait.ts";
 import { batchCandidates, enqueue, finishEntry, rankOf, tryTurn } from "./queue.ts";
-import { project, sh, startNew, ws } from "../../testkit.ts";
+import { project, sh, spawns, startNew, ws } from "../../testkit.ts";
+import { readBranchTip } from "../../../kernel/git.ts";
 
 // reason: the BR-2605 cases spawn canon several times; a loaded machine takes longer than bun's 5 s default
 setDefaultTimeout(60_000);
@@ -30,6 +31,35 @@ describe("what jumps the landing queue", () => {
     sh(root, "add", "canon/backlog.md");
     sh(root, "commit", "-qm", "owner marks C-1 urgent");
     expect([...priorityNow(ws(s.worktree)).urgent]).toEqual(["C-1"]);
+  });
+
+  test("BR-2232: a waiting poll reads main's commit from the ref files, and the backlog again only after main moved (C-836)", () => {
+    const root = project();
+    const w = ws(root);
+    const main = w.config.main;
+    const tip = sh(root, "rev-parse", main).trim();
+    expect(readBranchTip(root, main)).toBe(tip);
+    expect([...priorityNow(w).urgent]).toEqual([]);
+    const n = spawns("git");
+    try {
+      expect(readBranchTip(root, main)).toBe(tip);
+      expect([...priorityNow(w).urgent]).toEqual([]);
+      expect(n.count).toBe(0);
+    } finally {
+      n.restore();
+    }
+    writeFileSync(join(root, "canon/backlog.md"), "## 优先合入\n\n- C-1\n");
+    sh(root, "add", "canon/backlog.md");
+    sh(root, "commit", "-qm", "owner marks C-1 urgent");
+    sh(root, "pack-refs", "--all"); // main's commit now only in packed-refs
+    const moved = spawns("git");
+    try {
+      expect(readBranchTip(root, main)).toBe(sh(root, "rev-parse", main).trim());
+      expect([...priorityNow(w).urgent]).toEqual(["C-1"]);
+    } finally {
+      moved.restore();
+    }
+    expect(moved.count).toBe(2); // the rev-parse of this test and one read of the backlog
   });
 
   test("BR-2232: the fix change recorded for a failing main is the first priority", () => {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { CoordDb } from "../../db.ts";
 import { batchCandidates, enqueue, failIfActive, finishEntry, joinBatch, landBatched, leaveBatch, lockBatch, QUEUE_STALE_MS, settleLocked, tryTurn, unlockBatch, type Priority } from "./queue.ts";
 import { selfProcess } from "../../claims/liveness.ts";
+import { spawns } from "../../testkit.ts";
 
 function db(): CoordDb {
   const r = CoordDb.open(join(mkdtempSync(join(tmpdir(), "canon-next-state-")), "state.db"));
@@ -85,6 +86,20 @@ describe("landing queue", () => {
     d.db.query("UPDATE queue SET heartbeat = ?").run(new Date(Date.now() - 1000).toISOString());
     expect(tryTurn(d, b, 0)).toEqual({ mine: true, ahead: 0 });
     expect(d.db.query<{ state: string }, [number]>("SELECT state FROM queue WHERE id = ?").get(a)?.state).toBe("abandoned");
+  });
+
+  test("BR-2098: with 50 entries queued whose heartbeats are fresh, one try for the turn starts no ps (C-836)", () => {
+    const d = db();
+    const me = selfProcess();
+    const ids = Array.from({ length: 50 }, (_, i) => enqueue(d, `/wt/${i}`, `C-${i + 1}`, "x", me));
+    const n = spawns("ps");
+    try {
+      expect(tryTurn(d, ids[49]!)).toEqual({ mine: false, ahead: 49 });
+      expect(tryTurn(d, ids[0]!)).toEqual({ mine: true, ahead: 0 });
+      expect(n.count).toBe(0);
+    } finally {
+      n.restore();
+    }
   });
 
   test("BR-2144: an entry a later lander marked abandoned never takes a turn again, even once the queue is empty", () => {

@@ -37,6 +37,18 @@ export async function reviewLandings(root: string, guide?: string): Promise<stri
  */
 export const landingProcess = (): { CANON_LAND_RUN: string } => ({ CANON_LAND_RUN: `${process.pid}:${mkdtempSync(join(tmpdir(), "canon-run-"))}` });
 
+/** Counts the subprocesses started with `command` until restored. */
+export function spawns(command: string): { readonly count: number; restore(): void } {
+  const original = Bun.spawnSync;
+  const counter = { count: 0, restore: () => void ((Bun as { spawnSync: typeof Bun.spawnSync }).spawnSync = original) };
+  (Bun as { spawnSync: unknown }).spawnSync = (...args: Parameters<typeof Bun.spawnSync>) => {
+    const argv = Array.isArray(args[0]) ? args[0] : (args[0] as { cmd: string[] }).cmd;
+    if (argv[0] === command) counter.count++;
+    return original(...args);
+  };
+  return counter;
+}
+
 export function sh(cwd: string, ...args: string[]) {
   const r = git(cwd, ...args);
   if (!r.ok) throw new Error(r.error.message);

@@ -140,6 +140,7 @@ describe("a landing back at its kept place", () => {
     const b = enqueue(d, "/wt/b", "C-3", "x", { pid: 2 ** 22 + 12345, start: "never" });
     expect(tryTurn(d, b).mine).toBe(true);
     expect(enter(d, "/wt/r", "C-2", "x").id).toBe(r);
+    d.db.query("UPDATE queue SET heartbeat = ? WHERE id = ?").run(new Date(Date.now() - 5000).toISOString(), b); // older than two poll intervals, so probed (BR-2098)
     expect(tryTurn(d, r)).toEqual({ mine: true, ahead: 0 }); // b's lander process is gone, so it is skipped
     expect(stateOf(d, b)).toBe("abandoned");
   });

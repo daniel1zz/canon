@@ -33,6 +33,72 @@ export function processStart(pid: number, zone: "utc" | "local" = "utc"): string
   return r.code === 1 ? null : undefined;
 }
 
+/** One process table: each pid's `ps -o lstart`, whitespace collapsed; undefined when the table cannot be read. */
+export type StartTable = ReadonlyMap<number, string> | undefined;
+
+/** The whole process table in one `ps`, so a round that checks many pids spawns one process, not one per pid (C-836). */
+export function readStartTable(zone: "utc" | "local"): StartTable {
+  const r = ps(["-A", "-o", "pid=,lstart="], zone);
+  if (!r || r.code !== 0) return undefined;
+  const table = new Map<number, string>();
+  for (const line of r.out.split("\n")) {
+    const row = /^\s*(\d+)\s+(\S.*)$/.exec(line);
+    if (row) table.set(Number(row[1]), row[2]!.trim().replace(/\s+/g, " "));
+  }
+  return table;
+}
+
+/** `kill(pid, 0)`: "gone" on ESRCH, "alive" when it exists (EPERM: another user's process), undefined on anything else. */
+export function signalProbe(pid: number): "gone" | "alive" | undefined {
+  try {
+    process.kill(pid, 0);
+    return "alive";
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === "ESRCH" ? "gone" : code === "EPERM" ? "alive" : undefined;
+  }
+}
+
+/** How long a process table read is reused by later probes in this process (C-836). */
+export const TABLE_REUSE_MS = 1000;
+
+export interface StartReaderDeps {
+  readonly signal: (pid: number) => "gone" | "alive" | undefined;
+  readonly table: (zone: "utc" | "local") => StartTable;
+  readonly now: () => number;
+}
+
+/**
+ * A reader with processStart's answers that spawns as little as it can (C-836): `kill(pid, 0)` settles a pid that no
+ * process has without any `ps`; a live pid is looked up in one whole-table read, reused for {@link TABLE_REUSE_MS}.
+ */
+export type StartRead = (pid: number, zone: "utc" | "local", expected?: string) => string | null | undefined;
+
+export function startReader(deps: StartReaderDeps): StartRead {
+  const cache = new Map<"utc" | "local", { at: number; table: StartTable }>();
+  const fresh = (zone: "utc" | "local"): StartTable => {
+    const table = deps.table(zone);
+    if (table) cache.set(zone, { at: deps.now(), table });
+    return table;
+  };
+  return (pid, zone, expected) => {
+    if (deps.signal(pid) === "gone") return null;
+    const hit = cache.get(zone);
+    if (hit && deps.now() - hit.at < TABLE_REUSE_MS) {
+      const start = hit.table!.get(pid);
+      // reason: a reused table only confirms; a pid it lacks or shows with another start than `expected` may have started since
+      // it was read, so anything else is read again before the process counts as gone (D-11, C-836)
+      if (start !== undefined && (expected === undefined || start === expected)) return start;
+    }
+    const table = fresh(zone);
+    if (!table) return undefined;
+    return table.get(pid) ?? null;
+  };
+}
+
+/** processStart for liveness probes: kill 0 first, then a shared, briefly reused process table (C-836). */
+export const probedStart: StartRead = startReader({ signal: signalProbe, table: readStartTable, now: () => Date.now() });
+
 export function processOf(pid: number): Proc | undefined {
   const start = processStart(pid);
   return start ? { pid, start } : undefined;
@@ -43,13 +109,13 @@ export function processOf(pid: number): Proc | undefined {
  * started at another time. False while it runs; undefined when the table cannot be read, so the caller falls back
  * to the time-based lease instead of guessing.
  */
-export function isGone(p: Proc, read: (pid: number, zone: "utc" | "local") => string | null | undefined = processStart): boolean | undefined {
-  const start = read(p.pid, "utc");
+export function isGone(p: Proc, read: StartRead = probedStart): boolean | undefined {
+  const start = read(p.pid, "utc", p.start);
   if (start === undefined) return undefined;
   if (start === null) return true;
   if (start === p.start) return false;
   // reason: records written before C-74 hold the start in the writer's local zone; read it that way too before calling it gone (BR-2100).
-  const local = read(p.pid, "local");
+  const local = read(p.pid, "local", p.start);
   if (local === undefined) return undefined; // an unreadable table proves nothing (D-11)
   return local !== p.start;
 }
