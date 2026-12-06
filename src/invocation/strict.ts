@@ -138,7 +138,7 @@ export function unknownArgument(cmd: CommandDef<ArgsDef>, name: string, args: re
     // with commas, options dropped, a number refused with an odd message (BR-2382, #169)
     const option = owner.get(flag)!;
     // reason: `--set <field>=<value>` names one field per use, and the creating command reads the list itself (BR-2620, BR-2382);
-    // `canon heavy run --bring <path>` likewise names one output per use (BR-NEW2)
+    // `canon heavy run --bring <path>` likewise names one output per use (BR-2701)
     if (seen.has(option) && option !== "set" && option !== "bring") return `\`${name}\`: --${option} is given more than once; give it once (an option that takes several values takes them in one, separated by commas)`;
     seen.add(option);
     // reason: a string option always takes the next word, also one starting with "-" (BR-2228; bindValues joins such pairs for citty)

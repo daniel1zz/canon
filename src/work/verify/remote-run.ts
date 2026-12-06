@@ -7,7 +7,7 @@ import type { CoordDb } from "../db.ts";
 import { nowMs } from "../../kernel/clock.ts";
 
 /**
- * Runs one heavy command on a remote_hosts host (BR-NEW1, BR-NEW2, D-NEW): the worktree's tree as it is now goes to a
+ * Runs one heavy command on a remote_hosts host (BR-2700, BR-2701, D-191): the worktree's tree as it is now goes to a
  * cache directory on the host keyed by its git tree hash, once per content; the project's remote_prepare runs once in
  * each new tree; the command runs there with sh -c, its input and output joined to this process and its exit code
  * brought back; the outputs the project names with --bring come back into the worktree. canon knows machines, trees,
@@ -16,7 +16,7 @@ import { nowMs } from "../../kernel/clock.ts";
 
 /** The ssh options of every call: BatchMode so a host wanting a password fails at once (BR-2689); the keep-alives end a call whose host vanished in about a minute. */
 export const RUN_SSH: readonly string[] = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"];
-/** Trees a host keeps besides those used in the last hour (BR-NEW2). */
+/** Trees a host keeps besides those used in the last hour (BR-2701). */
 export const KEEP_TREES = 5;
 /** Under `<git common dir>/canon/remote/`: one lock file per remote slot in use, `<host>.<i>` holding the pid; shared with scripts/remote-test.ts (C-831). */
 export const SLOTS_DIR = "slots";
@@ -40,7 +40,7 @@ function alive(pid: number): boolean {
 function slotDir(root: string): string {
   const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
   if (!common.ok) throw new Error(`canon heavy run: cannot find the git common directory of ${root}: ${common.error.message}`);
-  // reason: in the git common directory so every worktree of the clone, and scripts/remote-test.ts, share the slots (D-NEW)
+  // reason: in the git common directory so every worktree of the clone, and scripts/remote-test.ts, share the slots (D-191)
   const dir = join(common.value, "canon", "remote", SLOTS_DIR);
   mkdirSync(dir, { recursive: true });
   return dir;
@@ -70,7 +70,7 @@ const releaseHeld = () => {
   for (const p of held) release(p);
 };
 
-/** Takes one of the `slots` slots of `host` for this process, or undefined when they are all in use (BR-NEW1). */
+/** Takes one of the `slots` slots of `host` for this process, or undefined when they are all in use (BR-2700). */
 export function takeSlot(root: string, host: string, slots: number): string | undefined {
   const inUse = slotsInUse(root, host);
   if (inUse >= slots) return undefined;
@@ -103,7 +103,7 @@ export function release(path: string): void {
 
 /**
  * The git tree hash of the worktree as it is now: every tracked and new file, changes not committed included, without
- * what git ignores and without .git (BR-NEW2). Written through a copy of the index, so the real index is not touched.
+ * what git ignores and without .git (BR-2701). Written through a copy of the index, so the real index is not touched.
  */
 export function worktreeTree(root: string, scratch: string): string {
   const real = git(root, "rev-parse", "--git-path", "index");
@@ -130,7 +130,7 @@ if [ -f "$t/.canon-ready" ]; then touch "$t/.canon-ready"; echo have; else echo 
  * Unpacks the tree sent on standard input into `trees/<key>` unless it is ready, runs remote_prepare ($2, empty for
  * none) in it once, marks it ready and prunes old trees. A lock per tree, so two canon processes never unpack the same
  * tree at once; a lock whose process is gone is void. The tree is unpacked in place, not renamed afterwards, so what
- * remote_prepare writes with absolute paths stays right (BR-NEW2).
+ * remote_prepare writes with absolute paths stays right (BR-2701).
  */
 export const PREPARE = `set -u
 ${BASE}; k=$1; p=$2
@@ -237,7 +237,7 @@ g=$(cut -d' ' -f2 < "$u" 2>/dev/null)
 if [ -n "$g" ]; then kill -TERM -- "-$g" 2>/dev/null; fi
 exit 0`;
 
-/** Why a --bring pattern is refused, or undefined: a path relative to the worktree, no `..`, not starting with `-` (BR-NEW2). */
+/** Why a --bring pattern is refused, or undefined: a path relative to the worktree, no `..`, not starting with `-` (BR-2701). */
 export function badPattern(p: string): string | undefined {
   if (p.trim() === "") return "is empty";
   if (p.startsWith("/")) return "is absolute; give a path relative to the worktree";
@@ -268,7 +268,7 @@ async function ssh(host: string, command: string, opts: { stdin?: string; stdout
 
 /**
  * Passes the command's standard error through, holding back only what could still turn into the marker line, and
- * takes the exit code from that line (BR-NEW1): without it the run did not finish there, whatever ssh exited with.
+ * takes the exit code from that line (BR-2700): without it the run did not finish there, whatever ssh exited with.
  */
 export class MarkerFilter {
   private pending = "";
@@ -337,7 +337,7 @@ const SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 /** The command line as sh -c gets it: each word quoted, so `canon heavy run --host h -- sh -c 'a; b'` runs the same as here. */
 export const commandLine = (argv: readonly string[]): string => argv.map(shq).join(" ");
 
-/** Runs the job on its host (BR-NEW1, BR-NEW2); the caller holds the host's slot. */
+/** Runs the job on its host (BR-2700, BR-2701); the caller holds the host's slot. */
 export async function runRemote(job: RemoteJob): Promise<RemoteOutcome> {
   const scratch = mkdtempSync(join(tmpdir(), "canon-heavy-remote-"));
   try {
@@ -382,7 +382,7 @@ async function runIn(job: RemoteJob, scratch: string): Promise<RemoteOutcome> {
   const onSignal = (sig: NodeJS.Signals) => {
     if (stopped !== undefined) return;
     stopped = sig;
-    // reason: the remote group is ended through a second ssh, since closing this one does not end a command without a terminal (BR-NEW1)
+    // reason: the remote group is ended through a second ssh, since closing this one does not end a command without a terminal (BR-2700)
     void ssh(job.host, remoteSh(KILL, [tree, marker])).finally(() => {
       try {
         process.kill(-proc.pid, "SIGTERM");
@@ -414,7 +414,7 @@ async function runIn(job: RemoteJob, scratch: string): Promise<RemoteOutcome> {
   const fetched = await ssh(job.host, remoteSh(BRING, [tree, ...job.bring]), { stdout: tar });
   if (fetched.code === 3) return { kind: "ran", code: filter.code, missing: fetched.err.trim().split("\n").filter(Boolean) };
   if (fetched.code !== 0) return { kind: "ran", code: filter.code, missing: [], fetchFailed: `ssh exited ${fetched.code}${lastLine(fetched.err) === "" ? "" : `: ${lastLine(fetched.err)}`}` };
-  // reason: tar replaces files of the same name, so what came back overwrites the worktree's copies (BR-NEW2)
+  // reason: tar replaces files of the same name, so what came back overwrites the worktree's copies (BR-2701)
   const x = Bun.spawnSync(["tar", "xf", tar, "-C", job.root], { stdout: "pipe", stderr: "pipe" });
   if (x.exitCode !== 0) return { kind: "ran", code: filter.code, missing: [], fetchFailed: `unpacking here failed: ${x.stderr.toString().trim()}` };
   const size = existsSync(tar) ? statSync(tar).size : 0;
@@ -424,7 +424,7 @@ async function runIn(job: RemoteJob, scratch: string): Promise<RemoteOutcome> {
 
 // ---------------------------------------------------------------- what runs now
 
-/** A command running on a host now, for canon work status and canon machine remote (BR-NEW1). */
+/** A command running on a host now, for canon work status and canon machine remote (BR-2700). */
 export interface RunningRemote {
   readonly host: string;
   readonly subject: string | null;

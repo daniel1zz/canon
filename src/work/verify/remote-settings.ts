@@ -80,13 +80,13 @@ function latestChecks(db: CoordDb): Map<string, { at: string; ok: boolean; detai
 /** How a setting reads: `slots 5 by agent:s1 until <time>` or `off by agent:s1`. */
 export const settingText = (s: RemoteSetting): string => `${s.slots === undefined ? "off" : `slots ${s.slots}`} by ${s.actor}${s.until === undefined ? "" : ` until ${s.until}`}`;
 
-/** How a command running on a host reads: `C-9 for 42 s: 'sh' '-c' 'make'` (BR-NEW1). */
+/** How a command running on a host reads: `C-9 for 42 s: 'sh' '-c' 'make'` (BR-2700). */
 const runningText = (r: RunningRemote): string => `${r.subject ?? "unclaimed"} for ${r.seconds} s: ${r.command}`;
 
 /**
  * One line per declared host for `canon machine remote` and `canon work status` (BR-2689, D-187): what remote_hosts
  * declares, the latest check's CPUs, load and slots used (or why it was left out), the main session's setting, and the
- * commands canon heavy run has running there now and for how long (BR-NEW1).
+ * commands canon heavy run has running there now and for how long (BR-2700).
  */
 export function remoteLines(db: CoordDb, hosts: readonly RemoteHost[]): string[] {
   const settings = remoteSettings(db);

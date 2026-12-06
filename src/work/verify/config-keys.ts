@@ -202,7 +202,7 @@ export const verifyKeys = {
   }),
   remotePrepare: configKey<string | undefined>({
     key: "remote_prepare",
-    doc: "Shell command `canon heavy run --host` runs once in each new tree it sends to a remote_hosts host, before the command: install dependencies, import assets. Run with sh -c in the tree on the host; when it fails the tree is dropped and nothing runs there. Unset, nothing is prepared (BR-NEW2, D-NEW).",
+    doc: "Shell command `canon heavy run --host` runs once in each new tree it sends to a remote_hosts host, before the command: install dependencies, import assets. Run with sh -c in the tree on the host; when it fails the tree is dropped and nothing runs there. Unset, nothing is prepared (BR-2701, D-191).",
     default: undefined,
     schema: optionalString,
     read: stringValue("remote_prepare"),

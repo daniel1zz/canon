@@ -15,7 +15,7 @@ const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
 
 /**
- * A fake `ssh` first on PATH (D-NEW). It skips the `-o` options, logs `<host> <what>` to ssh.log (what: check, have?,
+ * A fake `ssh` first on PATH (D-191). It skips the `-o` options, logs `<host> <what>` to ssh.log (what: check, have?,
  * prepare, run, bring, kill, by the script it is given) and answers by the host's name: `down*` cannot be reached
  * (exit 255); `flaky*` answers the check of BR-2689 but nothing after it; any other host runs the command here with
  * HOME=<homes>/<host>, FAKE_WHERE=<host>, and fake getconf and sysctl reporting FAKE_CPUS_<host> CPUs (8 unset) at
@@ -81,7 +81,7 @@ const WHERE = 'echo "ran on ${FAKE_WHERE-here}"';
 const TWO = "remote_hosts:\n  - host: macbook\n  - host: studio2\n";
 
 describe("--host auto runs the command on the machine with the most free", () => {
-  test("BR-NEW1: macbook with 6 idle CPUs beats studio2's 4 and this machine's 1; output, standard error and exit code come back, the marker line does not", () => {
+  test("BR-2700: macbook with 6 idle CPUs beats studio2's 4 and this machine's 1; output, standard error and exit code come back, the marker line does not", () => {
     const f = fixture("", TWO);
     const r = cli(f, ["heavy", "run", "--host", "auto", "--", "sh", "-c", `${WHERE}; echo to-stderr >&2; exit 5`], { FAKE_LOAD_macbook: "2.00", FAKE_CPUS_studio2: "4" });
     expect(r.code).toBe(5);
@@ -93,7 +93,7 @@ describe("--host auto runs the command on the machine with the most free", () =>
     expect(events(f.root, "heavy.remote.end")).toMatchObject([{ host: "macbook", code: 5, ms: expect.any(Number) }]);
   });
 
-  test("BR-NEW1: this machine with 7 idle CPUs beats macbook's 2: the command runs here after the load gate and no tree is sent", () => {
+  test("BR-2700: this machine with 7 idle CPUs beats macbook's 2: the command runs here after the load gate and no tree is sent", () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n");
     const r = cli(f, ["heavy", "run", "--host", "auto", "--", "sh", "-c", WHERE], { CANON_MACHINE: "normal,1,8", FAKE_LOAD_macbook: "6.00" });
     expect(r).toMatchObject({ code: 0, out: "ran on here\n" });
@@ -101,14 +101,14 @@ describe("--host auto runs the command on the machine with the most free", () =>
     expect(events(f.root, "heavy.remote.start")).toEqual([]);
   });
 
-  test("BR-NEW1: a tie stays here", () => {
+  test("BR-2700: a tie stays here", () => {
     expect(pickMachine(3, [{ host: "macbook", free: 3 }])).toBe("local");
     expect(pickMachine(3, [{ host: "macbook", free: 4 }, { host: "studio2", free: 4 }])).toBe("macbook");
     expect(pickMachine(undefined, [{ host: "macbook", free: 1 }])).toBe("macbook");
     expect(pickMachine(undefined, [{ host: "macbook", free: 0 }])).toBe("local");
   });
 
-  test("BR-NEW1 BR-2631: without --host, and with --host local, the command runs here as before; without remote_hosts --host auto runs here with no ssh", () => {
+  test("BR-2700 BR-2631: without --host, and with --host local, the command runs here as before; without remote_hosts --host auto runs here with no ssh", () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n");
     for (const args of [["heavy", "run", "--", "sh", "-c", WHERE], ["heavy", "run", "--host", "local", "--", "sh", "-c", WHERE]]) {
       expect(cli(f, args, { CANON_MACHINE: "normal,7.9,8" })).toMatchObject({ code: 0, out: "ran on here\n" });
@@ -122,7 +122,7 @@ describe("--host auto runs the command on the machine with the most free", () =>
 });
 
 describe("the tree goes to a host once per content and remote_prepare runs once per tree", () => {
-  test("BR-NEW2: the second run of the same tree sends nothing and prepares nothing; an uncommitted change makes a new tree that is sent and prepared, and the command sees the change", () => {
+  test("BR-2701: the second run of the same tree sends nothing and prepares nothing; an uncommitted change makes a new tree that is sent and prepared, and the command sees the change", () => {
     const f = fixture('remote_prepare: "echo prepared >> $HOME/prepare.log"\n', "remote_hosts:\n  - host: macbook\n");
     const run = () => cli(f, ["heavy", "run", "--host", "macbook", "--", "sh", "-c", "cat note.txt 2>/dev/null || echo no-note"]);
     const first = run();
@@ -140,7 +140,7 @@ describe("the tree goes to a host once per content and remote_prepare runs once 
     expect(events(f.root, "heavy.remote.tree")).toHaveLength(2);
   });
 
-  test("BR-NEW2: preparing a new tree keeps the 5 most recent trees and any used in the last hour, and removes the other ready trees and unfinished ones over an hour old", () => {
+  test("BR-2701: preparing a new tree keeps the 5 most recent trees and any used in the last hour, and removes the other ready trees and unfinished ones over an hour old", () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n");
     const trees = join(f.homes, "macbook", ".cache", "canon", "heavy", "trees");
     mkdirSync(trees, { recursive: true });
@@ -168,7 +168,7 @@ describe("the tree goes to a host once per content and remote_prepare runs once 
     expect(after).toHaveLength(7);
   });
 
-  test("BR-NEW2: what git ignores and .git are not sent", () => {
+  test("BR-2701: what git ignores and .git are not sent", () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n");
     writeFileSync(join(f.root, ".gitignore"), "secret.txt\n");
     writeFileSync(join(f.root, "secret.txt"), "x\n");
@@ -178,7 +178,7 @@ describe("the tree goes to a host once per content and remote_prepare runs once 
 });
 
 describe("--bring fetches the outputs back", () => {
-  test("BR-NEW2: the named output comes back into the worktree over the file there; a second run of the same tree that writes nothing finds nothing, since the old output was removed first, and exits 1", () => {
+  test("BR-2701: the named output comes back into the worktree over the file there; a second run of the same tree that writes nothing finds nothing, since the old output was removed first, and exits 1", () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n");
     mkdirSync(join(f.root, "out"));
     writeFileSync(join(f.root, "out", "r.txt"), "old\n");
@@ -195,7 +195,7 @@ describe("--bring fetches the outputs back", () => {
     expect(existsSync(join(f.root, "out", "r.txt"))).toBe(false);
   });
 
-  test("BR-NEW2: a failing command keeps its own exit code when its output is missing; a bad --bring path and --bring without --host are usage errors", () => {
+  test("BR-2701: a failing command keeps its own exit code when its output is missing; a bad --bring path and --bring without --host are usage errors", () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n");
     expect(cli(f, ["heavy", "run", "--host", "macbook", "--bring", "nothing", "--", "sh", "-c", "exit 4"]).code).toBe(4);
     for (const bad of ["/etc/passwd", "../up", "-x"]) {
@@ -210,7 +210,7 @@ describe("--bring fetches the outputs back", () => {
 });
 
 describe("a remote failure before the command starts", () => {
-  test("BR-NEW1: under auto a host that cannot be reached after the check runs the command here, saying why, with a heavy.remote.fallback event", () => {
+  test("BR-2700: under auto a host that cannot be reached after the check runs the command here, saying why, with a heavy.remote.fallback event", () => {
     const f = fixture("", "remote_hosts:\n  - host: flakybox\n");
     const r = cli(f, ["heavy", "run", "--host", "auto", "--", "sh", "-c", WHERE], { CANON_MACHINE: "normal,7.5,8" });
     expect(r).toMatchObject({ code: 0, out: "ran on here\n" });
@@ -218,7 +218,7 @@ describe("a remote failure before the command starts", () => {
     expect(events(f.root, "heavy.remote.fallback")).toMatchObject([{ host: "flakybox" }]);
   });
 
-  test("BR-NEW1 BR-2022: a named host that fails, is left out by the check, or fails remote_prepare ends with exit 4 and the command does not run anywhere; an undeclared host is exit 2", () => {
+  test("BR-2700 BR-2022: a named host that fails, is left out by the check, or fails remote_prepare ends with exit 4 and the command does not run anywhere; an undeclared host is exit 2", () => {
     const f = fixture('remote_prepare: "echo cannot >&2; exit 3"\n', "remote_hosts:\n  - host: flakybox\n  - host: downbox\n  - host: macbook\n");
     const marker = join(f.root, "ran");
     const cmd = ["--", "sh", "-c", `touch ${marker}`];
@@ -240,7 +240,7 @@ describe("a remote failure before the command starts", () => {
     expect(undeclared.err).toContain("studio9 is not in remote_hosts (flakybox, downbox, macbook)");
   });
 
-  test("BR-NEW1: under auto a remote_prepare that fails runs the command here", () => {
+  test("BR-2700: under auto a remote_prepare that fails runs the command here", () => {
     const f = fixture('remote_prepare: "exit 3"\n', "remote_hosts:\n  - host: macbook\n");
     const r = cli(f, ["heavy", "run", "--host", "auto", "--", "sh", "-c", WHERE]);
     expect(r).toMatchObject({ code: 0, out: "ran on here\n" });
@@ -256,7 +256,7 @@ describe("slots on a host", () => {
     return join(dir, `${host}.${i}`);
   };
 
-  test("BR-NEW1: with macbook's only slot held by a live process, auto puts nothing more there and goes to studio2; a lock of a process that is gone counts as free", () => {
+  test("BR-2700: with macbook's only slot held by a live process, auto puts nothing more there and goes to studio2; a lock of a process that is gone counts as free", () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n    slots: 1\n  - host: studio2\n    slots: 1\n");
     holdSlot(f, "macbook", 0);
     expect(cli(f, ["heavy", "run", "--host", "auto", "--", "sh", "-c", WHERE], { CANON_MACHINE: "normal,8,8" })).toMatchObject({ code: 0, out: "ran on studio2\n" });
@@ -266,7 +266,7 @@ describe("slots on a host", () => {
     expect(cli(f, ["heavy", "run", "--host", "auto", "--", "sh", "-c", WHERE], { CANON_MACHINE: "normal,8,8" })).toMatchObject({ code: 0, out: "ran on macbook\n" });
   });
 
-  test("BR-NEW1: a run for a named host whose slots are all in use waits for one, saying so, and runs once it is free", async () => {
+  test("BR-2700: a run for a named host whose slots are all in use waits for one, saying so, and runs once it is free", async () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n    slots: 1\n");
     const lock = holdSlot(f, "macbook", 0);
     const p = Bun.spawn(["bun", CLI, "heavy", "run", "--host", "macbook", "--", "sh", "-c", WHERE], { cwd: f.root, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: cliEnv(f, {}) });
@@ -281,7 +281,7 @@ describe("slots on a host", () => {
 });
 
 describe("the main agent sees what runs where", () => {
-  test("BR-NEW1 BR-2699 BR-2192: while a command runs on macbook, canon machine remote and canon work status list it with how long it has run; once it ends it is gone", async () => {
+  test("BR-2700 BR-2699 BR-2192: while a command runs on macbook, canon machine remote and canon work status list it with how long it has run; once it ends it is gone", async () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n");
     const go = join(f.root, "..", `go-${Date.now()}`);
     roots.push(go);
@@ -296,7 +296,7 @@ describe("the main agent sees what runs where", () => {
     expect(cli(f, ["machine", "remote"]).out).not.toContain("running");
   });
 
-  test("BR-NEW1 BR-2631: a SIGTERM to canon heavy run while the command runs on a host ends the command there and canon exits with 143", async () => {
+  test("BR-2700 BR-2631: a SIGTERM to canon heavy run while the command runs on a host ends the command there and canon exits with 143", async () => {
     const f = fixture("", "remote_hosts:\n  - host: macbook\n");
     const pidfile = join(f.root, "..", `sleeper-${Date.now()}`);
     roots.push(pidfile);
@@ -317,7 +317,7 @@ describe("the main agent sees what runs where", () => {
 });
 
 describe("pieces", () => {
-  test("BR-NEW1: the marker line is taken out of standard error wherever the chunks split it, and its exit code read", () => {
+  test("BR-2700: the marker line is taken out of standard error wherever the chunks split it, and its exit code read", () => {
     const marker = "canon-heavy-abc";
     for (const chunks of [["a\nb", "\ncanon-heavy-abc 7\n"], ["a\nbcanon-he", "avy-abc 7", "\n"], ["a\n", "b", "canon-heavy-abc 7\n"]]) {
       let out = "";
@@ -333,7 +333,7 @@ describe("pieces", () => {
     expect([out, f.code]).toEqual(["canon-he", undefined]);
   });
 
-  test("BR-NEW1 BR-2631: --host and --bring in front of the command, each also as --name=value and --bring more than once; everything after -- or the first other word is the command", () => {
+  test("BR-2700 BR-2631: --host and --bring in front of the command, each also as --name=value and --bring more than once; everything after -- or the first other word is the command", () => {
     expect(heavyRunArgs(["--host", "auto", "--bring", "a", "--bring=b/*", "--", "sh", "-c", "x --host y"])).toEqual({ host: "auto", bring: ["a", "b/*"], argv: ["sh", "-c", "x --host y"] });
     expect(heavyRunArgs(["--host=macbook", "make", "--bring", "z"])).toEqual({ host: "macbook", bring: [], argv: ["make", "--bring", "z"] });
     expect(heavyRunArgs(["--", "true"])).toEqual({ bring: [], argv: ["true"] });

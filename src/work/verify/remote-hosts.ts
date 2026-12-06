@@ -227,7 +227,7 @@ export function remoteEnv(ctx: RemoteContext, say: (line: string) => void = (lin
 
 /**
  * The one check of this process (BR-2689), for canon heavy run --host, which also needs each usable host's slots and
- * why a host was left out (BR-NEW1). Nothing usable, and no ssh, when remote_hosts is not declared.
+ * why a host was left out (BR-2700). Nothing usable, and no ssh, when remote_hosts is not declared.
  */
 export function checkedHosts(ctx: RemoteContext, say: (line: string) => void = (line) => console.error(line)): Promise<Probed> {
   if (ctx.config.remoteHosts === undefined) return Promise.resolve({ env: {}, usable: [], left: new Map() });

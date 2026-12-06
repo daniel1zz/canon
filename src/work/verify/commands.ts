@@ -58,7 +58,7 @@ const test = takesMany(defineCommand({
 
 /**
  * The options in front of the command of `canon heavy run`: `--host <h>` and any number of `--bring <path>`, each also as
- * `--name=value`, up to `--` or the first word that is not one of them (BR-2631, BR-NEW1). Everything after is the
+ * `--name=value`, up to `--` or the first word that is not one of them (BR-2631, BR-2700). Everything after is the
  * command, its own options included.
  */
 export function heavyRunArgs(raw: readonly string[]): { host?: string; bring: string[]; argv: string[] } {
@@ -74,14 +74,14 @@ export function heavyRunArgs(raw: readonly string[]): { host?: string; bring: st
     const m = /^--(host|bring)(?:=(.*))?$/s.exec(a);
     if (m === null) break;
     const value = m[2] ?? raw[++i];
-    if (value === undefined) fail({ code: "invalid", message: `--${m[1]} needs a value (BR-NEW1)` });
+    if (value === undefined) fail({ code: "invalid", message: `--${m[1]} needs a value (BR-2700)` });
     if (m[1] === "host") host = value;
     else bring.push(value!);
   }
   return { ...(host === undefined ? {} : { host }), bring, argv: raw.slice(i) };
 }
 
-/** `canon heavy run [--host auto|local|<host>] [--bring <path>]… [--] <command> [args…]` (BR-2631, BR-NEW1). */
+/** `canon heavy run [--host auto|local|<host>] [--bring <path>]… [--] <command> [args…]` (BR-2631, BR-2700). */
 const heavyRunCmd = takesMany(defineCommand({
   meta: { description: "Run a heavy command (recording, export, build) after waiting for the machine load like canon work test does; --host auto runs it on the idlest machine, remote_hosts included, --bring names outputs to fetch back; a compound command goes in sh -c '…'" },
   args: {

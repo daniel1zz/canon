@@ -138,7 +138,7 @@ describe("lifecycle hooks", () => {
     sh(wt, "commit", "-qm", file);
   };
 
-  test("BR-2652: a reads: change before_land that passed before the queue is reused in the turn after the rebase onto a moved main; a commit added since runs it again", async () => {
+  test("BR-2652 BR-2057: a reads: change before_land that passed before the queue is reused in the turn after the rebase onto a moved main; a commit added since runs it again", async () => {
     const { root, lines, reused } = readsChange();
     const a = startNew(root, "A");
     commitFile(a.worktree, "a.txt");
