@@ -7,6 +7,7 @@ import { claims } from "../claims/claims.ts";
 import { handoffs } from "../session/handoffs.ts";
 import { start, stop } from "../session/session.ts";
 import { land } from "../land/land.ts";
+import { enqueue, finishEntry } from "../land/queue/queue.ts";
 import { backgroundNotice, logFile, runHooksInBackground, settleBackgroundHooks, waitBackgroundHooks } from "./hooks.ts";
 import { boundedLoop, FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
 
@@ -119,6 +120,57 @@ describe("lifecycle hooks", () => {
       "hook before_land: skipped hooks.before_land entry 1: no changed path matches art/",
       "hook before_land: skipped hooks.before_land entry 1: no changed path matches art/",
     ]);
+  });
+
+  /** A project whose before_land has one reads: change command that writes the change id to a file outside every worktree; that file's lines. */
+  function readsChange(extra = "") {
+    const root = project();
+    const runs = `${root}-lint-runs`;
+    writeFileSync(join(root, "canon/config.yaml"), `floor: test ! -e FAIL\ntests: []\n${extra}hooks:\n  before_land:\n    - {run: 'echo "$CANON_CHANGE" >> ${runs}', reads: change}\n`);
+    sh(root, "commit", "-qam", "hooks");
+    const lines = () => (existsSync(runs) ? readFileSync(runs, "utf8").trim().split("\n") : []);
+    const reused = () => ws(root).db.db.query<{ subject: string; detail: string }, []>("SELECT subject, detail FROM events WHERE kind = 'hook.reuse' ORDER BY id").all().map((e) => ({ subject: e.subject, preview: (JSON.parse(e.detail) as { preview?: boolean }).preview ?? false }));
+    return { root, lines, reused };
+  }
+  const commitFile = (wt: string, file: string) => {
+    writeFileSync(join(wt, file), `${file}\n`);
+    sh(wt, "add", file);
+    sh(wt, "commit", "-qm", file);
+  };
+
+  test("BR-2652: a reads: change before_land that passed before the queue is reused in the turn after the rebase onto a moved main; a commit added since runs it again", async () => {
+    const { root, lines, reused } = readsChange();
+    const a = startNew(root, "A");
+    commitFile(a.worktree, "a.txt");
+    commitFile(root, "main-moved.txt");
+    const said: string[] = [];
+    expect((await land(ws(a.worktree), FAST, (l) => said.push(l))).kind).toBe("landed");
+    expect(lines()).toEqual([a.change]);
+    expect(reused()).toEqual([{ subject: a.change, preview: false }]);
+    expect(said.filter((l) => l.startsWith("hook before_land: reused "))).toHaveLength(1);
+    // a second landing of the same change with one more commit: a new patch, so the command runs before the queue and is reused in the turn
+    commitFile(a.worktree, "a2.txt");
+    expect((await land(ws(a.worktree), FAST, quiet)).kind).toBe("landed");
+    expect(lines()).toEqual([a.change, a.change]);
+    expect(reused().map((r) => r.subject)).toEqual([a.change, a.change]);
+  });
+
+  test("BR-2652 BR-2172: in a batch, each member's reads: change before_land that passed before the queue on the same patch is reused, not run again", async () => {
+    const { root, lines, reused } = readsChange("land_batch_max: 2\n");
+    const a = startNew(root, "A");
+    commitFile(a.worktree, "a.txt");
+    const b = startNew(root, "B");
+    commitFile(b.worktree, "b.txt");
+    // both queue behind a silent entry, which then finishes, so A leads and takes B
+    const other = ws(root, "agent:b");
+    const blocker = enqueue(other.db, "/elsewhere", "C-99", "agent:b");
+    const runs = [a.worktree, b.worktree].map((wt) => land(ws(wt), FAST, quiet));
+    for (const wt of [a.worktree, b.worktree]) for (let n = 0; n < 400 && !other.db.db.query("SELECT 1 FROM queue WHERE worktree = ? AND state = 'waiting'").get(wt); n++) await Bun.sleep(10);
+    finishEntry(other.db, blocker, "landed", "x");
+    expect((await Promise.all(runs)).map((o) => o.kind)).toEqual(["landed", "landed"]);
+    expect(ws(root).db.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'batch.start'").get()!.n).toBe(1);
+    expect(lines().sort()).toEqual([a.change, b.change].sort());
+    expect(reused().map((r) => r.subject).sort()).toEqual([a.change, b.change].sort());
   });
 
   test("BR-2198: a landing that changes no path of an after_land entry with paths starts none of its commands and says so; plain entries still run", async () => {

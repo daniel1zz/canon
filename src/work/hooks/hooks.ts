@@ -73,28 +73,62 @@ const tail = (text: string, lines = 40) => text.trimEnd().split("\n").slice(-lin
  */
 const merged = (command: string): string[] => ["sh", "-c", `exec 2>&1\n${command}`];
 
+/** A command a run executes, and whether it reads only the change's own patch, so a pass on that patch is reused (D-189). */
+interface Selected {
+  readonly command: string;
+  readonly readsChange: boolean;
+}
+
+const selected = (e: HookEntry): Selected[] => (typeof e === "string" ? [{ command: e, readsChange: false }] : e.run.map((command) => ({ command, readsChange: e.reads === "change" })));
+
 /**
- * The commands of `entries` this run executes (BR-2198, D-179): every plain command, and the commands of a {run, paths}
- * entry only when a path changed between CANON_BASE and CANON_HEAD (`--no-renames`, so a rename is both paths) matches
- * its patterns; each skipped entry gets one line. An error when the changed paths cannot be read, naming the first
- * entry that needed them.
+ * The commands of `entries` this run executes (BR-2198, D-179): every plain command and entry without paths, and the
+ * commands of an entry with paths only when a path changed between CANON_BASE and CANON_HEAD (`--no-renames`, so a rename
+ * is both paths) matches its patterns; each skipped entry gets one line. An error when the changed paths cannot be read,
+ * naming the first entry that needed them.
  */
-export function selectEntries(ctx: HookContext, entries: readonly HookEntry[], say: (line: string) => void): { ok: true; commands: string[] } | { ok: false; entry: string; message: string } {
-  if (entries.every((e) => typeof e === "string")) return { ok: true, commands: entryCommands(entries) };
+export function selectEntries(ctx: HookContext, entries: readonly HookEntry[], say: (line: string) => void): { ok: true; commands: Selected[] } | { ok: false; entry: string; message: string } {
+  if (entries.every((e) => typeof e === "string" || e.paths === undefined)) return { ok: true, commands: entries.flatMap(selected) };
   const base = ctx.env["CANON_BASE"];
   const head = ctx.env["CANON_HEAD"];
-  const firstWithPaths = `hooks.${ctx.event} entry ${entries.findIndex((e) => typeof e !== "string") + 1}`;
+  const firstWithPaths = `hooks.${ctx.event} entry ${entries.findIndex((e) => typeof e !== "string" && e.paths !== undefined) + 1}`;
   if (!base || !head) return { ok: false, entry: firstWithPaths, message: `${ctx.event} has no CANON_BASE and CANON_HEAD to compare the entry's paths with` };
   const diff = git(ctx.cwd, "diff", "--name-only", "--no-renames", base, head);
   if (!diff.ok) return { ok: false, entry: firstWithPaths, message: `the changed paths of ${base.slice(0, 9)}..${head.slice(0, 9)} cannot be read: ${diff.error.message}` };
   const changed = diff.value.split("\n").filter((l) => l !== "");
-  const commands: string[] = [];
+  const commands: Selected[] = [];
   for (const [i, e] of entries.entries()) {
-    if (typeof e === "string") commands.push(e);
-    else if (changed.some((p) => matchesPatterns(p, e.paths))) commands.push(...e.run);
+    if (typeof e === "string" || e.paths === undefined) commands.push(...selected(e));
+    else if (changed.some((p) => matchesPatterns(p, e.paths!))) commands.push(...selected(e));
     else say(`hook ${ctx.event}: skipped hooks.${ctx.event} entry ${i + 1}: no changed path matches ${e.paths.join(", ")}`);
   }
   return { ok: true, commands };
+}
+
+/**
+ * `git patch-id --stable` of the diff CANON_BASE..CANON_HEAD in `cwd`: the change's own patch, the same on whatever commit
+ * it was rebased onto without edits (D-189). `--binary` so two binary contents differ; `--no-renames` so the id does not
+ * depend on rename detection settings. An error when git fails; undefined when the diff is empty.
+ */
+export function patchId(cwd: string, base: string, head: string): { ok: true; id: string | undefined } | { ok: false; message: string } {
+  const diff = Bun.spawnSync(["git", "diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", base, head], { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+  if (diff.exitCode !== 0) return { ok: false, message: `git diff ${base.slice(0, 9)} ${head.slice(0, 9)}: ${diff.stderr.toString().trim()}` };
+  const id = Bun.spawnSync(["git", "patch-id", "--stable"], { cwd, stdout: "pipe", stderr: "pipe", stdin: diff.stdout });
+  if (id.exitCode !== 0) return { ok: false, message: `git patch-id --stable: ${id.stderr.toString().trim()}` };
+  return { ok: true, id: id.stdout.toString().trim().split(/\s+/)[0] || undefined };
+}
+
+/**
+ * When `command` last ran for `change` on the patch `patch` as a reads: change before_land command: the time, if it passed
+ * then; a run on the same patch that failed afterwards means no pass to reuse (D-189).
+ */
+function passedOn(db: CoordDb, change: string, command: string, patch: string): { ts: string; id: number } | undefined {
+  const last = db.db
+    .query<{ id: number; ts: string; exit: number | null }, [string, string, string]>(
+      "SELECT id, ts, json_extract(detail, '$.exit') AS exit FROM events WHERE kind = 'hook.run' AND subject = ?1 AND json_extract(detail, '$.event') = 'before_land' AND json_extract(detail, '$.command') = ?2 AND json_extract(detail, '$.patch_id') = ?3 ORDER BY id DESC LIMIT 1",
+    )
+    .get(change, command, patch);
+  return last && last.exit === 0 ? { ts: last.ts, id: last.id } : undefined;
 }
 
 /**
@@ -102,9 +136,9 @@ export function selectEntries(ctx: HookContext, entries: readonly HookEntry[], s
  * be read the entries with paths are not run and a line says why; the plain commands run all the same.
  */
 export function backgroundCommands(ctx: HookContext, entries: readonly HookEntry[], say: (line: string) => void): string[] {
-  const selected = selectEntries(ctx, entries, say);
-  if (selected.ok) return selected.commands;
-  say(`hook ${ctx.event}: entries with paths not run: ${selected.message}`);
+  const chosen = selectEntries(ctx, entries, say);
+  if (chosen.ok) return chosen.commands.map((c) => c.command);
+  say(`hook ${ctx.event}: entries with paths not run: ${chosen.message}`);
   return entryCommands(entries.filter((e) => typeof e === "string"));
 }
 
@@ -117,21 +151,30 @@ export function backgroundCommands(ctx: HookContext, entries: readonly HookEntry
  */
 export async function runHooks(ctx: HookContext, entries: readonly HookEntry[], say: (line: string) => void, stopOnFailure: boolean, groups?: Set<number>): Promise<HookFailure | undefined> {
   if (entries.length === 0) return undefined;
-  const selected = selectEntries(ctx, entries, say);
+  const chosen = selectEntries(ctx, entries, say);
   // reason: a check that cannot tell whether it applies counts as failed, never as skipped (BR-2198)
-  if (!selected.ok) return { command: selected.entry, exit: -1, output: selected.message };
-  const commands = selected.commands;
+  if (!chosen.ok) return { command: chosen.entry, exit: -1, output: chosen.message };
+  const commands = chosen.commands;
   if (commands.length === 0) return undefined;
+  const patch = changePatch(ctx, commands, say);
   const prep = prepare(ctx, say);
   let first: HookFailure | undefined;
-  for (const command of commands) {
+  for (const { command, readsChange } of commands) {
+    const reused = readsChange && patch !== undefined ? passedOn(ctx.db, ctx.change!, command, patch) : undefined;
+    if (reused) {
+      // reason: the project declared this command reads only the change's own patch, which passed it before; canon does not check the declaration (D-189)
+      say(`hook ${ctx.event}: reused \`${command}\`: it passed at ${reused.ts} on this change's same patch (patch-id ${patch!.slice(0, 12)}), reads: change`);
+      ctx.db.event(ctx.actor, "hook.reuse", ctx.change, { event: ctx.event, command, patch_id: patch, passed_at: reused.ts, passed_event: reused.id, ...(ctx.preview ? { preview: true } : {}) });
+      continue;
+    }
     say(`hook ${ctx.event}: ${command}`);
     const proc = Bun.spawn(merged(command), { cwd: ctx.cwd, env: prep.env, stdout: "pipe", stderr: "pipe", stdin: "ignore", detached: groups !== undefined });
     groups?.add(proc.pid);
     const [out, errText, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     const output = `${out}${errText}`;
     if (output.trim() !== "") for (const line of tail(output).split("\n")) say(`  ${line}`);
-    ctx.db.event(ctx.actor, "hook.run", ctx.change, { event: ctx.event, command, exit, ...(ctx.preview ? { preview: true } : {}), ...prep.portNote });
+    const record = readsChange && patch !== undefined ? { reads: "change", patch_id: patch } : {};
+    ctx.db.event(ctx.actor, "hook.run", ctx.change, { event: ctx.event, command, exit, ...(ctx.preview ? { preview: true } : {}), ...record, ...prep.portNote });
     if (exit !== 0) {
       first ??= { command, exit, output: tail(output) };
       if (stopOnFailure) return first;
@@ -139,6 +182,27 @@ export async function runHooks(ctx: HookContext, entries: readonly HookEntry[], 
     }
   }
   return first;
+}
+
+/**
+ * The patch-id of the change's own patch when a command of this run reads only it (D-189): undefined, after a line saying
+ * why, when the run has no change, no CANON_BASE and CANON_HEAD, an empty patch or git fails; those commands then run as
+ * any other, never reused.
+ */
+function changePatch(ctx: HookContext, commands: readonly Selected[], say: (line: string) => void): string | undefined {
+  if (!commands.some((c) => c.readsChange)) return undefined;
+  const base = ctx.env["CANON_BASE"];
+  const head = ctx.env["CANON_HEAD"];
+  const why = (reason: string) => {
+    say(`hook ${ctx.event}: reads: change commands run without reuse: ${reason}`);
+    return undefined;
+  };
+  if (ctx.change === null) return why("this run is about no change");
+  if (!base || !head) return why("no CANON_BASE and CANON_HEAD to take the change's patch from");
+  const id = patchId(ctx.cwd, base, head);
+  if (!id.ok) return why(`the change's patch-id cannot be computed: ${id.message}`);
+  if (id.id === undefined) return why(`${base.slice(0, 9)}..${head.slice(0, 9)} changes nothing`);
+  return id.id;
 }
 
 /** The synchronous form of `runHooks` for the `after_start` and `after_stop` events, which never refuse. */

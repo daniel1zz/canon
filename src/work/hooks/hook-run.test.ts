@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { noPort } from "./ports.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { start } from "../session/session.ts";
 import { readConfig } from "../../invocation/config.ts";
@@ -165,6 +165,110 @@ describe("hooks entries with paths", () => {
     const failed = await runHooks(ctx, [{ run: ["touch with-paths"], paths: ["art"] }], quiet, true);
     expect(failed?.command).toContain("hooks.before_land entry 1");
     expect(existsSync(join(ctx.cwd, "with-paths"))).toBe(false);
+  });
+});
+
+describe("before_land entries that read only the change", () => {
+  const read = (yaml: string) => {
+    const root = project();
+    writeFileSync(join(root, "canon/config.yaml"), yaml);
+    return readConfig(root);
+  };
+
+  test("BR-2198: a before_land entry may be {run, reads: change|tree}, with or without paths; a command alone stays a command", () => {
+    const r = read('hooks:\n  before_land: [{run: "sh lint.sh", reads: change}, {run: [a, b], paths: [art/], reads: tree}, "sh test.sh"]\n');
+    expect(r.ok && r.value.hooks.before_land).toEqual([{ run: ["sh lint.sh"], reads: "change" }, { run: ["a", "b"], paths: ["art/"], reads: "tree" }, "sh test.sh"]);
+  });
+
+  test("BR-2198: reads other than change or tree, a mapping without run, or reads on another event is a config error, exit 2", () => {
+    const cases: [string, string][] = [
+      ["hooks:\n  before_land: [{run: x, reads: all}]\n", "`reads` must be `change`"],
+      ["hooks:\n  before_land: [{run: x, reads: [change]}]\n", "`reads` must be `change`"],
+      ["hooks:\n  before_land: [{reads: change}]\n", "missing `run`"],
+      ["hooks:\n  before_land: [{run: x, reads: change, when: y}]\n", "`when`"],
+      ["hooks:\n  after_land: [{run: x, paths: [art/], reads: change}]\n", "`reads` is only for `before_land`"],
+      ["hooks:\n  after_land: [{run: x, reads: change}]\n", "`hooks.after_land`"],
+      ["hooks:\n  after_start: [{run: x, reads: change}]\n", "`hooks.after_start`"],
+    ];
+    for (const [yaml, message] of cases) {
+      const root = project();
+      writeFileSync(join(root, "canon/config.yaml"), yaml);
+      const r = Bun.spawnSync(["bun", MAIN, "show", ["C", 1].join("-")], { cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+      expect([yaml, r.exitCode, r.stderr.toString().includes(message)]).toEqual([yaml, 2, true]);
+    }
+  });
+
+  /** A repo with one commit on top of its first; the before_land context for that commit's patch. */
+  function patched(text = "x\n"): HookContext {
+    const root = project();
+    const base = sh(root, "rev-parse", "HEAD");
+    writeFileSync(join(root, "a.txt"), text);
+    sh(root, "add", "-A");
+    sh(root, "commit", "-qm", "patch");
+    return { ...ctxFor(root, "before_land"), env: { CANON_BASE: base, CANON_HEAD: sh(root, "rev-parse", "HEAD") } };
+  }
+  /** Runs `entries` on `ctx`, which must pass, and returns the lines said; markers go under .git, outside every commit. */
+  async function runOn(ctx: HookContext, entries: Parameters<typeof runHooks>[1]) {
+    const lines: string[] = [];
+    expect(await runHooks(ctx, entries, (l) => lines.push(l), true)).toBeUndefined();
+    return lines;
+  }
+  const count = (ctx: HookContext, file: string) => (existsSync(join(ctx.cwd, ".git", file)) ? readFileSync(join(ctx.cwd, ".git", file), "utf8").trim().split("\n").length : 0);
+  const reuses = (ctx: HookContext) =>
+    ws(ctx.cwd).db.db.query<{ subject: string; detail: string }, []>("SELECT subject, detail FROM events WHERE kind = 'hook.reuse' ORDER BY id").all().map((e): Record<string, unknown> => ({ subject: e.subject, ...(JSON.parse(e.detail) as Record<string, unknown>) }));
+  const mark = (file: string) => `echo x >> "$CANON_WORKTREE/.git/${file}"`;
+
+  test("BR-2652: a reads: change command that passed is not run again on the same patch, rebased elsewhere: one line names it and when it passed, and a hook.reuse event is recorded", async () => {
+    const ctx = patched();
+    await runOn({ ...ctx, preview: true }, [{ run: [mark("lint")], reads: "change" }, mark("tree")]);
+    // the same patch on another base, as the turn or a batch sees it after the rebase
+    const head = ctx.env.CANON_HEAD!;
+    sh(ctx.cwd, "checkout", "-q", "-b", "elsewhere", ctx.env.CANON_BASE!);
+    writeFileSync(join(ctx.cwd, "other.txt"), "main moved\n");
+    sh(ctx.cwd, "add", "-A");
+    sh(ctx.cwd, "commit", "-qm", "main moved");
+    const below = sh(ctx.cwd, "rev-parse", "HEAD");
+    sh(ctx.cwd, "cherry-pick", head);
+    const rebased = { ...ctx, env: { CANON_BASE: below, CANON_HEAD: sh(ctx.cwd, "rev-parse", "HEAD") } };
+    const lines = await runOn(rebased, [{ run: [mark("lint")], reads: "change" }, mark("tree")]);
+    expect([count(ctx, "lint"), count(ctx, "tree")]).toEqual([1, 2]);
+    const passed = ws(ctx.cwd).db.db.query<{ ts: string }, []>("SELECT ts FROM events WHERE kind = 'hook.run' ORDER BY id LIMIT 1").get()!.ts;
+    const said = lines.filter((l) => l.includes("reused"));
+    expect(said).toHaveLength(1);
+    expect(said[0]!.startsWith(`hook before_land: reused \`${mark("lint")}\`: it passed at ${passed} on this change's same patch (patch-id `)).toBe(true);
+    expect(said[0]!.endsWith("), reads: change")).toBe(true);
+    expect(reuses(ctx)).toEqual([expect.objectContaining({ subject: "C-1", event: "before_land", command: mark("lint"), passed_at: passed })]);
+  });
+
+  test("BR-2652: a changed patch, a changed command or a failed run on the patch runs the command again", async () => {
+    const ctx = patched();
+    await runOn(ctx, [{ run: [mark("lint")], reads: "change" }]);
+    // a commit added to the change: a different patch
+    writeFileSync(join(ctx.cwd, "b.txt"), "more\n");
+    sh(ctx.cwd, "add", "-A");
+    sh(ctx.cwd, "commit", "-qm", "more");
+    const grown = { ...ctx, env: { ...ctx.env, CANON_HEAD: sh(ctx.cwd, "rev-parse", "HEAD") } };
+    await runOn(grown, [{ run: [mark("lint")], reads: "change" }]);
+    expect(count(ctx, "lint")).toBe(2);
+    // the same patch, the command edited
+    await runOn(grown, [{ run: [`${mark("lint")} # v2`], reads: "change" }]);
+    expect(count(ctx, "lint")).toBe(3);
+    // a failed run is no pass: the command runs again, and once it passed it is reused
+    const flaky = `${mark("flaky")}; test -e "$CANON_WORKTREE/.git/flaky-ok"`;
+    expect(await runHooks(grown, [{ run: [flaky], reads: "change" }], quiet, true)).toBeDefined();
+    writeFileSync(join(ctx.cwd, ".git", "flaky-ok"), "");
+    await runOn(grown, [{ run: [flaky], reads: "change" }]);
+    rmSync(join(ctx.cwd, ".git", "flaky-ok"));
+    await runOn(grown, [{ run: [flaky], reads: "change" }]);
+    expect(count(ctx, "flaky")).toBe(2);
+    expect(reuses(ctx).map((r) => r.command)).toEqual([flaky]);
+  });
+
+  test("BR-2652: a command alone, or reads: tree, runs every time on the same patch", async () => {
+    const ctx = patched();
+    for (let i = 0; i < 2; i++) await runOn(ctx, [mark("plain"), { run: [mark("tree")], reads: "tree" }]);
+    expect([count(ctx, "plain"), count(ctx, "tree")]).toEqual([2, 2]);
+    expect(reuses(ctx)).toEqual([]);
   });
 });
 
