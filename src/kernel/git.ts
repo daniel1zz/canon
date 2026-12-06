@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { err, ok, type Result } from "./result.ts";
 
@@ -32,9 +32,13 @@ const LFS_MISSING = /git-lfs: command not found|'git-lfs' was not found on your 
 export const LFS_HINT = "git-lfs is not installed, but this repository uses Git LFS (see .gitattributes): install it (macOS: brew install git-lfs; others: https://git-lfs.com), then run git lfs install";
 
 export function gitEnv(cwd: string, env: Readonly<Record<string, string>>, ...args: string[]): Result<string> {
+  const declared = checkoutEnvOf(cwd);
+  if (!declared.ok) return declared;
+  // reason: git commands canon runs in a worktree it made carry the project's declared `worktree.env` (BR-2702)
+  const all = declared.value === undefined ? env : { ...declared.value, ...env };
   let r;
   try {
-    r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", ...(Object.keys(env).length > 0 ? { env: { ...process.env, ...env } } : {}) });
+    r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", ...(Object.keys(all).length > 0 ? { env: { ...process.env, ...all } } : {}) });
   } catch (e) {
     const why = existsSync(cwd) ? (e instanceof Error ? e.message : String(e)) : `${cwd} does not exist`;
     return err("io", `git ${args.join(" ")}: ${why}`);
@@ -44,6 +48,48 @@ export function gitEnv(cwd: string, env: Readonly<Record<string, string>>, ...ar
     return err("io", `git ${args.join(" ")}: ${out}${LFS_MISSING.test(out) ? `\n${LFS_HINT}` : ""}`);
   }
   return ok(r.stdout.toString().trim());
+}
+
+/** The file in a linked worktree's own git directory holding the `worktree.env` it was checked out with (BR-2702). */
+const CHECKOUT_ENV_FILE = "canon-checkout-env.json";
+
+/** The own git directory of the linked worktree whose root is `top`, from its `.git` file; undefined for anything else. */
+function linkedGitDirOf(top: string): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(join(top, ".git"), "utf8");
+  } catch {
+    // reason: no .git file at `top` (a primary checkout's .git is a directory, a subdirectory has none): nothing declared here
+    return undefined;
+  }
+  const m = /^gitdir: (.+)$/m.exec(text);
+  if (!m) return undefined;
+  const gitdir = m[1]!.trim();
+  return isAbsolute(gitdir) ? gitdir : join(top, gitdir);
+}
+
+/**
+ * The environment the worktree whose root is `cwd` was checked out with, written by addDeclaredWorktree; undefined when
+ * it has none (BR-2702). A file canon cannot read back is an error, never an empty environment.
+ */
+function checkoutEnvOf(cwd: string): Result<Readonly<Record<string, string>> | undefined> {
+  const gitdir = linkedGitDirOf(cwd);
+  if (gitdir === undefined) return ok(undefined);
+  const file = join(gitdir, CHECKOUT_ENV_FILE);
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return ok(undefined);
+    return err("io", `cannot read ${file}: ${(e as Error).message}`);
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) || Object.values(parsed).some((v) => typeof v !== "string")) throw new Error("not a mapping of strings");
+    return ok(parsed as Record<string, string>);
+  } catch (e) {
+    return err("io", `cannot read ${file}: ${(e as Error).message}`);
+  }
 }
 
 const commonDirs = new Map<string, string | null>();
@@ -256,6 +302,97 @@ export function pruneWorktrees(cwd: string): Result<string> {
  */
 export function addWorktree(cwd: string, ...args: string[]): Result<string> {
   return lockedWorktreeChange(cwd, ["add", ...args]);
+}
+
+/**
+ * How a project wants the worktrees canon makes checked out (`worktree` in canon/config.yaml, BR-2702): a sparse checkout
+ * (only `include`, or everything but `exclude`) and the environment the checkout and later git commands run with.
+ */
+export interface WorktreeCheckout {
+  readonly sparse?: { readonly include: readonly string[] } | { readonly exclude: readonly string[] };
+  readonly env: Readonly<Record<string, string>>;
+}
+
+/** The `git sparse-checkout set` arguments of a declaration: cone mode for include, non-cone patterns for exclude (BR-2702). */
+export function sparseArgs(sparse: NonNullable<WorktreeCheckout["sparse"]>): string[] {
+  if ("include" in sparse) return ["--cone", ...sparse.include];
+  return ["--no-cone", "/*", ...sparse.exclude.map((d) => `!/${d}/`)];
+}
+
+/**
+ * Adds the worktree `dir` with `git worktree add <args>` (args name `dir`) checked out the way `checkout` declares
+ * (BR-2702): without a declaration this is exactly addWorktree. With `env` only, the add runs under it. With `sparse`, the
+ * worktree is added with --no-checkout, the sparse checkout is set, and HEAD is checked out under `env`. `env` is
+ * recorded in the worktree's own git directory so every later git command canon runs there carries it too.
+ * `hooks: false` populates with `git read-tree` so no checkout hook runs (BR-2014). A worktree whose checkout fails
+ * is removed again, so no half-made one is left.
+ */
+export function addDeclaredWorktree(cwd: string, checkout: WorktreeCheckout | undefined, dir: string, args: readonly string[], options: { readonly hooks?: boolean } = {}): Result<string> {
+  const hooks = options.hooks !== false;
+  if (checkout === undefined) {
+    if (hooks) return addWorktree(cwd, ...args);
+    const added = addWorktree(cwd, "--no-checkout", ...args);
+    if (!added.ok) return added;
+    return populate(cwd, dir, {}, false);
+  }
+  const { env, sparse } = checkout;
+  const deferred = sparse !== undefined || !hooks;
+  const locked = { ...env, [WORKTREE_LOCK_ENV]: "1" };
+  // reason: the first sparse-checkout set writes extensions.worktreeConfig to the shared .git/config; under the worktree
+  // lock two starts never race for config.lock (BR-2223)
+  let exists = false;
+  const added = withWorktreeLock(cwd, "change", (): Result<string> => {
+    const made = gitEnv(cwd, locked, "worktree", "add", ...(deferred ? ["--no-checkout"] : []), ...args);
+    if (!made.ok) return made;
+    exists = true;
+    if (Object.keys(env).length > 0) {
+      const gitdir = linkedGitDirOf(dir);
+      if (gitdir === undefined) return err("io", `${dir} has no .git file after git worktree add`);
+      try {
+        writeFileSync(join(gitdir, CHECKOUT_ENV_FILE), JSON.stringify(env));
+      } catch (e) {
+        return err("io", `cannot record the checkout environment of ${dir}: ${(e as Error).message}`);
+      }
+    }
+    if (sparse !== undefined) {
+      const set = gitEnv(dir, locked, "sparse-checkout", "set", ...sparseArgs(sparse));
+      if (!set.ok) return set;
+    }
+    return made;
+  });
+  const made = added.ok ? added.value : added;
+  // reason: only a worktree this call added is removed again; a failed add may have met a directory that was already there
+  if (!made.ok) return exists ? undone(cwd, dir, made.error.message) : made;
+  return deferred ? populate(cwd, dir, env, hooks) : made;
+}
+
+/** Checks HEAD out into the --no-checkout worktree `dir`; `read-tree` when no checkout hook may run (BR-2014). */
+function populate(cwd: string, dir: string, env: Readonly<Record<string, string>>, hooks: boolean): Result<string> {
+  const r = hooks ? gitEnv(dir, env, "checkout", "-q") : gitEnv(dir, env, "read-tree", "--reset", "-u", "HEAD");
+  return r.ok ? r : undone(cwd, dir, r.error.message);
+}
+
+function undone(cwd: string, dir: string, message: string): Result<string> {
+  removeWorktree(cwd, "--force", dir);
+  rmSync(dir, { recursive: true, force: true });
+  return err("io", message);
+}
+
+/**
+ * The line saying the worktree `dir` is a sparse checkout, read from git: which directories it has or lacks, so an agent
+ * knows some are not there (BR-2702). Undefined when it is a full checkout.
+ */
+export function sparseLine(dir: string): string | undefined {
+  const on = git(dir, "config", "--bool", "core.sparseCheckout");
+  if (!on.ok || on.value !== "true") return undefined;
+  const list = git(dir, "sparse-checkout", "list");
+  if (!list.ok) return `sparse checkout: ${list.error.message.split("\n")[0]}`;
+  const patterns = list.value.split("\n").filter((l) => l !== "");
+  const cone = git(dir, "config", "--bool", "core.sparseCheckoutCone");
+  if (cone.ok && cone.value === "true") return `sparse checkout: only ${patterns.join(", ")} and the files at the top are checked out; other directories are not in this worktree`;
+  const excluded = patterns.flatMap((p) => (/^!\/(.+)\/$/.exec(p)?.slice(1, 2) ?? []));
+  if (patterns[0] === "/*" && excluded.length === patterns.length - 1) return `sparse checkout: ${excluded.join(", ")} not checked out; everything else is`;
+  return `sparse checkout: patterns ${patterns.join(" ")}`;
 }
 
 /** `git worktree remove <args>` under the exclusive worktree lock: removing deletes a registration file by file (BR-2223, D-33). */

@@ -1,12 +1,65 @@
 import { resolve } from "node:path";
 import { err, ok } from "../../kernel/result.ts";
-import { configKey, HOUR, optionalString, positiveNumber, positiveValue, stringValue, TUNABLE, optional } from "../../invocation/key.ts";
+import { configKey, HOUR, optionalString, positiveNumber, positiveValue, REL_DIR, relPath, stringValue, TUNABLE, optional } from "../../invocation/key.ts";
+import type { Result } from "../../kernel/result.ts";
+import type { WorktreeCheckout } from "../../kernel/git.ts";
 
 /** Build output, dependency and cache directories of common toolchains: rebuilt by `setup` or a build, never hand-made. */
 export const DEFAULT_REGENERABLE: readonly string[] = [
   "node_modules", "dist", "build", "out", "coverage", ".next", ".nuxt", ".turbo", ".cache", ".parcel-cache",
   "target", "__pycache__", ".pytest_cache", ".mypy_cache", ".venv", "venv", ".gradle", "*.pyc", ".DS_Store",
 ];
+
+/** An environment variable name `worktree.env` may set (BR-2702). */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** One directory list of `worktree.sparse` (BR-2702). */
+function dirList(name: string, v: unknown): Result<readonly string[]> {
+  if (!Array.isArray(v) || v.length === 0) return err("invalid", `\`${name}\` must be a non-empty list of repository-relative directories`);
+  for (const d of v) {
+    if (typeof d !== "string" || !REL_DIR.test(d)) return err("invalid", `\`${name}\` must list repository-relative directories (no leading /, no . or .. segment, no trailing /), got ${JSON.stringify(d)}`);
+  }
+  return ok(v as string[]);
+}
+
+/** `worktree` of canon/config.yaml: a sparse checkout declaration and a checkout environment (BR-2702). */
+function readWorktreeCheckout(v: unknown): Result<WorktreeCheckout | undefined> {
+  if (v === null) return ok(undefined);
+  if (!isMapping(v)) return err("invalid", "`worktree` must be a mapping of sparse and env");
+  for (const k of Object.keys(v)) if (k !== "sparse" && k !== "env") return err("invalid", `unknown entry \`worktree.${k}\` (known: sparse, env)`);
+  let sparse: WorktreeCheckout["sparse"];
+  if (v["sparse"] !== undefined && v["sparse"] !== null) {
+    const s = v["sparse"];
+    if (!isMapping(s)) return err("invalid", "`worktree.sparse` must be a mapping with `include` or `exclude`");
+    const keys = Object.keys(s);
+    if (keys.length !== 1 || (keys[0] !== "include" && keys[0] !== "exclude")) return err("invalid", "`worktree.sparse` must have exactly one of `include` and `exclude`");
+    const which = keys[0];
+    const dirs = dirList(`worktree.sparse.${which}`, s[which]);
+    if (!dirs.ok) return dirs;
+    // reason: canon reads and writes canon/ in every worktree it makes (change files, the corpus, config), so it is never left out (BR-2702)
+    if (which === "include" && !dirs.value.includes("canon")) return err("invalid", "`worktree.sparse.include` must list `canon`: canon reads and writes canon/ in every worktree");
+    if (which === "exclude") {
+      const bad = dirs.value.find((d) => d === "canon" || d.startsWith("canon/"));
+      if (bad !== undefined) return err("invalid", `\`worktree.sparse.exclude\` cannot leave out ${bad}: canon reads and writes canon/ in every worktree`);
+    }
+    sparse = which === "include" ? { include: dirs.value } : { exclude: dirs.value };
+  }
+  const env: Record<string, string> = {};
+  if (v["env"] !== undefined && v["env"] !== null) {
+    const e = v["env"];
+    if (!isMapping(e)) return err("invalid", "`worktree.env` must be a mapping of variable names to strings");
+    for (const [name, value] of Object.entries(e)) {
+      if (!ENV_NAME.test(name)) return err("invalid", `\`worktree.env\` has an invalid variable name ${JSON.stringify(name)}`);
+      if (typeof value !== "string") return err("invalid", `\`worktree.env.${name}\` must be a string (quote numbers: "1")`);
+      env[name] = value;
+    }
+  }
+  // reason: a declaration that asks for nothing checks out exactly as no declaration does (BR-2702)
+  if (sparse === undefined && Object.keys(env).length === 0) return ok(undefined);
+  return ok(sparse === undefined ? { env } : { sparse, env });
+}
 
 /** canon/config.yaml keys of change worktrees (C-135). */
 export const sessionKeys = {
@@ -36,6 +89,32 @@ export const sessionKeys = {
     },
     listed: 120,
     checked: 50,
+  }),
+  worktree: configKey<WorktreeCheckout | undefined>({
+    key: "worktree",
+    doc: "How every worktree canon makes is checked out (BR-2702): `sparse` is `include: [dirs]` (cone mode: only these directories plus the files at the top; must list `canon`) or `exclude: [dirs]` (everything but these; never `canon` or a directory under it); `env` is a mapping of environment variables the checkout and every later git command canon runs in that worktree carry, e.g. `GIT_LFS_SKIP_SMUDGE: \"1\"`. Floor and selected tests run in these worktrees too, so they cannot read excluded directories. Unset: full checkouts, no extra environment.",
+    default: undefined,
+    schema: {
+      type: ["object", "null"],
+      additionalProperties: false,
+      properties: {
+        sparse: {
+          type: "object",
+          oneOf: [
+            { additionalProperties: false, required: ["include"], properties: { include: { type: "array", minItems: 1, items: relPath } } },
+            { additionalProperties: false, required: ["exclude"], properties: { exclude: { type: "array", minItems: 1, items: relPath } } },
+          ],
+        },
+        env: { type: "object", propertyNames: { pattern: ENV_NAME.source }, additionalProperties: { type: "string" } },
+      },
+    },
+    read: readWorktreeCheckout,
+    flow: {
+      steps: ["start.worktree"],
+      role: optional("不写：worktree 是完整检出，检出时不加环境变量"),
+    },
+    listed: 125,
+    checked: 55,
   }),
   regenerable: configKey<readonly string[]>({
     key: "regenerable",

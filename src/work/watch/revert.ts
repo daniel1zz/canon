@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, writeSync } from "node:f
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { readConfig, type Config } from "../../invocation/config.ts";
-import { addWorktree, git, listWorktreesLocked, pruneWorktrees, removeWorktree } from "../../kernel/git.ts";
+import { addDeclaredWorktree, git, listWorktreesLocked, pruneWorktrees, removeWorktree } from "../../kernel/git.ts";
 import { touchedClasses } from "../../knowledge/check/design-basis/design-basis.ts";
 import { floorWithReport } from "../land/checks/floor.ts";
 import { REPORT_PLACEHOLDER } from "../verify/report.ts";
@@ -82,7 +82,7 @@ export function cleanRevertWorktrees(ws: Workspace, say: Say): void {
 async function atCommit<T>(ws: Workspace, sha: string, use: (dir: string) => Promise<T>): Promise<T> {
   const dir = join(dirname(ws.db.db.filename), `revert-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   pruneWorktrees(ws.primary);
-  const added = addWorktree(ws.primary, "-q", "--detach", dir, sha);
+  const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, sha]);
   if (!added.ok) throw new Error(`cannot create a worktree at ${sha.slice(0, 9)}: ${added.error.message}`);
   try {
     return await use(dir);

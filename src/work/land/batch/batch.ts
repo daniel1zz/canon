@@ -6,7 +6,7 @@ import { criticalityDetail, type Criticality } from "../../../knowledge/accept/c
 import { readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readWorkConfig, type Say, type Workspace } from "../../workspace.ts";
-import { addWorktree, type BranchMoveFailure, git, isClean, moveBranch, pruneWorktrees, removeWorktree } from "../../../kernel/git.ts";
+import { addDeclaredWorktree, type BranchMoveFailure, git, isClean, moveBranch, pruneWorktrees, removeWorktree } from "../../../kernel/git.ts";
 import { forkPoint } from "./fork-point.ts";
 import { isGone } from "../../claims/liveness.ts";
 import { runFloor, floorSkip } from "../checks/floor.ts";
@@ -169,7 +169,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
   const dir = batchDir(ws, t.entry);
   for (const d of batchDirs(ws, t.entry)) rmSync(d, { recursive: true, force: true });
   pruneWorktrees(ws.primary);
-  const added = addWorktree(ws.primary, "-q", "--detach", dir, t.head);
+  const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, t.head]);
   if (!added.ok) {
     sendBack(members, "batch-failed");
     end("alone", "no-worktree");
@@ -241,7 +241,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     // reason: with one at a time nothing else uses the batch worktree while the chain is stacked, so no other is made (D-188)
     const chainDir = width > 1 ? `${dir}-chain` : dir;
     if (chainDir !== dir) {
-      const made = addWorktree(ws.primary, "-q", "--detach", chainDir, t.head);
+      const made = addDeclaredWorktree(ws.primary, ws.config.worktree, chainDir, ["-q", "--detach", chainDir, t.head]);
       if (!made.ok) return giveUp(`could not create a worktree to stack the batch in (${made.error.message.split("\n")[0]})`, "no-worktree");
     }
     type Member = (typeof members)[number];
@@ -318,7 +318,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         done: (async (): Promise<Verdict> => {
           try {
             if (!taken.ready) {
-              const made = addWorktree(ws.primary, "-q", "--detach", taken.dir, l.head);
+              const made = addDeclaredWorktree(ws.primary, ws.config.worktree, taken.dir, ["-q", "--detach", taken.dir, l.head]);
               if (!made.ok) return { kind: "give-up", why: `could not create a worktree to test in (${made.error.message.split("\n")[0]})`, reason: "no-worktree" };
               // reason: setup runs in every batch worktree, and fails the batch there as in the first one (BR-2173, D-188)
               const code = await runSetup(taken.dir);

@@ -8,7 +8,7 @@ import { logFile, runHooks } from "../hooks/hooks.ts";
 import { noPort } from "../hooks/ports.ts";
 import { nowMs } from "../../kernel/clock.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
-import { addWorktree, git, pruneWorktrees, removeWorktree } from "../../kernel/git.ts";
+import { addDeclaredWorktree, git, pruneWorktrees, removeWorktree } from "../../kernel/git.ts";
 import { isGone, selfProcess, type Proc } from "../claims/liveness.ts";
 import type { FloorTiming } from "./config-keys.ts";
 import { plan, untestedLine } from "./batch.ts";
@@ -341,7 +341,7 @@ async function testCommit(ws: Workspace, say: Say, sha: string): Promise<Result<
   const log = logFile(ws.db, `watch-${sha.slice(0, 12)}.log`);
   rmSync(dir, { recursive: true, force: true });
   pruneWorktrees(ws.primary);
-  const added = addWorktree(ws.primary, "-q", "--detach", dir, sha);
+  const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, sha]);
   if (!added.ok) return err("io", `cannot create the worktree to test ${sha.slice(0, 9)} in: ${added.error.message}`);
   try {
     say(`floor watch: testing ${ws.config.main} ${sha.slice(0, 9)} (log: ${log})`);

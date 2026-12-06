@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { addWorktree, git, pruneWorktrees, removeWorktree } from "../../../kernel/git.ts";
+import { addDeclaredWorktree, pruneWorktrees, removeWorktree } from "../../../kernel/git.ts";
 import { err, ok, type Result } from "../../../kernel/result.ts";
 import type { Workspace } from "../../workspace.ts";
 import type { Running } from "../outcome.ts";
@@ -37,21 +37,14 @@ export function reviewTree(ws: Workspace, running: Running, rev: string, options
       mkdirSync(dirname(next), { recursive: true });
       pruneWorktrees(ws.primary);
       // reason: --detach, so no branch is checked out and main's guard on its branch is never touched (BR-2125)
-      const added = addWorktree(ws.primary, "-q", "--detach", ...(options.checkoutHooks === false ? ["--no-checkout"] : []), next, rev);
+      // reason: document preflight must not execute checkout hooks before the real rebase (BR-2014); the checkout follows `worktree` (BR-2702)
+      const added = addDeclaredWorktree(ws.primary, ws.config.worktree, next, ["-q", "--detach", next, rev], { hooks: options.checkoutHooks !== false });
       if (!added.ok) {
         removeReviewTree(ws, next);
         running.reviewTree = undefined;
         return err("io", `a temporary worktree at ${rev.slice(0, 9)} to run the review in could not be created: ${added.error.message.split("\n")[0]}`);
       }
       dir = next;
-      if (options.checkoutHooks === false) {
-        // reason: document preflight must not execute checkout hooks before the real rebase (BR-2014).
-        const populated = git(next, "read-tree", "--reset", "-u", "HEAD");
-        if (!populated.ok) {
-          this.release();
-          return populated;
-        }
-      }
       return ok(next);
     },
     release() {

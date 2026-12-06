@@ -202,6 +202,29 @@ describe("a batch verifies its members at once (D-188)", () => {
   }, TIMED);
 });
 
+describe("batch worktrees follow the project's worktree declaration", () => {
+  test("BR-2702 BR-2172: with `worktree.sparse.exclude: [frames]` the batch, chain and member worktrees are sparse: frames/ is missing there, the rest is checked out", async () => {
+    const root = project();
+    const dir = join(root, "..", `${root.split("/").pop()}-sparse`);
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(root, "frames"), { recursive: true });
+    writeFileSync(join(root, "frames/f1.png"), "frame\n");
+    const log = join(dir, "log");
+    writeFileSync(join(dir, "step.sh"), `echo "$PWD $(test -e frames && echo frames || echo no-frames) $(test -e app.txt && echo app || echo no-app) $(git status --porcelain | wc -l | tr -d ' ')" >> ${log}\n`);
+    writeFileSync(join(root, "canon/config.yaml"), readFileSync(join(root, "canon/config.yaml"), "utf8") + `land_batch_max: all\nworktree:\n  sparse:\n    exclude: [frames]\nhooks:\n  before_land: sh ${join(dir, "step.sh")}\n`);
+    sh(root, "add", "-A");
+    sh(root, "commit", "-qm", "config");
+    const [a, m1, m2] = changes(root, ["a", "m1", "m2"]);
+    const run = await landTogether(root, [a!.worktree, m1!.worktree, m2!.worktree]);
+    const out = (await run.done) as { kind: string }[];
+    expect(out.map((o) => o.kind)).toEqual(["landed", "landed", "landed"]);
+    const inBatch = readFileSync(log, "utf8").trim().split("\n").map((l) => l.split(" ")).filter((f) => f[0]!.includes("/batch/"));
+    expect(new Set(inBatch.map((f) => f[0])).size).toBeGreaterThanOrEqual(2); // member worktrees of their own
+    expect(inBatch.map((f) => f.slice(1))).toEqual(inBatch.map(() => ["no-frames", "app", "0"]));
+    expect(existsSync(join(root, "frames/f1.png"))).toBe(true);
+  }, TIMED);
+});
+
 describe("how many members a batch verifies at once (D-188)", () => {
   test("BR-2172: the room under the load gate's limit as the machine reads now, no more than the members; at least one", () => {
     const config = { heavyMaxLoadPerCpu: 2 };

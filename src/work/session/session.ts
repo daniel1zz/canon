@@ -23,7 +23,7 @@ import type { ChangeLinks } from "../../knowledge/changes/links.ts";
 import { createDoc, highestNumber } from "../../knowledge/documents/write.ts";
 import { worktreesDirOf } from "./config-keys.ts";
 import { noPort, portFor, type PortLookup } from "../hooks/ports.ts";
-import { firstCommitStep, mainIsUnborn, addWorktree, git, ignoredPaths, isClean, listWorktreesLocked, removeWorktree, unregenerable, type WorktreeInfo } from "../../kernel/git.ts";
+import { firstCommitStep, mainIsUnborn, addDeclaredWorktree, git, ignoredPaths, isClean, listWorktreesLocked, removeWorktree, unregenerable, sparseLine, type WorktreeInfo } from "../../kernel/git.ts";
 import { GENERATED_DIR } from "../../invocation/reference/reference.ts";
 import { processesIn, type Occupant } from "../../kernel/process.ts";
 import { isWorker } from "../delegation/worker.ts";
@@ -256,8 +256,9 @@ function startWorkspace(ws: Workspace, input: { subject: string; branch: string;
     hasBranch = git(ws.primary, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).ok;
     // reason: BR-2132 — branch from the local main, never a remote-tracking ref, and with --no-track: either way git
     // would write upstream config (branch.autoSetupMerge=always tracks a local start point too, issue #27) and lock .git/config.
-    // reason: BR-2223 — addWorktree, not plain git: concurrent adds read each other's half-made .git/worktrees/<id> (issue #32).
-    const add = hasBranch ? addWorktree(ws.primary, path, branch) : addWorktree(ws.primary, "--no-track", "-b", branch, path, main);
+    // reason: BR-2223 — addDeclaredWorktree takes the worktree lock: concurrent adds read each other's half-made .git/worktrees/<id> (issue #32).
+    // It checks out the way the project's `worktree` declares (BR-2702).
+    const add = addDeclaredWorktree(ws.primary, ws.config.worktree, path, hasBranch ? [path, branch] : ["--no-track", "-b", branch, path, main]);
     if (!add.ok) {
       releaseClaim(ws.db, changeId, ws.actor);
       ws.db.event(ws.actor, "start.refuse", changeId, { reason: "worktree", error: add.error.message });
@@ -301,6 +302,9 @@ function startWorkspace(ws: Workspace, input: { subject: string; branch: string;
   }
   ws.db.event(ws.actor, "start.ok", changeId, { created, setup: created && ws.config.setup !== undefined, ...(designer.value ? { worker_profile: recordedProfile(ws.db, ws.actor) } : {}) });
   say(`${changeId} → ${path} (branch ${branch})`);
+  // reason: an agent must know some directories are not in a sparse worktree (BR-2702)
+  const sparse = sparseLine(path);
+  if (sparse !== undefined) say(sparse);
   noticeOverlaps(ws, path, changeId, "start", say);
   // Where the other changes in flight work, so the session sees it before it has changed anything to compare (BR-2394).
   const flying = inFlight(ws, path);

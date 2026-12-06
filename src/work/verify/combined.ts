@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { err, ok, type Result } from "../../kernel/result.ts";
-import { addWorktree, git, isClean, pruneWorktrees, removeWorktree } from "../../kernel/git.ts";
+import { addDeclaredWorktree, git, isClean, pruneWorktrees, removeWorktree } from "../../kernel/git.ts";
 import { forkPoint } from "../land/batch/fork-point.ts";
 import { claims } from "../claims/claims.ts";
 import { readCorpus } from "../../knowledge/documents/read.ts";
@@ -261,7 +261,7 @@ async function runCombined(ws: Workspace, all: readonly Selected[], say: (line: 
       }
     }
     pruneWorktrees(ws.primary);
-    const added = addWorktree(ws.primary, "-q", "--detach", dir, mainHead.value);
+    const added = addDeclaredWorktree(ws.primary, ws.config.worktree, dir, ["-q", "--detach", dir, mainHead.value]);
     if (!added.ok) return err("io", `cannot create the worktree to test the changes together in: ${added.error.message.split("\n")[0]}`);
     say(`canon work test --changes: ${all.map((m) => m.id).join(", ")} on ${main} at ${mainHead.value.slice(0, 9)}, in ${dir}`);
     for (const m of all) {
