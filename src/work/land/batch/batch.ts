@@ -3,7 +3,7 @@ import { runLandingTests, tail } from "../checks/merged-tests.ts";
 import { testFilesFor } from "../../../knowledge/check/tests.ts";
 import { redMainPause, treeFacts } from "../red-main-pause.ts";
 import { criticalityDetail, type Criticality } from "../../../knowledge/accept/criticality.ts";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readWorkConfig, type Say, type Workspace } from "../../workspace.ts";
 import { addWorktree, type BranchMoveFailure, git, isClean, moveBranch, pruneWorktrees, removeWorktree } from "../../../kernel/git.ts";
@@ -23,9 +23,43 @@ import { runLanes } from "../lane-tests.ts";
 import { throughGate, type GateBatch } from "../gate.ts";
 import { ensureWatcher } from "../../watch/watch.ts";
 import { groupMates, leaveOnLanding } from "./groups.ts";
+import { machineLoad } from "../../verify/load-gate.ts";
+import type { Machine } from "../../session/load.ts";
+import type { Config } from "../../../invocation/config.ts";
 
 /** The temporary worktree a batch led by queue entry `entry` is tested in. */
 export const batchDir = (ws: Workspace, entry: number) => join(dirname(ws.db.db.filename), "batch", String(entry));
+
+/** Every worktree of the batch led by `entry`: `batchDir` and, beside it, the chain and member worktrees of a parallel batch (D-188). */
+export function batchDirs(ws: Workspace, entry: number): string[] {
+  const dir = batchDir(ws, entry);
+  const parent = dirname(dir);
+  let names: string[];
+  try {
+    names = readdirSync(parent);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw e;
+  }
+  return names.filter((n) => n === String(entry) || n.startsWith(`${entry}-`)).map((n) => join(parent, n));
+}
+
+/** Removes every worktree of the batch led by `entry` (BR-2099, BR-2172). */
+export function removeBatchWorktrees(ws: Workspace, entry: number): void {
+  for (const d of batchDirs(ws, entry)) removeWorktree(ws.primary, "--force", d);
+}
+
+/**
+ * How many members a batch verifies at once, read from the machine when the batch starts, never a fixed number (D-188):
+ * the heavy steps the load gate's limit still has room for (`heavy_max_load_per_cpu` × CPUs less the 5-minute load, as
+ * the gate reads it, BR-2630, BR-2665), no more than the members; at least 1, so a full machine verifies one at a time.
+ * An unmeasured load limits nothing, as it lets a heavy step go at the load gate.
+ */
+export function batchWidth(config: Pick<Config, "heavyMaxLoadPerCpu">, members: number, machine: Machine | undefined): number {
+  // reason: members' steps are mostly checks, not full test runs, so full_test_slots does not cap them; a full run a step starts takes its slot itself (BR-2576, D-188)
+  const room = machine ? Math.floor(config.heavyMaxLoadPerCpu * machine.cpus - machine.load5) : members;
+  return Math.max(1, Math.min(members, room));
+}
 
 
 /** One change in a batch: its queue entry, and the chain commit below it (`base`) and its own top commit (`head`). */
@@ -132,7 +166,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
 
   ws.db.event(ws.actor, "batch.start", t.subject, { entry: t.entry, members: members.map((m) => ({ entry: m.id, change: m.subject })) });
   const dir = batchDir(ws, t.entry);
-  rmSync(dir, { recursive: true, force: true });
+  for (const d of batchDirs(ws, t.entry)) rmSync(d, { recursive: true, force: true });
   pruneWorktrees(ws.primary);
   const added = addWorktree(ws.primary, "-q", "--detach", dir, t.head);
   if (!added.ok) {
@@ -151,17 +185,21 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       say(`batch: ${why.split("\n")[0]}; ${names(members)} go back to the queue, and ${t.subject ?? "this landing"} goes on alone`);
       return undefined;
     };
-    if (ws.config.setup) {
+    /** Runs `setup` in a batch worktree; its exit code, 0 when there is none. */
+    const runSetup = async (cwd: string): Promise<number> => {
+      if (!ws.config.setup) return 0;
       // reason: run without blocking, so the heartbeat timer and the signal handler keep running through a slow setup (BR-2049, BR-2099, issue #60).
       // reason: the batch worktree belongs to no single change, so its setup gets no port, not the one canon was run with (BR-2267, D-48).
       // reason: in a process group of its own, so a signal to the landing stops setup's children too (BR-2099, #262)
-      const setup = Bun.spawn(["sh", "-c", ws.config.setup], { cwd: dir, env: { ...(process.env as Record<string, string>), CANON_PORT: "" }, stdout: "ignore", stderr: "ignore", detached: true });
+      const setup = Bun.spawn(["sh", "-c", ws.config.setup], { cwd, env: { ...(process.env as Record<string, string>), CANON_PORT: "" }, stdout: "ignore", stderr: "ignore", detached: true });
       const groups = landingGroups(t.running);
       groups.add(setup.pid);
       const code = await setup.exited;
       forgetEnded(groups);
-      if (code !== 0) return giveUp(`setup exited ${code} in the batch worktree`, "setup");
-    }
+      return code;
+    };
+    const setupCode = await runSetup(dir);
+    if (setupCode !== 0) return giveUp(`setup exited ${setupCode} in the batch worktree`, "setup");
 
     // Who queued each entry and at which delegation epoch (BR-2501); the leader is this lander.
     // reason: each member is judged by its own lander's recorded profile and main's design_profiles as they are now (BR-2633); a list main cannot read already refused the leader
@@ -172,21 +210,22 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     };
     const notes = new Map<number, Steps>();
     const prefixSelections = new Map<number, Set<string>>();
-    const check = async (l: Link): Promise<Steps> => {
-      const co = git(dir, "checkout", "-q", "--detach", l.head);
+    /** One change's own steps on its link of the chain, checked out in the batch worktree `wt`. */
+    const check = async (l: Link, wt: string, out: Say): Promise<Steps> => {
+      const co = git(wt, "checkout", "-q", "--detach", l.head);
       if (!co.ok) return { ok: false, reason: "environment", message: `checkout of ${l.head.slice(0, 9)} failed: ${co.error.message}` };
       if (l.entry !== t.entry) {
-        const pause = redMainPause(ws, dir, ws.config.main, l.subject, l.base, l.head, laned?.held);
+        const pause = redMainPause(ws, wt, ws.config.main, l.subject, l.base, l.head, laned?.held);
         if (pause?.kind === "wait") return { ok: false, reason: "red-main", message: pause.message };
       }
       // reason: the whole batch moves main at once, so every member is compared with main, not the member before it (BR-2248)
       const selection = t.crossBatch ? new Set<string>() : undefined;
       if (selection) prefixSelections.set(l.entry, selection);
-      return verifyChange(ws, opts, say, { wt: dir, base: l.base, main: t.base, head: l.head, before: l.before, subject: l.subject, branch: l.branch, running: t.running, worktree: l.worktree }, selection);
+      return verifyChange(ws, opts, out, { wt, base: l.base, main: t.base, head: l.head, before: l.before, subject: l.subject, branch: l.branch, running: t.running, worktree: l.worktree }, selection);
     };
     // The leader's own steps first: they are exactly what it would get landing alone (BR-2173).
     const leader: Link = { entry: t.entry, subject: t.subject, worktree: ws.root, branch: t.branch, joined: t.head, before: t.before, base: t.base, head: t.head };
-    const own = await check(leader);
+    const own = await check(leader, dir, say);
     if (!own.ok) {
       sendBack(members, "leader-refused");
       end("refused", own.reason);
@@ -195,50 +234,155 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     }
     notes.set(t.entry, own);
     const links: Link[] = [leader];
-    for (let i = 0; i < members.length; i++) {
-      const m = members[i]!;
-      const prev = links[links.length - 1]!.head;
-      const from = git(ws.primary, "merge-base", t.base, m.joined);
-      const co = git(dir, "checkout", "-q", "--detach", prev);
-      const reb = !co.ok ? co : from.ok ? git(dir, "rebase", "-q", "--onto", prev, from.value, m.joined) : from;
-      const top = reb.ok ? git(dir, "rev-parse", "HEAD") : reb;
-      if (!top.ok) {
-        // reason: a change that conflicts with the ones ahead of it in the batch is not judged here; it waits for its own turn (BR-2172).
-        if (rebaseInProgress(dir)) git(dir, "rebase", "--abort");
-        say(`batch: ${name(m)} does not rebase onto the batch; it goes back to the queue`);
-        sendBack([m], "rebase");
-        continue;
-      }
-      const link: Link = { entry: m.id, subject: m.subject, worktree: m.worktree, branch: m.branch, joined: m.joined, before: m.joined, base: prev, head: top.value };
-      // reason: each member is checked as its own lander's landing against its own delegation, attached to the chain
-      // before it, never as the leader's (BR-2501); it goes back and is refused on its own turn.
-      const delegated = workerLandingRefusal(ws, lander(link), { base: prev, head: top.value, main: t.base });
-      if (delegated) {
-        say(`batch: ${name(m)} was refused in the batch (delegation); it goes back to the queue, the others go on\n${delegated}`);
-        sendBack([m], "steps", { step: "delegation" });
-        continue;
-      }
-      if (laned) {
-        // reason: a member's lanes are worked out again on the chain, as a landing's are on its rebased tree (BR-2674); one
-        // occupying other lanes than the leader would land without its own lanes' commands, so it waits for its own turn (BR-2678)
-        const occupied = classify(dir, laned.config, ws.config, prev, top.value);
-        const now = occupied.ok ? laneNames(laned.config, occupied.value) : undefined;
-        if (now === undefined || now.length !== laned.held.length || !now.every((l) => laned.held.includes(l))) {
-          say(`batch: ${name(m)} ${now === undefined ? `: its lanes on the chain could not be worked out (${occupied.ok ? "" : occupied.error.message})` : `occupies ${now.length > 0 ? now.join(", ") : "no lane"} on the chain, not ${laned.held.join(", ")}`}; it goes back to the queue`);
-          sendBack([m], "lanes-differ", now === undefined ? {} : { lanes: now });
+    // reason: the members are verified at once on a speculative chain, each in a batch worktree of its own, as many at a
+    // time as the load gate's limit has room for now (D-188, BR-2172, BR-2630)
+    const width = batchWidth(ws.config, members.length, machineLoad.read());
+    // reason: with one at a time nothing else uses the batch worktree while the chain is stacked, so no other is made (D-188)
+    const chainDir = width > 1 ? `${dir}-chain` : dir;
+    if (chainDir !== dir) {
+      const made = addWorktree(ws.primary, "-q", "--detach", chainDir, t.head);
+      if (!made.ok) return giveUp(`could not create a worktree to stack the batch in (${made.error.message.split("\n")[0]})`, "no-worktree");
+    }
+    type Member = (typeof members)[number];
+    /** A member as the chain stands now: its link, or why it leaves the batch without its steps being run. */
+    type Planned = { readonly at: number; readonly m: Member } & ({ readonly link: Link } | { readonly drop: { readonly reason: DropReason; readonly message: string; readonly extra: Record<string, unknown> } });
+    /**
+     * Rebases the members from index `from` on one after another onto `prev` in the chain worktree, taking out those that
+     * do not rebase, whose delegation refuses them or whose lanes differ (BR-2172, BR-2501, BR-2678), as the serial loop
+     * did before their steps. Only git work: what it says is said when each member's turn on the chain comes.
+     */
+    const stack = (from: number, prev: string): Planned[] => {
+      const out: Planned[] = [];
+      for (let at = from; at < members.length; at++) {
+        const m = members[at]!;
+        const base = git(ws.primary, "merge-base", t.base, m.joined);
+        const co = git(chainDir, "checkout", "-q", "--detach", prev);
+        const reb = !co.ok ? co : base.ok ? git(chainDir, "rebase", "-q", "--onto", prev, base.value, m.joined) : base;
+        const top = reb.ok ? git(chainDir, "rev-parse", "HEAD") : reb;
+        if (!top.ok) {
+          // reason: a change that conflicts with the ones ahead of it in the batch is not judged here; it waits for its own turn (BR-2172).
+          if (rebaseInProgress(chainDir)) git(chainDir, "rebase", "--abort");
+          out.push({ at, m, drop: { reason: "rebase", message: `batch: ${name(m)} does not rebase onto the batch; it goes back to the queue`, extra: {} } });
           continue;
         }
+        const link: Link = { entry: m.id, subject: m.subject, worktree: m.worktree, branch: m.branch, joined: m.joined, before: m.joined, base: prev, head: top.value };
+        // reason: each member is checked as its own lander's landing against its own delegation, attached to the chain
+        // before it, never as the leader's (BR-2501); it goes back and is refused on its own turn.
+        const delegated = workerLandingRefusal(ws, lander(link), { base: prev, head: top.value, main: t.base });
+        if (delegated) {
+          out.push({ at, m, drop: { reason: "steps", message: `batch: ${name(m)} was refused in the batch (delegation); it goes back to the queue, the others go on\n${delegated}`, extra: { step: "delegation" } } });
+          continue;
+        }
+        if (laned) {
+          // reason: a member's lanes are worked out again on the chain, as a landing's are on its rebased tree (BR-2674); one
+          // occupying other lanes than the leader would land without its own lanes' commands, so it waits for its own turn (BR-2678)
+          const occupied = classify(chainDir, laned.config, ws.config, prev, top.value);
+          const now = occupied.ok ? laneNames(laned.config, occupied.value) : undefined;
+          if (now === undefined || now.length !== laned.held.length || !now.every((l) => laned.held.includes(l))) {
+            const message = `batch: ${name(m)} ${now === undefined ? `: its lanes on the chain could not be worked out (${occupied.ok ? "" : occupied.error.message})` : `occupies ${now.length > 0 ? now.join(", ") : "no lane"} on the chain, not ${laned.held.join(", ")}`}; it goes back to the queue`;
+            out.push({ at, m, drop: { reason: "lanes-differ", message, extra: now === undefined ? {} : { lanes: now } } });
+            continue;
+          }
+        }
+        out.push({ at, m, link });
+        prev = top.value;
       }
-      const steps = await check(link);
-      if (!steps.ok) {
-        // reason: its refusal here may depend on changes ahead of it that are not on main yet, and the review is a sample;
-        // it is judged again on its own turn or in a later batch, and no other member is affected (BR-2173, D-42).
-        say(`batch: ${name(m)} was refused in the batch (${steps.reason}); it goes back to the queue, the others go on`);
-        sendBack([m], "steps", { step: steps.reason });
-        continue;
+      return out;
+    };
+
+    type Verdict = { readonly kind: "steps"; readonly steps: Steps } | { readonly kind: "give-up"; readonly why: string; readonly reason: string } | { readonly kind: "error"; readonly error: unknown };
+    interface Job { readonly done: Promise<Verdict>; verdict?: Verdict }
+    /** The batch worktrees members are verified in: `dir` first, more beside it while all are busy and fewer than `width` (D-188). */
+    const slots: { readonly dir: string; ready: boolean; busy: boolean }[] = [{ dir, ready: true, busy: false }];
+    const busy = () => slots.filter((s) => s.busy).length;
+    /** The verification of each link, by member and chain commit: a link rebuilt after a refusal ahead of it is verified again. */
+    const jobs = new Map<string, Job>();
+    const runsOf = new Map<number, number>();
+    const keyOf = (l: Link) => `${l.entry} ${l.head}`;
+    const startJob = (l: Link): Job => {
+      let slot = slots.find((s) => !s.busy);
+      if (!slot) {
+        slot = { dir: `${dir}-${slots.length}`, ready: false, busy: false };
+        slots.push(slot);
       }
-      notes.set(m.id, steps);
-      links.push(link);
+      const taken = slot;
+      taken.busy = true;
+      runsOf.set(l.entry, (runsOf.get(l.entry) ?? 0) + 1);
+      // reason: members' lines would interleave when several run at once, so each says whose it is (D-188)
+      const out: Say = width > 1 ? (line) => say(`${name(l)}: ${line}`) : say;
+      const job: Job = {
+        done: (async (): Promise<Verdict> => {
+          try {
+            if (!taken.ready) {
+              const made = addWorktree(ws.primary, "-q", "--detach", taken.dir, l.head);
+              if (!made.ok) return { kind: "give-up", why: `could not create a worktree to test in (${made.error.message.split("\n")[0]})`, reason: "no-worktree" };
+              // reason: setup runs in every batch worktree, and fails the batch there as in the first one (BR-2173, D-188)
+              const code = await runSetup(taken.dir);
+              if (code !== 0) return { kind: "give-up", why: `setup exited ${code} in the batch worktree`, reason: "setup" };
+              taken.ready = true;
+            }
+            return { kind: "steps", steps: await check(l, taken.dir, out) };
+          } catch (error) {
+            return { kind: "error", error };
+          } finally {
+            taken.busy = false;
+          }
+        })(),
+      };
+      void job.done.then((v) => (job.verdict = v));
+      return job;
+    };
+    /** Waits for every verification still running, including those of a chain since rebuilt, so none outlives the batch. */
+    const drain = async () => {
+      await Promise.all([...jobs.values()].map((j) => j.done));
+      const failed = [...jobs.values()].find((j) => j.verdict?.kind === "error")?.verdict;
+      if (failed?.kind === "error") throw failed.error;
+    };
+
+    // A member's verdict counts only once every member ahead of it has its own, so what lands, and every member's
+    // `batch.drop` and message, are as when they were added one at a time (D-188, BR-2173).
+    let plan = stack(0, t.head);
+    for (;;) {
+      const broken = [...jobs.values()].find((j) => j.verdict !== undefined && j.verdict.kind !== "steps");
+      if (broken) {
+        await drain();
+        const v = broken.verdict!;
+        if (v.kind === "give-up") return giveUp(v.why, v.reason);
+      }
+      while (plan.length > 0) {
+        const p = plan[0]!;
+        if ("drop" in p) {
+          say(p.drop.message);
+          sendBack([p.m], p.drop.reason, p.drop.extra);
+          plan.shift();
+          continue;
+        }
+        const v = jobs.get(keyOf(p.link))?.verdict;
+        if (v?.kind !== "steps") break;
+        if (!v.steps.ok) {
+          // reason: its refusal here may depend on changes ahead of it that are not on main yet, and the review is a sample;
+          // it is judged again on its own turn or in a later batch, and no other member is affected (BR-2173, D-42).
+          say(`batch: ${name(p.m)} was refused in the batch (${v.steps.reason}); it goes back to the queue, the others go on`);
+          sendBack([p.m], "steps", { step: v.steps.reason });
+          // reason: the members after it were verified on a chain holding it, so they are stacked again without it and verified again; the ones ahead keep their verdicts (D-188)
+          plan = stack(p.at + 1, links[links.length - 1]!.head);
+          continue;
+        }
+        notes.set(p.m.id, v.steps);
+        links.push(p.link);
+        plan.shift();
+      }
+      if (plan.length === 0) break;
+      for (const p of plan) {
+        if (busy() >= width) break;
+        if ("link" in p && !jobs.has(keyOf(p.link))) jobs.set(keyOf(p.link), startJob(p.link));
+      }
+      await Promise.race([...jobs.values()].filter((j) => j.verdict === undefined).map((j) => j.done));
+    }
+    await drain();
+    if (runsOf.size > 0) {
+      const again = [...runsOf.values()].filter((n) => n > 1).length;
+      say(`batch: verified ${runsOf.size} member(s) on the chain, up to ${width} at once; ${again} re-verified after a member ahead of them was refused`);
     }
 
     /** Whether a member's worktree is no longer as it joined, it left the batch, or its delegation changed (BR-2106, BR-2501). */
@@ -513,7 +657,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     return { kind: "landed", sha: final[0]!.head };
   } finally {
     end("error"); // an exception ended the batch without an outcome; the throw itself carries the cause
-    removeWorktree(ws.primary, "--force", dir);
+    removeBatchWorktrees(ws, t.entry);
   }
 }
 

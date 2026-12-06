@@ -4,7 +4,7 @@ import { checkPolicyOf } from "../../knowledge/check/config-keys.ts";
 import { configAt } from "../delegation/delegate.ts";
 import { failedOnBranch } from "./checks/tested.ts";
 import { contentRefusals, refusalsMessage } from "./finish/preflight.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Say, Workspace } from "../workspace.ts";
 import { type Finding } from "../../knowledge/check/check.ts";
@@ -24,7 +24,7 @@ import { isWorker } from "../delegation/worker.ts";
 import { delegation } from "../delegation/records.ts";
 import { passHeavyStep } from "../verify/heavy-step.ts";
 import { duplicateHeadings, hasLessons, LESSONS_SECTION, linesSaid } from "../../knowledge/documents/templates.ts";
-import { git, isClean, removeWorktree } from "../../kernel/git.ts";
+import { git, isClean } from "../../kernel/git.ts";
 import { ensureWatcher, pathCanonReads, timingOf } from "../watch/watch.ts";
 import { missingMessage, passesMeta, planClose } from "../execution/landing.ts";
 import { runHooks } from "../hooks/hooks.ts";
@@ -45,7 +45,7 @@ import { runLanes } from "./lane-tests.ts";
 import { throughGate } from "./gate.ts";
 import { RAISED, criticalityDetail } from "../../knowledge/accept/criticality.ts";
 import { afterLand, closeLeftNote, closeSubject, finishLanding, reopen, acceptAddedDecisions, stampAddedReferences, type CloseCommit } from "./finish/finish.ts";
-import { batchDir, landBatch, landedInBatch } from "./batch/batch.ts";
+import { landBatch, landedInBatch, removeBatchWorktrees } from "./batch/batch.ts";
 import { closeLight } from "./finish/light.ts";
 import { pushMain } from "../remote/remote.ts";
 import { settleInterrupted } from "./queue/interrupted.ts";
@@ -218,7 +218,7 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     running.review?.kill(); // a reviewer left running would keep spending after the landing ended (BR-2296)
     // reason: process.exit skips the batch's finally, so its temporary worktree is removed here (BR-2099, BR-2172).
     if (running.reviewTree !== undefined) removeReviewTree(ws, running.reviewTree); // after the review's process group is stopped (BR-2216)
-    if (entry !== undefined && existsSync(batchDir(ws, entry))) removeWorktree(ws.primary, "--force", batchDir(ws, entry));
+    if (entry !== undefined) removeBatchWorktrees(ws, entry); // reason: a parallel batch has a worktree per member beside it (D-188)
     const aborted = rebaseInProgress(wt) && git(wt, "rebase", "--abort").ok;
     // A signal after main moved leaves the landed entry as it is: the landing happened.
     // reason: an interruption, not a check's verdict, so it is its own event kind and no check in `canon stats` (BR-2067).
