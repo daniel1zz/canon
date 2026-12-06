@@ -24,7 +24,7 @@
   "scripts": {
     "test": "sh scripts/test.sh",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build": "bun build --compile src/invocation/main.ts --outfile dist/canon",
+    "build": "bun build --compile --bytecode --format=esm src/invocation/main.ts --outfile dist/canon",
     "build:npm": "bun build src/invocation/main.ts --target bun --outfile dist/canon.js",
     "prepublishOnly": "bun run build:npm"
   },

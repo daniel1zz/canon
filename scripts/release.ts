@@ -92,7 +92,7 @@ function build(outfile: string): Result<void> {
     return ok(undefined);
   }
   // reason: the published commit is embedded, so every event the binary writes says which canon wrote it (BR-2475, D-116)
-  const r = Bun.spawnSync(["bun", "build", "--compile", ...buildDefine(green), "src/invocation/main.ts", "--outfile", outfile], { cwd, stdout: "pipe", stderr: "pipe" });
+  const r = Bun.spawnSync(["bun", "build", "--compile", "--bytecode", "--format=esm", ...buildDefine(green), "src/invocation/main.ts", "--outfile", outfile], { cwd, stdout: "pipe", stderr: "pipe" });
   return r.exitCode === 0 ? ok(undefined) : err("io", `bun build exited ${r.exitCode}: ${r.stderr.toString().trim().slice(0, 500)}`);
 }
 const published = publishRelease({ primary, cwd, green, build });
