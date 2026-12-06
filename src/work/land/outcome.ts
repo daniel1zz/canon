@@ -2,6 +2,7 @@ import type { Finding } from "../../knowledge/check/check.ts";
 import type { Result } from "../../kernel/result.ts";
 import type { Passed } from "../verify/load-gate.ts";
 import type { Fetcher } from "../../knowledge/check/sources.ts";
+import type { Handover, Installed } from "./reexec.ts";
 
 export interface LandOptions {
   /** Close the change (status done) and remove its worktree after landing. */
@@ -21,6 +22,12 @@ export interface LandOptions {
   readonly removeWorktree?: "background" | "now";
   /** `--critical "<reason>"`: the session raises this landing to critical (BR-2543); never lowers it. */
   readonly critical?: string;
+  /**
+   * For the background landing (D-80, BR-2704): its own options to start it again, the installed canon file it was started
+   * from (undefined when it cannot be read, and it then never hands over), and the handover it was started with to take
+   * over another landing's queue entry.
+   */
+  readonly background?: { readonly argv: readonly string[]; readonly installed: Installed | undefined; readonly handover?: Handover };
 }
 
 export type LandOutcome =

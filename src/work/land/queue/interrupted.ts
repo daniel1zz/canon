@@ -99,7 +99,8 @@ function reachedMain(db: CoordDb, main: string, wt: string, pid: number, start: 
   return head.value;
 }
 
-function closeCommitOf(wt: string, subject: string | null): CloseCommit | undefined {
+/** The change's close commit when it is the branch's top commit, read back from git (BR-2309, BR-2704). */
+export function closeCommitOf(wt: string, subject: string | null): CloseCommit | undefined {
   if (!subject) return undefined;
   const top = git(wt, "log", "-1", "--format=%s");
   const files = git(wt, "-c", "core.quotePath=false", "diff", "--name-only", "HEAD~1", "HEAD");

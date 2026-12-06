@@ -7,7 +7,8 @@ import { LESSON_REMINDER } from "../session/session.ts";
 import { redMainLandingLines } from "../watch/redmain.ts";
 import { hookStatus } from "../../install/hook.ts";
 import { land } from "./land.ts";
-import { backgroundRun, landArgs, landInBackground, recordExit, stopLanding } from "./detach.ts";
+import { backgroundRun, installedFile, landArgs, landInBackground, recordExit, stopLanding } from "./detach.ts";
+import { handoverFile, installedAt, readHandover } from "./reexec.ts";
 import { STALL_LIMIT, unstall } from "./stall.ts";
 import { choreIn, isChore } from "../session/subject.ts";
 import { isWorker } from "../delegation/worker.ts";
@@ -33,6 +34,9 @@ function landingCommand(chore: boolean) { return defineCommand({
   },
   async run({ args }) {
     const run = backgroundRun();
+    // reason: read first, so a canon installed while this one loads is still seen as newer than the one it runs (BR-2704)
+    const installed = run !== undefined ? installedAt(installedFile()) : undefined;
+    const handoverPath = run !== undefined ? handoverFile() : undefined;
     const minutes = args.timeout === undefined ? undefined : Number(args.timeout);
     if (minutes !== undefined && (!Number.isFinite(minutes) || minutes <= 0)) fail({ code: "invalid", message: `--timeout must be a positive number of minutes, got ${JSON.stringify(args.timeout)}` });
     // reason: an empty reason would record a raise nobody can read (BR-2543)
@@ -63,8 +67,14 @@ function landingCommand(chore: boolean) { return defineCommand({
       process.exit(await landInBackground(ws, landArgs({ finish, timeout: args.timeout, as: args.as, ...(args.critical !== undefined ? { critical: String(args.critical).trim() } : {}) })));
     }
     if (args.stop) fail({ code: "invalid", message: "--stop is not for the background landing itself" });
-    recordExit(run);
-    const out = await land(ws, { finish, timeoutMs, guide: WORKFLOW_GUIDE, run, ...(args.critical !== undefined ? { critical: String(args.critical).trim() } : {}) }, say);
+    const argv = landArgs({ finish, timeout: args.timeout, as: args.as, ...(args.critical !== undefined ? { critical: String(args.critical).trim() } : {}) });
+    // reason: a landing started to take another one over writes no exit code until it took the queue entry: until then the
+    // run and its exit code are the old landing's, which keeps waiting when this one fails (BR-2704)
+    const handover = handoverPath !== undefined ? readHandover(handoverPath) : undefined;
+    if (handover && !handover.ok) fail(handover.error);
+    if (!handover) recordExit(run);
+    const background = { argv, installed, ...(handover ? { handover: handover.value } : {}) };
+    const out = await land(ws, { finish, timeoutMs, guide: WORKFLOW_GUIDE, run, background, ...(args.critical !== undefined ? { critical: String(args.critical).trim() } : {}) }, say);
     if (out.kind === "landed") {
       // reason: the main session hears the agenda where its landing ends; a worker's main session hears it through watch (BR-2584, BR-2528).
       // It comes before the red-main lines, which end the output with the lessons reminder last (BR-2306, BR-2163).

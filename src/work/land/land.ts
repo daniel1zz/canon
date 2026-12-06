@@ -11,7 +11,7 @@ import { type Finding } from "../../knowledge/check/check.ts";
 import { bindToLander, claimOfWorktree, keepClaim, renewClaim, unbindFromLander } from "../claims/claims.ts";
 import { batchRefusal, enter, failKeepingPlace, failIfActive, finishEntry, heartbeat, holdsTurn, keptUntil, landerOf, lanesOf, narrowLanes, requeue, settleLocked, tryTurn } from "./queue/queue.ts";
 import { moveMainGuarded, snapshotDetail, withDesigner, workerLandingRefusal } from "./checks/delegation.ts";
-import { selfProcess, sessionProcess } from "../claims/liveness.ts";
+import { selfProcess, sessionProcess, type Proc } from "../claims/liveness.ts";
 import { noticeOverlaps } from "../session/overlap.ts";
 import { remindLand } from "../../knowledge/changes/duplicates.ts";
 import type { Change } from "../../knowledge/documents/model.ts";
@@ -53,6 +53,10 @@ import { settleInterrupted } from "./queue/interrupted.ts";
 import { loadDetail } from "../session/load.ts";
 import { closeRetired } from "../../knowledge/review/findings/findings.ts";
 import { leaveOnLanding } from "./batch/groups.ts";
+import { handOver, InstallWatch, takeOver, type Handover, type Reexec } from "./reexec.ts";
+import { handedOff, recordExit } from "./detach.ts";
+import { canonBuild } from "../../kernel/build.ts";
+import { EXIT } from "../../invocation/command.ts";
 
 /** What a landing that took its kept place back says it stopped for (BR-2177, BR-2368). */
 const KEPT_AFTER = { conflict: "its conflict", timeout: "its timeout", killed: "it was stopped by a signal", abandoned: "another lander marked it abandoned" } as const;
@@ -100,6 +104,11 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
   // reason: another session's live claim is a claim conflict (recorded as claim.refuse, exit 5), not a landing check (BR-2104).
   if (!renewed.ok) return { kind: "refused", reason: "claimed", message: renewed.error.message };
   const claim = renewed.value;
+  // reason: a landing started to take another one's queue entry over runs none of the steps before the queue, and records
+  // nothing until it took the entry: the landing it takes over ran them, and its entry, close commit and claim binding are
+  // taken as they are; takeOver checks the claim's subject is the handover's (BR-2704, BR-2307)
+  const handover = opts.background?.handover;
+  if (handover) return resumeHandedOver(ws, opts, say, handover, claim?.subject ?? identity.value ?? null);
   const currentBranch = git(wt, "symbolic-ref", "--quiet", "--short", "HEAD");
   const change = currentBranch.ok ? branchSubject(currentBranch.value) : undefined;
   if (change && !isChore(change) && (!claim || claim.subject !== change)) {
@@ -200,63 +209,14 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     ws.db.event(ws.actor, "land.refuse", subject, { reason: "check", message, diff: ownDiffId(wt, main), tree, main: tip.ok ? tip.value : null, ...findingDetail(documents.findings) });
     return { kind: "refused", reason: "check", message, findings: documents.findings };
   }
-  let close: CloseCommit | undefined;
-  let entry: number | undefined;
-  let bound: ReturnType<typeof bindToLander> | undefined;
-  const running: Running = { groups: new Set() };
-  // reason: the turn waits for the machine load once, before its first heavy step: the test files it runs itself or the floor, and not at all when it runs neither (BR-2630)
-  let gated: ReturnType<NonNullable<Running["gate"]>> | undefined;
-  running.gate = () => (gated ??= passHeavyStep(ws, { kind: "land", subject: subject ?? ws.actor, worktree: wt, say }));
-  // A lander killed by a signal (a tool timeout, Ctrl-C) gives its turn up at once and leaves no rebase half done (BR-2099).
-  // reason: registered before the close commit, so a signal while it is made or before the landing queues still takes it back (BR-2018).
-  const onSignal = (signal: NodeJS.Signals) => {
-    // reason: first, before any git step: a before_land command's child left running kept editing the worktree after
-    // the landing ended (#262). SIGTERM before SIGKILL lets a tool put back what it changed (BR-2099, BR-2304).
-    const stopped = stopGroupsSync([...(running.groups ?? [])]);
-    if (stopped.killed) say(`sent SIGKILL to what the landing started, still running ${TERM_WAIT_MS / 1000} s after SIGTERM`);
-    if (stopped.left.length > 0) say(`process group(s) the landing started still run after SIGKILL: ${stopped.left.join(", ")}; stop them with kill -KILL -<group>`);
-    const left = stopped.left.length > 0 ? { left_running: stopped.left } : {};
-    running.review?.kill(); // a reviewer left running would keep spending after the landing ended (BR-2296)
-    // reason: process.exit skips the batch's finally, so its temporary worktree is removed here (BR-2099, BR-2172).
-    if (running.reviewTree !== undefined) removeReviewTree(ws, running.reviewTree); // after the review's process group is stopped (BR-2216)
-    if (entry !== undefined) removeBatchWorktrees(ws, entry); // reason: a parallel batch has a worktree per member beside it (D-188)
-    const aborted = rebaseInProgress(wt) && git(wt, "rebase", "--abort").ok;
-    // A signal after main moved leaves the landed entry as it is: the landing happened.
-    // reason: an interruption, not a check's verdict, so it is its own event kind and no check in `canon stats` (BR-2067).
-    // reason: only while this lander still owns the entry; a later landing may have taken it back as its kept place (BR-2177, issue #45).
-    if (entry === undefined) {
-      // reason: BR-2307 ends a landing with land.killed; the lander never reaches this before queueing today, but an await added before enqueue would (D-58).
-      ws.db.event(ws.actor, "land.killed", subject, { signal, rebaseAborted: aborted, ...left });
-      if (close) reopen(wt, close, say);
-    } else if (waitWhileLocked(ws, entry, say) && failIfActive(ws.db, entry, "killed", lander ?? null, ws.config.landKeepPlaceMs)) {
-      // reason: the entry keeps its place for this change's next landing from this worktree, like a timeout (BR-2368, D-75).
-      const until = keptUntil(ws.db, entry);
-      if (until) say(`landing stopped by ${signal}; this landing keeps its place in the queue until ${until}: landing again from this worktree before then puts it back ahead of the landings queued after it`);
-      ws.db.event(ws.actor, "land.killed", subject, { signal, rebaseAborted: aborted, ...(until ? { keeps_place_until: until } : {}), ...left });
-      if (close) reopen(wt, close, say);
-    } else {
-      // reason: a leader may have refused this entry in its batch before this lander read it; the change did not land,
-      // so its close commit is taken back here as the refusal would have done (BR-2173, BR-2018, #98).
-      const refused = batchRefusal(ws.db, entry);
-      if (refused !== undefined) {
-        ws.db.event(ws.actor, "land.refuse", subject, { reason: refused.reason, message: refused.message.slice(0, 2000), signal });
-        if (close) reopen(wt, close, say);
-      }
-    }
-    if (bound) unbindFromLander(ws.db, bound);
-    process.exit(signal === "SIGINT" ? 130 : 143);
-  };
-  process.on("SIGTERM", onSignal);
-  process.on("SIGINT", onSignal);
-  let out: LandOutcome | undefined;
-  try {
+  return guarded(ws, say, subject, lander, {}, async (h) => {
     // reason: the landing runs the test files the change makes relevant that have no report of their content yet, so a test
     // the session did not run is run here rather than refused as unreported; before the close commit, so the pass records
     // read these reports (BR-2542, D-141). A file canon work test already ran has its report and is not run again.
     const related = unreportedRelated(ws, wt);
     if (!related.ok) return early("environment", `the related test files could not be listed: ${related.error.message}`);
     if (related.value.files.length > 0 && related.value.testCommand) {
-      const runs = await runLandingTests(ws, wt, related.value.testCommand, related.value.files, landingGroups(running), ws.config.testJobs, say);
+      const runs = await runLandingTests(ws, wt, related.value.testCommand, related.value.files, landingGroups(h.running), ws.config.testJobs, say);
       for (const r of runs) say(`tested ${r.file} before landing, as it had no report of its content: ${r.exitCode === 0 ? "pass" : "fail"}`);
       const broken = runs.find((r) => r.exitCode !== 0);
       if (broken) return early("tests", `${broken.file} fails (BR-2542): the landing ran it as this change makes it relevant and canon work test had not run its content; fix it, then land again:\n${tail(broken.output)}`);
@@ -313,13 +273,13 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
           // an edit saved after its check; the file keeps status: done uncommitted and the message says what to do (BR-2229, issue #82).
           return early("environment", `the close commit could not be made: ${c.error.message}\n${closeLeftNote(doc.path)}`);
         }
-        close = { subject, doc: subject, path: doc.path, stamped: [] };
+        h.close = { subject, doc: subject, path: doc.path, stamped: [] };
       } else if (isChore(subject)) {
         // reason: a chore is a light change; its change file and C number are written here, in its close commit with
         // the work, so main gets no open commit and a chore that never lands leaves nothing on main (BR-2458, D-148, D-150)
         const made = closeLight(ws, wt, subject, corpus, say);
         if (!made.ok) return early("environment", made.error.message);
-        close = made.value;
+        h.close = made.value;
       }
     }
 
@@ -331,8 +291,8 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
       if (!fork.ok) return early("environment", `before_land could not be run before the queue: ${fork.error.message}`);
       if (!headNow.ok) return early("environment", `before_land could not be run before the queue: ${headNow.error.message}`);
       const env = { CANON_BASE: fork.value, CANON_HEAD: headNow.value, CANON_BRANCH: branch.value, CANON_HOOK_PREVIEW: "1" };
-      const failed = await runHooks({ db: ws.db, actor: ws.actor, event: "before_land", change: subject, cwd: wt, env, port: changePort(ws, subject), preview: true }, ws.config.hooks.before_land, say, true, landingGroups(running));
-      forgetEnded(landingGroups(running));
+      const failed = await runHooks({ db: ws.db, actor: ws.actor, event: "before_land", change: subject, cwd: wt, env, port: changePort(ws, subject), preview: true }, ws.config.hooks.before_land, say, true, landingGroups(h.running));
+      forgetEnded(landingGroups(h.running));
       if (failed) return early("hook", `before_land \`${failed.command}\` exited ${failed.exit} before the queue, on this branch as committed (BR-2652); if it passes only once rebased onto ${main}, rebase and land again\n${failed.output}`);
     }
     // Same-file overlap with other changes in flight: a notice only, never a refusal (BR-2062).
@@ -355,19 +315,124 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
       lanes = laneNames(laneConfig.value, occupied.value);
     }
     const entered = enter(ws.db, wt, subject, ws.actor, lander, scopedNow, lanes);
-    entry = entered.id;
+    h.entry = entered.id;
+    const entry = entered.id;
     // reason: recorded under the queue entry, so a leader batching this landing finds it too (BR-2543)
     if (opts.critical !== undefined) ws.db.event(ws.actor, RAISED, subject, { entry, reason: opts.critical });
     if (entered.kept) say(`back in the landing queue at the place it kept after ${KEPT_AFTER[entered.kept.after]} (queue entry ${entry}, ${Math.round(entered.kept.resolveMs / 1000)}s after it stopped)`);
     // The claim names this lander until the landing ends, so the session exiting meanwhile frees it to no one (BR-2142, issue #17).
-    bound = lander ? bindToLander(ws.db, wt, ws.actor, lander) : undefined;
-    out = await queueAndLand(ws, opts, say, { entry, subject, branch: branch.value, running, close });
+    h.bound = lander ? bindToLander(ws.db, wt, ws.actor, lander) : undefined;
+    const reexec = reexecOf(opts, lander, h);
+    const out = await queueAndLand(ws, opts, say, { entry, subject, branch: branch.value, running: h.running, close: h.close, ...(reexec ? { reexec } : {}) });
     // After the turn has ended, so a slow remote holds up no other landing; a failed push leaves this landing landed (BR-2259, BR-2260).
     if (out.kind === "landed") pushMain(ws, say);
     return out;
+  });
+}
+
+/**
+ * The landing a newly installed canon started to take a waiting landing over (BR-2704): takes its queue entry, close commit
+ * and claim binding over, then waits on at the same place, until the same deadline. When it cannot take them over it says
+ * why and exits 4 with no exit code in the run, which stays the old landing's: the old landing keeps waiting (BR-2022).
+ */
+async function resumeHandedOver(ws: Workspace, opts: LandOptions, say: Say, handover: Handover, subject: string | null): Promise<LandOutcome> {
+  const branch = git(ws.root, "rev-parse", "--abbrev-ref", "HEAD");
+  const lander = selfProcess();
+  const taken = opts.run !== undefined && branch.ok ? takeOver(ws, handover, { subject, branch: branch.value, lander, run: opts.run }) : undefined;
+  if (!taken?.ok) {
+    const why = taken ? taken.error.message : opts.run === undefined ? "it is not a background landing" : `its branch cannot be read: ${branch.ok ? "" : branch.error.message}`;
+    console.error(`canon: this canon (${canonBuild()}) did not take over the landing waiting as process ${handover.from.pid}: ${why}`);
+    process.exit(EXIT.env);
+  }
+  // reason: the run's exit code is this process's from here on; until it took the entry over the run was the old landing's (BR-2390, BR-2704)
+  recordExit(opts.run!);
+  const t = taken.value;
+  say(`canon: took over queue entry ${t.entry} from process ${handover.from.pid} (canon ${handover.build}) with the newly installed canon (${canonBuild()}); it keeps waiting at the same place`);
+  return guarded(ws, say, subject, lander, { entry: t.entry, close: t.close, bound: t.binding }, async (h) => {
+    const reexec = reexecOf(opts, lander, h);
+    const out = await queueAndLand(ws, opts, say, { entry: t.entry, subject, branch: handover.branch, running: h.running, close: h.close, resume: { deadline: t.deadline, queued: t.queued }, ...(reexec ? { reexec } : {}) });
+    if (out.kind === "landed") pushMain(ws, say);
+    return out;
+  });
+}
+
+/**
+ * What a background landing needs to hand itself over to a newly installed canon while it waits (BR-2704); undefined for
+ * a landing in the caller's process, or when the installed file or this process's start could not be read.
+ */
+function reexecOf(opts: LandOptions, lander: Proc | undefined, h: Held): Reexec | undefined {
+  const bg = opts.background;
+  if (opts.run === undefined || !bg?.installed || !lander) return undefined;
+  return { watch: new InstallWatch(bg.installed), run: opts.run, argv: bg.argv, lander, binding: () => h.bound };
+}
+
+/** What a landing holds once it has made them, which its signal handler and its end give back (BR-2099, BR-2018, BR-2142). */
+interface Held {
+  close: CloseCommit | undefined;
+  entry: number | undefined;
+  bound: ReturnType<typeof bindToLander> | undefined;
+  readonly running: Running;
+}
+
+/**
+ * Runs `body` with the landing's signal handler registered and, at its end, its close commit taken back unless it landed
+ * and its claim unbound from the lander (BR-2099, BR-2018, BR-2142). A landing that took another one's queue entry
+ * over (BR-2704) runs under the same guard.
+ */
+async function guarded(ws: Workspace, say: Say, subject: string | null, lander: Proc | undefined, held: Partial<Held>, body: (h: Held) => Promise<LandOutcome>): Promise<LandOutcome> {
+  const wt = ws.root;
+  const h: Held = { close: held.close, entry: held.entry, bound: held.bound, running: { groups: new Set() } };
+  // reason: the turn waits for the machine load once, before its first heavy step: the test files it runs itself or the floor, and not at all when it runs neither (BR-2630)
+  let gated: ReturnType<NonNullable<Running["gate"]>> | undefined;
+  h.running.gate = () => (gated ??= passHeavyStep(ws, { kind: "land", subject: subject ?? ws.actor, worktree: wt, say }));
+  // A lander killed by a signal (a tool timeout, Ctrl-C) gives its turn up at once and leaves no rebase half done (BR-2099).
+  // reason: registered before the close commit, so a signal while it is made or before the landing queues still takes it back (BR-2018).
+  const onSignal = (signal: NodeJS.Signals) => {
+    // reason: first, before any git step: a before_land command's child left running kept editing the worktree after
+    // the landing ended (#262). SIGTERM before SIGKILL lets a tool put back what it changed (BR-2099, BR-2304).
+    const stopped = stopGroupsSync([...(h.running.groups ?? [])]);
+    if (stopped.killed) say(`sent SIGKILL to what the landing started, still running ${TERM_WAIT_MS / 1000} s after SIGTERM`);
+    if (stopped.left.length > 0) say(`process group(s) the landing started still run after SIGKILL: ${stopped.left.join(", ")}; stop them with kill -KILL -<group>`);
+    const left = stopped.left.length > 0 ? { left_running: stopped.left } : {};
+    h.running.review?.kill(); // a reviewer left running would keep spending after the landing ended (BR-2296)
+    // reason: process.exit skips the batch's finally, so its temporary worktree is removed here (BR-2099, BR-2172).
+    if (h.running.reviewTree !== undefined) removeReviewTree(ws, h.running.reviewTree); // after the review's process group is stopped (BR-2216)
+    if (h.entry !== undefined) removeBatchWorktrees(ws, h.entry); // reason: a parallel batch has a worktree per member beside it (D-188)
+    const aborted = rebaseInProgress(wt) && git(wt, "rebase", "--abort").ok;
+    // A signal after main moved leaves the landed entry as it is: the landing happened.
+    // reason: an interruption, not a check's verdict, so it is its own event kind and no check in `canon stats` (BR-2067).
+    // reason: only while this lander still owns the entry; a later landing may have taken it back as its kept place (BR-2177, issue #45).
+    if (h.entry === undefined) {
+      // reason: BR-2307 ends a landing with land.killed; the lander never reaches this before queueing today, but an await added before enqueue would (D-58).
+      ws.db.event(ws.actor, "land.killed", subject, { signal, rebaseAborted: aborted, ...left });
+      if (h.close) reopen(wt, h.close, say);
+    } else if (waitWhileLocked(ws, h.entry, say) && failIfActive(ws.db, h.entry, "killed", lander ?? null, ws.config.landKeepPlaceMs)) {
+      // reason: the entry keeps its place for this change's next landing from this worktree, like a timeout (BR-2368, D-75).
+      const until = keptUntil(ws.db, h.entry);
+      if (until) say(`landing stopped by ${signal}; this landing keeps its place in the queue until ${until}: landing again from this worktree before then puts it back ahead of the landings queued after it`);
+      ws.db.event(ws.actor, "land.killed", subject, { signal, rebaseAborted: aborted, ...(until ? { keeps_place_until: until } : {}), ...left });
+      if (h.close) reopen(wt, h.close, say);
+    } else {
+      // reason: a leader may have refused this entry in its batch before this lander read it; the change did not land,
+      // so its close commit is taken back here as the refusal would have done (BR-2173, BR-2018, #98).
+      const refused = batchRefusal(ws.db, h.entry);
+      if (refused !== undefined) {
+        ws.db.event(ws.actor, "land.refuse", subject, { reason: refused.reason, message: refused.message.slice(0, 2000), signal });
+        if (h.close) reopen(wt, h.close, say);
+      }
+    }
+    if (h.bound) unbindFromLander(ws.db, h.bound);
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+  let out: LandOutcome | undefined;
+  try {
+    out = await body(h);
+    return out;
   } finally {
-    if (close && out?.kind !== "landed") reopen(wt, close, say);
-    if (bound) unbindFromLander(ws.db, bound);
+    if (h.close && out?.kind !== "landed") reopen(wt, h.close, say);
+    if (h.bound) unbindFromLander(ws.db, h.bound);
     process.off("SIGTERM", onSignal);
     process.off("SIGINT", onSignal);
   }
@@ -408,8 +473,8 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn):
   const wt = ws.root;
   const main = ws.config.main;
   const { entry, subject } = t;
-  let deadline = Date.now() + opts.timeoutMs;
-  const queued = Date.now();
+  let deadline = t.resume?.deadline ?? Date.now() + opts.timeoutMs;
+  const queued = t.resume?.queued ?? Date.now();
   let lastAhead = -1;
   let lastWaiting = "";
   let lastMain = "";
@@ -480,6 +545,10 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn):
       ws.db.event(ws.actor, "land.refuse", subject, { reason: "timeout", ahead: turn.ahead, diff: ownDiffId(wt, main), ...(until ? { keeps_place_until: until } : {}) });
       return { kind: "timeout", ahead: turn.ahead, ...(until ? { keepsPlaceUntil: until } : {}) };
     }
+    // reason: only here, waiting with the turn not come and in no batch, is nothing of the landing under way, so it hands over
+    // to a newly installed canon only here; a stat per poll, no process (BR-2704)
+    const installed = t.reexec?.watch.due();
+    if (installed && t.reexec && (await handOver(ws, t.reexec, installed, { entry, subject, branch: t.branch, close: t.close !== undefined, deadline, queued }, t.running, say))) handedOff();
     await Bun.sleep(poll);
   }
 
@@ -515,7 +584,17 @@ function putBack(wt: string, before: string, close: CloseCommit | undefined, sta
  * A landing whose turn has come: its queue entry, branch and what was decided before the queue. Its lanes are read from
  * its queue entry at each turn, since they change on the rebased tree (BR-2674).
  */
-type Turn = { entry: number; subject: string | null; branch: string; running: Running; close: CloseCommit | undefined };
+type Turn = {
+  entry: number;
+  subject: string | null;
+  branch: string;
+  running: Running;
+  close: CloseCommit | undefined;
+  /** For a landing that took another one's entry over: the deadline and queue time it took over (BR-2704). */
+  resume?: { readonly deadline: number; readonly queued: number };
+  /** For a background landing: how it hands itself over to a newly installed canon while it waits (BR-2704). */
+  reexec?: Reexec;
+};
 
 async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Promise<LandOutcome | "again"> {
   const wt = ws.root;

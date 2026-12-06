@@ -389,6 +389,38 @@ function abandon(db: CoordDb, entryId: number, row: { heartbeat: string; subject
   return changed;
 }
 
+/** Who holds a queue entry now and where it stands; undefined when there is no such entry. */
+export function entryHolder(db: CoordDb, entryId: number): { readonly pid: number | null; readonly pidStart: string | null; readonly state: string; readonly result: string | null; readonly batch: number | null } | undefined {
+  const r = db.db.query<{ pid: number | null; pid_start: string | null; state: string; result: string | null; batch: number | null }, [number]>("SELECT pid, pid_start, state, result, batch FROM queue WHERE id = ?").get(entryId);
+  return r ? { pid: r.pid, pidStart: r.pid_start, state: r.state, result: r.result, batch: r.batch } : undefined;
+}
+
+/**
+ * Beats a waiting entry while the lander pauses its tries for the turn to hand over (BR-2704): only while `owner` still
+ * holds it, so the process that took it over is never beaten for (BR-2044).
+ */
+export function beatWaiting(db: CoordDb, entryId: number, owner: Proc): boolean {
+  return db.db.query("UPDATE queue SET heartbeat = ? WHERE id = ? AND pid = ? AND pid_start = ? AND state = 'waiting'").run(iso(now()), entryId, owner.pid, owner.start).changes > 0;
+}
+
+/**
+ * Moves a waiting entry that is in no batch from the lander process `from` to `to`, with the claim bound to `from`
+ * (BR-2142), in one write transaction; `then` runs in it once the entry moved, to record what happened (BR-2704). The
+ * entry keeps its id, so its place in the queue (BR-2020); it gets a fresh heartbeat, so no other lander takes it for
+ * silent meanwhile (BR-2044). `claim` says whether the claim named `from` and now names `to`.
+ */
+export function moveEntry(db: CoordDb, entryId: number, from: Proc, to: Proc, holder: { readonly worktree: string; readonly actor: string }, then: () => void): { readonly moved: boolean; readonly claim: boolean } {
+  return db.db
+    .transaction(() => {
+      const moved = db.db.query("UPDATE queue SET pid = ?, pid_start = ?, heartbeat = ? WHERE id = ? AND pid = ? AND pid_start = ? AND state = 'waiting' AND batch IS NULL").run(to.pid, to.start, iso(now()), entryId, from.pid, from.start).changes > 0;
+      if (!moved) return { moved: false, claim: false };
+      const claim = db.db.query("UPDATE claims SET pid = ?, pid_start = ?, version = version + 1 WHERE worktree = ? AND holder = ? AND pid = ? AND pid_start = ?").run(to.pid, to.start, holder.worktree, holder.actor, from.pid, from.start).changes > 0;
+      then();
+      return { moved: true, claim };
+    })
+    .immediate();
+}
+
 /** Beats only while the entry is landing; false once another lander marked it abandoned (BR-2144). */
 export function heartbeat(db: CoordDb, entryId: number): boolean {
   return db.db.query("UPDATE queue SET heartbeat = ? WHERE id = ? AND state = 'landing'").run(iso(now()), entryId).changes > 0;

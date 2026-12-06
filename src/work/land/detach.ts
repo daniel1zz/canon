@@ -21,6 +21,27 @@ import { hideFromSelf } from "../verify/heavy-step.ts";
 export const RUN_ENV = "CANON_LAND_RUN";
 
 /**
+ * Names the launcher a background landing is started with instead of canon's own executable, e.g. a script that execs
+ * canon; replacing that file is then what installs a new canon for the landings it started (BR-2704).
+ */
+export const LAUNCHER_ENV = "CANON_LAND_LAUNCHER";
+
+/** The command that starts canon for a background job: the launcher LAUNCHER_ENV names, else canon itself (BR-2390, BR-2704). */
+export function landCommand(env: Record<string, string | undefined> = process.env): string[] {
+  const launcher = env[LAUNCHER_ENV];
+  return launcher ? [launcher] : canonCommand();
+}
+
+/**
+ * The file whose replacement means a newly installed canon (BR-2704): the launcher, the compiled binary, or the script
+ * bun runs, i.e. the last word of landCommand.
+ */
+export function installedFile(env: Record<string, string | undefined> = process.env): string {
+  const command = landCommand(env);
+  return command[command.length - 1]!;
+}
+
+/**
  * What runs in the background and how it is named to the person following it: the landing (D-80) or a test run (BR-2467).
  * `env` names the variable that marks the background process, `command` what it runs, `noun` what the messages call it.
  */
@@ -56,9 +77,13 @@ export function backgroundRun(env: Record<string, string | undefined> = process.
   return runProcess(dir)?.pid === self ? dir : undefined;
 }
 
+/** False once this landing handed itself over to a newly installed canon, which writes the exit code instead (BR-2704). */
+let recording = true;
+
 /** Writes this process's exit code into its run directory as it exits, whichever path it exits by (BR-2390). */
 export function recordExit(dir: string): void {
   process.on("exit", (code) => {
+    if (!recording) return;
     // reason: an exit handler that throws would hide the landing's own exit code; a follower that finds no `exit` says so (BR-2390)
     try {
       writeFileSync(join(dir, "exit"), String(code));
@@ -66,6 +91,15 @@ export function recordExit(dir: string): void {
       /* the follower reports a landing that ended without a recorded result */
     }
   });
+}
+
+/**
+ * Ends a landing that a newly installed canon took over (BR-2704): no exit code is written, as the run goes on in the
+ * process named by the run's `pid` file, which records it.
+ */
+export function handedOff(): never {
+  recording = false;
+  process.exit(EXIT.ok);
 }
 
 /** The arguments the background landing gets: the same options as the command that starts it. */
@@ -80,10 +114,10 @@ export function startBackground(ws: Workspace, args: readonly string[], dir: str
   const err = openSync(join(dir, "err"), "a");
   try {
     // reason: its own process group, so the caller's tool timeout, hang-up or Ctrl-C does not reach the landing (D-80)
-    const proc = Bun.spawn([...canonCommand(), ...job.command, ...args], { cwd: process.cwd(), stdout: out, stderr: err, stdin: "ignore", detached: true, env: { ...(process.env as Record<string, string>), [job.env]: `${process.pid}:${dir}` } });
+    const proc = Bun.spawn([...landCommand(), ...job.command, ...args], { cwd: process.cwd(), stdout: out, stderr: err, stdin: "ignore", detached: true, env: { ...(process.env as Record<string, string>), [job.env]: `${process.pid}:${dir}` } });
     // reason: until the landing records land.start, this file is how another `canon work land` tells it is alive (BR-2392, #172)
     const me = processOf(proc.pid);
-    if (me) writeFileSync(join(dir, "pid"), `${me.pid}\n${me.start}\n`);
+    if (me) writeRunProcess(dir, me);
     return { dir, proc };
   } finally {
     closeSync(out);
@@ -103,6 +137,11 @@ export function lastRun(ws: Workspace): { id: number; ts: string; dir: string } 
   if (!r) return undefined;
   const run = (JSON.parse(r.detail) as { run?: unknown }).run;
   return typeof run === "string" && existsSync(run) ? { id: r.id, ts: r.ts, dir: run } : undefined;
+}
+
+/** Names the run's landing process in its `pid` file: the one started, or the one that took it over (BR-2390, BR-2704). */
+export function writeRunProcess(dir: string, p: Proc): void {
+  writeFileSync(join(dir, "pid"), `${p.pid}\n${p.start}\n`);
 }
 
 /** The process a run directory's `pid` file names, once the follower that started it has written it. */
@@ -162,6 +201,8 @@ export function exitOf(dir: string): number | undefined {
 /** The background landing's process: the subprocess this follower started, or the process `land.start` recorded. */
 export type Lander = { readonly proc: Subprocess } | { readonly recorded: Proc } | { readonly over: true };
 
+const pidOf = (l: Lander): number | null => ("proc" in l ? l.proc.pid : "recorded" in l ? l.recorded.pid : null);
+
 const ended = (l: Lander): boolean => ("proc" in l ? l.proc.exitCode !== null || l.proc.signalCode !== null : "recorded" in l ? isGone(l.recorded) === true : true);
 
 /** Waits until the landing process has ended; a recorded process is given at most GONE_MS, as its exit code is already known. */
@@ -177,12 +218,14 @@ async function gone(l: Lander): Promise<void> {
  * detaches it (BR-2391).
  */
 export async function follow(ws: Workspace, dir: string, lander: Lander, pid: number | null, job: BackgroundJob = LANDING): Promise<number> {
+  let following = lander;
+  let shown = pid;
   let out = 0;
   let err = 0;
   const detach = (signal: NodeJS.Signals) => {
     out = drain(join(dir, "out"), 1, out);
     err = drain(join(dir, "err"), 2, err);
-    writeSync(2, `canon: detached (${signal}); the ${job.noun} goes on in the background${pid !== null ? ` (process ${pid})` : ""}. Follow it again: ${job.again} (in ${ws.root}); stop it: ${job.stop}\n`);
+    writeSync(2, `canon: detached (${signal}); the ${job.noun} goes on in the background${shown !== null ? ` (process ${shown})` : ""}. Follow it again: ${job.again} (in ${ws.root}); stop it: ${job.stop}\n`);
     process.exit(EXIT.timeout);
   };
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -192,16 +235,24 @@ export async function follow(ws: Workspace, dir: string, lander: Lander, pid: nu
       out = drain(join(dir, "out"), 1, out);
       err = drain(join(dir, "err"), 2, err);
       const code = exitOf(dir);
-      if (code !== undefined || ended(lander)) {
+      if (code !== undefined || ended(following)) {
         // reason: the exit file is written as the process exits, so it is read once more after the process is seen gone (BR-2390)
         const last = code ?? exitOf(dir);
+        // reason: a landing that handed itself over to a newly installed canon ends without an exit code after naming the
+        // process that took over in the run's pid file; the run goes on there, so it is followed on (BR-2704)
+        const next = last === undefined ? runProcess(dir) : undefined;
+        if (next && next.pid !== pidOf(following) && isGone(next) === false) {
+          following = { recorded: next };
+          shown = next.pid;
+          continue;
+        }
         out = drain(join(dir, "out"), 1, out);
         err = drain(join(dir, "err"), 2, err);
         writeFileSync(join(dir, "seen"), "");
         // reason: the exit file is written just before the process ends; returning only once it is gone leaves no landing process behind the command (BR-2390)
-        await gone(lander);
+        await gone(following);
         if (last !== undefined) return last;
-        writeSync(2, `canon: the ${job.noun} process${pid !== null ? ` ${pid}` : ""} ended without recording a result (killed where no handler runs); run ${job.again} again: it says what was left and cleans it up\n`);
+        writeSync(2, `canon: the ${job.noun} process${shown !== null ? ` ${shown}` : ""} ended without recording a result (killed where no handler runs); run ${job.again} again: it says what was left and cleans it up\n`);
         return EXIT.timeout;
       }
       await Bun.sleep(POLL_MS);
