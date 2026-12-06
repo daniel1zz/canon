@@ -20,7 +20,7 @@ const roots: string[] = [];
 afterAll(() => {
   // reason: no dispatcher outlives the tests, whatever they left queued (D-197)
   for (const root of roots) {
-    // reason: its own connection: ws() would start a dispatcher for whatever is still parked (BR-NEW-5)
+    // reason: its own connection: ws() would start a dispatcher for whatever is still parked (BR-2710)
     const opened = CoordDb.open(join(root, ".git/canon/state.db"));
     if (!opened.ok) continue;
     const reg = registration(opened.value);
@@ -71,7 +71,7 @@ const parkedWith = (root: string, wt: string) => {
 };
 
 describe("a waiting background landing parks with the repository's landing dispatcher (D-197)", () => {
-  test("BR-NEW-2 BR-NEW-3 BR-NEW-4 BR-2390 BR-2142 BR-2122 BR-2307: the second landing parks behind a held first one, its process exits, and it lands once the first is through", async () => {
+  test("BR-2707 BR-2708 BR-2709 BR-2390 BR-2142 BR-2122 BR-2307: the second landing parks behind a held first one, its process exits, and it lands once the first is through", async () => {
     const root = setup(`floor: 'if [ -e HOLD ]; then ${"__n=0; while [ ! -e \"$(git rev-parse --git-common-dir)/release\" ] && [ $__n -lt 1200 ]; do sleep 0.05; __n=$((__n + 1)); done"}; fi'\ntests: []\nreview: none\n`);
     const a = startNew(root, "Held");
     writeFileSync(join(a.worktree, "HOLD"), "");
@@ -81,7 +81,7 @@ describe("a waiting background landing parks with the repository's landing dispa
     sessionClaim(root, b.worktree);
     const pa = follower(a.worktree);
     await waitFor("the first landing to take its turn", () => entryOf(root, a.worktree)?.state === "landing", 60_000);
-    expect(registration(ws(root).db)).toBeUndefined(); // the first try took the turn: no dispatcher (BR-NEW-2)
+    expect(registration(ws(root).db)).toBeUndefined(); // the first try took the turn: no dispatcher (BR-2707)
     const pb = follower(b.worktree);
     await waitFor("the second landing to queue", () => entryOf(root, b.worktree) !== null, 60_000);
     const queued = entryOf(root, b.worktree)!;
@@ -124,7 +124,7 @@ function deadProcess(): Proc {
 
 /**
  * Parked entries without their landings: an entry per worktree held by a gone process and marked parked, with a park.json
- * as a parking landing writes it, so a dispatcher started here takes them as a gone holder's (BR-NEW-5).
+ * as a parking landing writes it, so a dispatcher started here takes them as a gone holder's (BR-2710).
  */
 function fakeParked(root: string, worktrees: { worktree: string; change: string }[], staleMs: number): { id: number; run: string }[] {
   const db = ws(root).db;
@@ -158,7 +158,7 @@ async function dispatcherHolding(db: CoordDb, root: string, n: number): Promise<
 const rssKb = (pid: number) => Number(Bun.spawnSync(["ps", "-o", "rss=", "-p", String(pid)], { stdout: "pipe" }).stdout.toString().trim() || "0");
 
 describe("an entry ahead whose holder is gone (BR-2098)", () => {
-  test("BR-2098 BR-NEW-5: a parked entry whose holder is gone is not skipped; the try says to start the dispatcher; a stale heartbeat still skips it", () => {
+  test("BR-2098 BR-2710: a parked entry whose holder is gone is not skipped; the try says to start the dispatcher; a stale heartbeat still skips it", () => {
     const root = setup();
     const db = ws(root).db;
     const gone = deadProcess();
@@ -177,8 +177,8 @@ describe("an entry ahead whose holder is gone (BR-2098)", () => {
   });
 });
 
-describe("the landing dispatcher's registration (BR-NEW-1)", () => {
-  test("BR-NEW-1: one dispatcher registers; a second is refused while the first lives; leaving when idle and a parking request never cross", () => {
+describe("the landing dispatcher's registration (BR-2706)", () => {
+  test("BR-2706: one dispatcher registers; a second is refused while the first lives; leaving when idle and a parking request never cross", () => {
     const root = setup();
     const db = ws(root).db;
     const me = processOf(process.pid)!;
@@ -207,8 +207,8 @@ describe("the landing dispatcher's registration (BR-NEW-1)", () => {
   });
 });
 
-describe("parked landings when the dispatcher is gone (BR-NEW-5, BR-2142, BR-2308)", () => {
-  test("BR-NEW-5 BR-2390 BR-2142 BR-2308 BR-2309 BR-2392: kill -9 of the dispatcher: the follower starts a new one and follows on; the claim stays held; status says waiting; landing again follows", async () => {
+describe("parked landings when the dispatcher is gone (BR-2710, BR-2142, BR-2308)", () => {
+  test("BR-2710 BR-2390 BR-2142 BR-2308 BR-2309 BR-2392: kill -9 of the dispatcher: the follower starts a new one and follows on; the claim stays held; status says waiting; landing again follows", async () => {
     const root = setup();
     const block = blocker(root);
     const b = startNew(root, "Survives");
@@ -245,7 +245,7 @@ describe("parked landings when the dispatcher is gone (BR-NEW-5, BR-2142, BR-230
     expect(entryOf(root, b.worktree)!.state).toBe("landed");
   }, TIMED);
 
-  test("BR-NEW-5 BR-2380 BR-2044: a dispatcher gone past the stale time loses the entry to another lander, keeping its place; the next dispatcher takes it back", async () => {
+  test("BR-2710 BR-2380 BR-2044: a dispatcher gone past the stale time loses the entry to another lander, keeping its place; the next dispatcher takes it back", async () => {
     const root = setup("floor: 'true'\ntests: []\nreview: none\nlander_stale_minutes: 0.05\n");
     const block = blocker(root);
     const b = startNew(root, "Kept");
@@ -253,7 +253,7 @@ describe("parked landings when the dispatcher is gone (BR-NEW-5, BR-2142, BR-230
     const opened = CoordDb.open(join(root, ".git/canon/state.db"));
     if (!opened.ok) throw new Error(opened.error.message);
     const db = opened.value;
-    // reason: the queue is read through its own connection: ws() would start a dispatcher (BR-NEW-5)
+    // reason: the queue is read through its own connection: ws() would start a dispatcher (BR-2710)
     const row = () => db.db.query<Row, [number]>("SELECT id, pid, pid_start, state, parked, result, keep_until FROM queue WHERE id = ?").get(id)!;
     const beat = setInterval(() => heartbeat(db, block), 200);
     await Bun.sleep(3_500);
@@ -277,8 +277,8 @@ describe("parked landings when the dispatcher is gone (BR-NEW-5, BR-2142, BR-230
   }, TIMED);
 });
 
-describe("what a parked landing's wait comes to (BR-NEW-3, BR-NEW-4)", () => {
-  test("BR-NEW-3 BR-2153 BR-2177: main moving to a conflicting commit while parked starts the landing again, which refuses for the conflict and keeps its place", async () => {
+describe("what a parked landing's wait comes to (BR-2708, BR-2709)", () => {
+  test("BR-2708 BR-2153 BR-2177: main moving to a conflicting commit while parked starts the landing again, which refuses for the conflict and keeps its place", async () => {
     const root = setup();
     writeFileSync(join(root, "shared.txt"), "base\n");
     sh(root, "add", "shared.txt");
@@ -299,7 +299,7 @@ describe("what a parked landing's wait comes to (BR-NEW-3, BR-NEW-4)", () => {
     expect(entryOf(root, b.worktree)).toMatchObject({ state: "failed", parked: null });
   }, TIMED);
 
-  test("BR-NEW-3 BR-2048 BR-2368: the deadline passing while parked starts the landing again, which exits 75 and keeps its place", async () => {
+  test("BR-2708 BR-2048 BR-2368: the deadline passing while parked starts the landing again, which exits 75 and keeps its place", async () => {
     const root = setup();
     blocker(root);
     const b = startNew(root, "Late");
@@ -312,7 +312,7 @@ describe("what a parked landing's wait comes to (BR-NEW-3, BR-NEW-4)", () => {
     expect(entryOf(root, b.worktree)).toMatchObject({ state: "failed", result: "timeout" });
   }, TIMED);
 
-  test("BR-NEW-3 BR-2605: of two parked landings the one set to P0 takes the turn first", async () => {
+  test("BR-2708 BR-2605: of two parked landings the one set to P0 takes the turn first", async () => {
     const root = setup();
     const block = blocker(root);
     const b = startNew(root, "Second tier");
@@ -329,7 +329,7 @@ describe("what a parked landing's wait comes to (BR-NEW-3, BR-NEW-4)", () => {
     expect(turns).toEqual([entryOf(root, c.worktree)!.id, entryOf(root, b.worktree)!.id]);
   }, TIMED);
 
-  test("BR-NEW-3 BR-2674: two parked entries in different lanes both take their turns while the other is still landing", async () => {
+  test("BR-2708 BR-2674: two parked entries in different lanes both take their turns while the other is still landing", async () => {
     const root = setup(`floor: '__n=0; while [ ! -e "$(git rev-parse --git-common-dir)/release" ] && [ $__n -lt 1200 ]; do sleep 0.05; __n=$((__n + 1)); done'\ntests: []\nreview: none\n`);
     const block = blocker(root);
     const [x, y] = [startNew(root, "Lane a"), startNew(root, "Lane b")];
@@ -346,7 +346,7 @@ describe("what a parked landing's wait comes to (BR-NEW-3, BR-NEW-4)", () => {
     await waitFor("both runs to end", () => parked.every((p) => existsSync(join(p.run, "exit"))), 90_000);
   }, TIMED);
 
-  test("BR-NEW-3 BR-2172: an entry a leader landed in its batch while parked is started again and finishes as landed by the batch", async () => {
+  test("BR-2708 BR-2172: an entry a leader landed in its batch while parked is started again and finishes as landed by the batch", async () => {
     const root = setup("floor: 'true'\ntests: []\nreview: none\nland_batch_max: 2\n");
     const block = blocker(root);
     const a = startNew(root, "Leader");
@@ -363,7 +363,7 @@ describe("what a parked landing's wait comes to (BR-NEW-3, BR-NEW-4)", () => {
     expect(sh(root, "log", "--format=%s", "main").split("\n").slice(0, 2).sort()).toEqual(["Leader", "Member"].map((t) => sh(t === "Leader" ? a.worktree : b.worktree, "log", "-1", "--format=%s").trim()).sort());
   }, TIMED);
 
-  test("BR-NEW-3: an entry whose wait step throws goes on in its own landing; the other parked entry and the dispatcher carry on", async () => {
+  test("BR-2708: an entry whose wait step throws goes on in its own landing; the other parked entry and the dispatcher carry on", async () => {
     const root = setup();
     const block = blocker(root); // entry 1
     const b = startNew(root, "Throws");
@@ -388,7 +388,7 @@ describe("what a parked landing's wait comes to (BR-NEW-3, BR-NEW-4)", () => {
     }
   }, TIMED);
 
-  test("BR-NEW-3 BR-2020 BR-2108: an entry queued by a canon that does not park waits among parked ones in queue order; the dispatcher keeps the parked one's claim renewed", async () => {
+  test("BR-2708 BR-2020 BR-2108: an entry queued by a canon that does not park waits among parked ones in queue order; the dispatcher keeps the parked one's claim renewed", async () => {
     const root = setup("floor: 'true'\ntests: []\nreview: none\nclaim_lease_hours: 0.0005\n");
     const block = blocker(root);
     const b = startNew(root, "Parked first");
@@ -450,7 +450,7 @@ describe("a new canon installed while landings are parked (BR-2704)", () => {
   }
   const launches = (log: string) => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
 
-  test("BR-2704 BR-NEW-1: replacing the launcher hands the dispatcher over: the entries and run pids move to the new one; a launcher that exits at once leaves the old one working and is not tried again; landings go on with the new one", async () => {
+  test("BR-2704 BR-2706: replacing the launcher hands the dispatcher over: the entries and run pids move to the new one; a launcher that exits at once leaves the old one working and is not tried again; landings go on with the new one", async () => {
     const root = setup();
     const block = blocker(root);
     const dir = mkdtempSync(join(tmpdir(), "canon-launcher-"));
@@ -486,8 +486,8 @@ describe("a new canon installed while landings are parked (BR-2704)", () => {
   }, TIMED);
 });
 
-describe("the dispatcher's beat and size (BR-NEW-3, BR-2044, D-197)", () => {
-  test("BR-NEW-3 BR-2044: with 20 parked entries all predicting conflicts after main moves and a short stale time, no entry is skipped as silent", async () => {
+describe("the dispatcher's beat and size (BR-2708, BR-2044, D-197)", () => {
+  test("BR-2708 BR-2044: with 20 parked entries all predicting conflicts after main moves and a short stale time, no entry is skipped as silent", async () => {
     const root = setup();
     const block = blocker(root);
     const changes = Array.from({ length: 20 }, (_, i) => startNew(root, `Beat ${i}`));

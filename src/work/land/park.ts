@@ -13,7 +13,7 @@ import { HANDOVER_ENV, type Handover, type TakenOver } from "./reexec.ts";
 import { dispatcherLog, startDispatcher } from "./revive.ts";
 
 /**
- * Parking (D-197, BR-NEW-2, BR-NEW-4): a background landing waiting in the queue hands its entry and claim to the
+ * Parking (D-197, BR-2707, BR-2709): a background landing waiting in the queue hands its entry and claim to the
  * repository's landing dispatcher at the same safe point where it would hand over to a newly installed canon (BR-2704),
  * and exits; the dispatcher waits on its behalf and, once there is something to do, starts a landing process that takes
  * the entry back and goes on with the existing code.
@@ -21,7 +21,7 @@ import { dispatcherLog, startDispatcher } from "./revive.ts";
 
 export { PARK_FILE } from "./detach.ts";
 
-/** Names the dispatcher that started a landing to go on with a parked one (`<pid>\t<start>`, BR-NEW-4). */
+/** Names the dispatcher that started a landing to go on with a parked one (`<pid>\t<start>`, BR-2709). */
 export const UNPARK_ENV = "CANON_LAND_UNPARK";
 
 /**
@@ -30,10 +30,10 @@ export const UNPARK_ENV = "CANON_LAND_UNPARK";
  */
 export const NO_PARK_ENV = "CANON_LAND_PARK";
 
-/** How long a landing waits for the dispatcher to take its entry before it keeps waiting itself (BR-NEW-2). */
+/** How long a landing waits for the dispatcher to take its entry before it keeps waiting itself (BR-2707). */
 export const PARK_WAIT_MS = 60_000;
 
-/** How long after that it tries again (BR-NEW-2). */
+/** How long after that it tries again (BR-2707). */
 export const PARK_RETRY_MS = 10 * 60_000;
 
 /** The parking side of a background landing: its run, options, process and claim binding, and when it may park next. */
@@ -58,13 +58,13 @@ export interface ParkStanding {
   readonly queued: number;
 }
 
-/** Writes `park.json` readable by this user only (BR-NEW-2): it holds the landing's whole environment. */
+/** Writes `park.json` readable by this user only (BR-2707): it holds the landing's whole environment. */
 export function writePark(path: string, park: Handover): void {
   writeFileSync(`${path}.tmp`, JSON.stringify(park), { mode: 0o600 });
   renameSync(`${path}.tmp`, path);
 }
 
-/** The environment the landing was started with, without the variables that say what this process is (BR-NEW-4). */
+/** The environment the landing was started with, without the variables that say what this process is (BR-2709). */
 function startedEnv(): Record<string, string> {
   const env = { ...heavyEnv({}) };
   // reason: heavyEnv marks project commands of a heavy step; the landing started again is no such command (BR-2630)
@@ -74,7 +74,7 @@ function startedEnv(): Record<string, string> {
 }
 
 /**
- * Parks the waiting landing (BR-NEW-2): writes `park.json`, marks its entry parked, makes sure the dispatcher runs, then
+ * Parks the waiting landing (BR-2707): writes `park.json`, marks its entry parked, makes sure the dispatcher runs, then
  * waits up to PARK_WAIT_MS for it to take the entry, beating the entry while it is still its own. True once the dispatcher
  * holds it: the run's `pid` names the dispatcher and the caller ends without an exit code (handedOff). False when it was
  * not taken, said; the landing keeps waiting and tries again after PARK_RETRY_MS.
@@ -135,7 +135,7 @@ export function unparkFrom(): Proc | undefined {
 }
 
 /**
- * The side of the landing the dispatcher started (BR-NEW-4): checks the parked landing is this worktree's, actor's,
+ * The side of the landing the dispatcher started (BR-2709): checks the parked landing is this worktree's, actor's,
  * change's and branch's, then takes its entry and the claim bound to the dispatcher in one write transaction, clearing
  * `parked` and recording `land.start` (this process, the same run, `unpark_of`). `turn` says the dispatcher took the turn
  * for it, so it lands now without trying again (BR-2122). Nothing changes on an error.
@@ -164,5 +164,5 @@ export function unparkTakeOver(ws: Workspace, h: Handover, from: Proc | undefine
   return ok({ entry: h.entry, close, binding, deadline: h.deadline, queued: h.queued, turn: taken.state === "landing" && taken.batch === null });
 }
 
-/** Whether background landings park (BR-NEW-2); off only where NO_PARK_ENV is 0. */
+/** Whether background landings park (BR-2707); off only where NO_PARK_ENV is 0. */
 export const parkingOn = (env: Record<string, string | undefined> = process.env): boolean => env[NO_PARK_ENV] !== "0";

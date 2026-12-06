@@ -20,7 +20,7 @@ import { canonLaunch, DISPATCH_FROM_ENV, registration, startDispatcher } from ".
 import { EXIT } from "../../invocation/command.ts";
 
 /**
- * The landing dispatcher (D-197, BR-NEW-1, BR-NEW-3, BR-NEW-4, BR-NEW-5): one process per coordination database that
+ * The landing dispatcher (D-197, BR-2706, BR-2708, BR-2709, BR-2710): one process per coordination database that
  * waits for every parked landing with the same wait step a landing process uses, and starts a landing process for an
  * entry once there is something to do. It changes no worktree, runs no project command and passes no load gate.
  */
@@ -34,7 +34,7 @@ interface Held {
   readonly waiting: Waiting;
   keptAt: number;
   departing?: { readonly child: Subprocess; readonly since: number; readonly file: Installed | undefined } | undefined;
-  /** The installed canon a landing process for it last failed to start with, and when (BR-NEW-4). */
+  /** The installed canon a landing process for it last failed to start with, and when (BR-2709). */
   tried?: { readonly file: Installed | undefined; readonly at: number };
 }
 
@@ -49,7 +49,7 @@ export function readPark(run: string): { ok: true; value: Parked } | { ok: false
 }
 
 /**
- * Becomes the one dispatcher (BR-NEW-1): takes the registration row when it is empty, names a process that is gone, or
+ * Becomes the one dispatcher (BR-2706): takes the registration row when it is empty, names a process that is gone, or
  * names `from`, the dispatcher this one takes over from after a new canon was installed (BR-2704). False while another
  * live dispatcher holds it. One write transaction, so two dispatchers started together never both run.
  */
@@ -68,7 +68,7 @@ export function register(db: CoordDb, self: Proc, from?: Proc): boolean {
 }
 
 /**
- * Leaves when there is nothing to wait for (BR-NEW-1): with no entry it holds and no parked entry waiting for it to take,
+ * Leaves when there is nothing to wait for (BR-2706): with no entry it holds and no parked entry waiting for it to take,
  * its registration is deleted in the same write transaction, so a landing asking to park right after either is seen by
  * this check or finds no dispatcher and starts one. True when it left.
  */
@@ -84,7 +84,7 @@ export function releaseIfIdle(db: CoordDb, self: Proc): boolean {
     .immediate();
 }
 
-/** The round's first write (BR-NEW-3): the dispatcher's beat and every held entry's heartbeat in one transaction; false once another dispatcher is registered. */
+/** The round's first write (BR-2708): the dispatcher's beat and every held entry's heartbeat in one transaction; false once another dispatcher is registered. */
 function beatRound(db: CoordDb, self: Proc): boolean {
   return db.db
     .transaction(() => {
@@ -103,11 +103,11 @@ function predecessor(): Proc | undefined {
 
 const stamp = () => new Date().toISOString();
 
-/** A test hook: names an entry whose wait step throws, to show one entry never stops the others (BR-NEW-3). */
+/** A test hook: names an entry whose wait step throws, to show one entry never stops the others (BR-2708). */
 export const FAIL_STEP_ENV = "CANON_DISPATCH_FAIL_ENTRY";
 
 /**
- * `canon work land --dispatch` (BR-NEW-1): registers, then runs rounds until it holds nothing and nothing waits for it.
+ * `canon work land --dispatch` (BR-2706): registers, then runs rounds until it holds nothing and nothing waits for it.
  * Returns the exit code. A signal only ends it: the entries it holds wait for the next dispatcher (BR-2099).
  */
 export async function runDispatcher(ws: Workspace): Promise<number> {
@@ -155,7 +155,7 @@ export async function runDispatcher(ws: Workspace): Promise<number> {
     return { id: row.id, park: p.value, waiting: startWaiting(p.value.deadline, p.value.queued, true), keptAt: 0 };
   };
 
-  /** Takes parked entries: landings asking, entries of a holder that is gone, the predecessor's, abandoned ones still kept (BR-NEW-2, BR-NEW-5). */
+  /** Takes parked entries: landings asking, entries of a holder that is gone, the predecessor's, abandoned ones still kept (BR-2707, BR-2710). */
   const adopt = (probes: Map<string, boolean | undefined>, beat: () => void) => {
     const goneOf = (p: Proc): boolean => {
       const key = `${p.pid}:${p.start}`;
@@ -196,7 +196,7 @@ export async function runDispatcher(ws: Workspace): Promise<number> {
       }
     }
   };
-  /** A parked entry nobody holds whose park.json cannot be read cannot be started again: given up, said (BR-NEW-5). */
+  /** A parked entry nobody holds whose park.json cannot be read cannot be started again: given up, said (BR-2710). */
   const unusable = (row: ParkedRow) => {
     const message = `its parked landing cannot be started again: ${join(row.parked, PARK_FILE)} cannot be read; land again`;
     const done = db.db.query("UPDATE queue SET state = 'failed', result = ?, heartbeat = ?, parked = NULL WHERE id = ? AND parked IS NOT NULL AND state IN ('waiting','landing') AND pid IS ? AND pid_start IS ?").run(`environment: ${message.slice(0, 500)}`, stamp(), row.id, row.pid, row.pid_start).changes > 0;
@@ -229,7 +229,7 @@ export async function runDispatcher(ws: Workspace): Promise<number> {
     }
   };
 
-  /** Starts the landing again for an entry (BR-NEW-4); `own` makes it wait itself instead of parking again, after its wait step failed here. */
+  /** Starts the landing again for an entry (BR-2709); `own` makes it wait itself instead of parking again, after its wait step failed here. */
   const depart = (h: Held, why: string, turn: boolean, own = false) => {
     const file = installedAt(installedFile(h.park.park.env));
     if (!turn && h.tried && sameFile(h.tried.file, file) && Date.now() - h.tried.at < PARK_RETRY_MS) return;
@@ -241,10 +241,10 @@ export async function runDispatcher(ws: Workspace): Promise<number> {
       try {
         out(h, `canon: ${why}; the landing dispatcher (process ${self.pid}) starts the landing again to go on with it`);
         // reason: started as a background landing (its own process group, no standard input, the run's output files), its
-        // follower variable naming this process, its parent, with the session's environment the landing parked with (BR-NEW-4, BR-2390)
+        // follower variable naming this process, its parent, with the session's environment the landing parked with (BR-2709, BR-2390)
         child = Bun.spawn([...canonLaunch(h.park.park.env), "work", "land", ...h.park.park.argv], {
           cwd: h.park.worktree, stdout: o, stderr: e, stdin: "ignore", detached: true,
-          // reason: a landing whose wait step failed here waits itself, so a step that keeps failing does not start it again and again (BR-NEW-3)
+          // reason: a landing whose wait step failed here waits itself, so a step that keeps failing does not start it again and again (BR-2708)
           env: { ...h.park.park.env, [RUN_ENV]: `${process.pid}:${run}`, [HANDOVER_ENV]: join(run, PARK_FILE), [UNPARK_ENV]: `${self.pid}\t${self.start}`, ...(own ? { [NO_PARK_ENV]: "0" } : {}) },
         });
       } finally {
@@ -262,7 +262,7 @@ export async function runDispatcher(ws: Workspace): Promise<number> {
     log(`entry ${h.id}: ${why}; started process ${child.pid}`);
   };
 
-  /** An entry whose turn the dispatcher took and that no landing process took on: an environment error, as the landing would end it (BR-NEW-4). */
+  /** An entry whose turn the dispatcher took and that no landing process took on: an environment error, as the landing would end it (BR-2709). */
   const giveUp = (h: Held, reason: string) => {
     const p = h.park;
     const failed = db.db.query("UPDATE queue SET state = 'failed', result = ?, heartbeat = ?, parked = NULL WHERE id = ? AND pid = ? AND pid_start = ? AND state = 'landing' AND parked IS NOT NULL").run(`environment: ${reason.slice(0, 500)}`, stamp(), h.id, self.pid, self.start).changes > 0;
@@ -303,7 +303,7 @@ export async function runDispatcher(ws: Workspace): Promise<number> {
   const step = (h: Held, priority: ReturnType<typeof priorityNow>, roundStart: number, poll: number, gap: number, probes: Map<string, boolean | undefined>) => {
     const p = h.park;
     const row = db.db.query<{ state: string; batch: number | null }, [number]>("SELECT state, batch FROM queue WHERE id = ?").get(h.id);
-    // reason: an entry the last dispatcher took the turn for and died before a landing process took it on goes on now (BR-NEW-5)
+    // reason: an entry the last dispatcher took the turn for and died before a landing process took it on goes on now (BR-2710)
     if (row?.state === "landing" && row.batch === null) return depart(h, "its turn came", true);
     if (process.env[FAIL_STEP_ENV] === String(h.id)) throw new Error(`${FAIL_STEP_ENV} names entry ${h.id}`);
     const w: Waiter = { db, entry: h.id, wt: p.worktree, main: p.park.main, staleMs: p.park.staleMs, keepMs: p.park.keepMs, actor: p.actor };
@@ -351,7 +351,7 @@ export async function runDispatcher(ws: Workspace): Promise<number> {
     try {
       const registered = beatRound(db, self);
       // reason: the round beats again whenever half a poll interval passed, so a long round (many entries taken at once, a
-      // slow machine) never lets a held entry's heartbeat age past its stale time (BR-2044, BR-NEW-3)
+      // slow machine) never lets a held entry's heartbeat age past its stale time (BR-2044, BR-2708)
       let beaten = Date.now();
       const beat = () => {
         if (Date.now() - beaten < poll / 2) return;
@@ -397,7 +397,7 @@ export async function runDispatcher(ws: Workspace): Promise<number> {
           try {
             step(h, priority, roundStart, poll, gap, probes);
           } catch (e) {
-            // reason: one entry's failure never stops the others: it goes on in a landing process, which handles it with its own code (BR-NEW-3)
+            // reason: one entry's failure never stops the others: it goes on in a landing process, which handles it with its own code (BR-2708)
             log(`entry ${h.id}: its wait step failed: ${(e as Error).stack ?? (e as Error).message}`);
             depart(h, `the landing dispatcher's wait step failed (${(e as Error).message})`, false, true);
           }
@@ -431,7 +431,7 @@ function stillAttempt(db: CoordDb, worktree: string, run: string): boolean {
 }
 
 /**
- * Whether a live holder of a parked entry is the landing that asked to park it (BR-NEW-2): a landing records its process
+ * Whether a live holder of a parked entry is the landing that asked to park it (BR-2707): a landing records its process
  * under its run in `land.start`; a live dispatcher that is not this one's predecessor never does.
  */
 function asking(db: CoordDb, row: ParkedRow, holder: Proc): boolean {

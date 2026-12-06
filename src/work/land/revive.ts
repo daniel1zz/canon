@@ -5,7 +5,7 @@ import type { Subprocess } from "bun";
 import { isGone, type Proc } from "../claims/liveness.ts";
 
 /**
- * The landing dispatcher's registration and how it is started (D-197, BR-NEW-1, BR-NEW-5). At most one dispatcher per
+ * The landing dispatcher's registration and how it is started (D-197, BR-2706, BR-2710). At most one dispatcher per
  * coordination database waits for every parked landing; it is registered in the one-row `land_dispatcher` table and
  * started on demand. Kept free of the landing's own code: every command that opens the coordination database checks
  * here, cheaply, whether parked landings have lost their dispatcher.
@@ -17,7 +17,7 @@ export const LAUNCHER_ENV = "CANON_LAND_LAUNCHER";
 /** Names the dispatcher a new dispatcher takes over from when a new canon was installed (`<pid>\t<start>`, BR-2704, D-197). */
 export const DISPATCH_FROM_ENV = "CANON_DISPATCH_FROM";
 
-/** Set in the dispatcher's own environment: the workspace it opens does not start another dispatcher while it starts up (BR-NEW-5). */
+/** Set in the dispatcher's own environment: the workspace it opens does not start another dispatcher while it starts up (BR-2710). */
 const DISPATCHING_ENV = "CANON_DISPATCHING";
 
 /** The variables a background landing reads about itself; a dispatcher started from one must not inherit them. */
@@ -62,12 +62,12 @@ export function dispatcherHome(db: CoordDb, fallback: string): string {
 let startedAt = 0;
 const START_GAP_MS = 5_000;
 
-/** The log the dispatcher writes, beside the coordination database (BR-NEW-1). */
+/** The log the dispatcher writes, beside the coordination database (BR-2706). */
 export const dispatcherLog = (db: CoordDb): string => join(dirname(db.db.filename), "logs", "land-dispatcher.log");
 
 /**
  * Starts `canon work land --dispatch` in its own process group, no standard input, output in the dispatcher log, unless a
- * registered dispatcher is alive (BR-NEW-1). Never waits for it. `from` names the dispatcher it takes over from (BR-2704).
+ * registered dispatcher is alive (BR-2706). Never waits for it. `from` names the dispatcher it takes over from (BR-2704).
  * An error says why it could not be started.
  */
 export function startDispatcher(db: CoordDb, cwd: string, opts: { readonly from?: Proc; readonly force?: boolean; readonly env?: Record<string, string | undefined> } = {}): { readonly started: boolean; readonly proc?: Subprocess; readonly error?: string } {
@@ -84,7 +84,7 @@ export function startDispatcher(db: CoordDb, cwd: string, opts: { readonly from?
     mkdirSync(dirname(log), { recursive: true });
     const fd = openSync(log, "a");
     try {
-      // reason: its own process group, so a signal to the session or landing that started it does not stop it (BR-NEW-1)
+      // reason: its own process group, so a signal to the session or landing that started it does not stop it (BR-2706)
       const p = Bun.spawn([...canonLaunch(env), "work", "land", "--dispatch"], { cwd, stdout: fd, stderr: fd, stdin: "ignore", detached: true, env });
       p.unref();
       startedAt = Date.now();
@@ -98,7 +98,7 @@ export function startDispatcher(db: CoordDb, cwd: string, opts: { readonly from?
 }
 
 /**
- * The cheap check every command that opens the coordination database makes (BR-NEW-5): a parked landing is waiting or
+ * The cheap check every command that opens the coordination database makes (BR-2710): a parked landing is waiting or
  * landing, and the registered dispatcher has not beaten for two rounds → its process is probed (D-11) and, gone, a new
  * dispatcher is started, not waited for. One query when nothing is parked.
  */
@@ -110,9 +110,9 @@ export function reviveDispatcher(db: CoordDb, cwd?: string, opts: { readonly pro
   if (!parked) return { started: false };
   const reg = registration(db);
   // reason: with no dispatcher registered, a live holder is a landing asking to park, which starts one itself; only an
-  // entry whose holder is gone needs one started here, so commands run meanwhile do not start one each (BR-NEW-5)
+  // entry whose holder is gone needs one started here, so commands run meanwhile do not start one each (BR-2710)
   if (!reg && rows.every((r) => r.pid !== null && r.pid_start !== null && isGone({ pid: r.pid, start: r.pid_start }) === false)) return { started: false };
-  // reason: `probe` is a follower that saw the process its run names end: it probes at once instead of waiting for the beat to age (BR-NEW-5)
+  // reason: `probe` is a follower that saw the process its run names end: it probes at once instead of waiting for the beat to age (BR-2710)
   if (reg && !opts.probe && Date.now() - Date.parse(reg.beat) < 2 * DISPATCH_POLL_MS) return { started: false };
   if (reg && isGone({ pid: reg.pid, start: reg.pid_start }) !== true) return { started: false };
   return startDispatcher(db, cwd ?? dispatcherHome(db, parked.worktree));

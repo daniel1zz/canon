@@ -8,7 +8,7 @@ import { predictedConflicts } from "./wait.ts";
 
 /**
  * One step of waiting in the landing queue, the same for a landing process waiting itself and for the landing dispatcher
- * waiting on a parked landing's behalf (D-197, BR-NEW-3): one try for the turn (the entry's heartbeat, BR-2044), the
+ * waiting on a parked landing's behalf (D-197, BR-2708): one try for the turn (the entry's heartbeat, BR-2044), the
  * result of a batch it is tested in (BR-2172, BR-2173), a conflict predicted when main moved (BR-2153) and the deadline
  * (BR-2048). It decides, and writes nothing besides what tryTurn writes: what a result does is the landing's.
  */
