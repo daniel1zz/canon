@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { Say, Workspace } from "../workspace.ts";
 import { type Finding } from "../../knowledge/check/check.ts";
 import { bindToLander, claimOfWorktree, keepClaim, renewClaim, unbindFromLander } from "../claims/claims.ts";
-import { batchRefusal, enter, failKeepingPlace, failIfActive, finishEntry, heartbeat, holdsTurn, keptUntil, landerOf, lanesOf, narrowLanes, requeue, settleLocked, tryTurn } from "./queue/queue.ts";
+import { batchRefusal, enter, entryHolder, failKeepingPlace, failIfActive, failParked, finishEntry, heartbeat, holdsTurn, keptUntil, landerOf, lanesOf, narrowLanes, requeue, settleLocked } from "./queue/queue.ts";
 import { moveMainGuarded, snapshotDetail, withDesigner, workerLandingRefusal } from "./checks/delegation.ts";
 import { selfProcess, sessionProcess, type Proc } from "../claims/liveness.ts";
 import { noticeOverlaps } from "../session/overlap.ts";
@@ -24,8 +24,7 @@ import { isWorker } from "../delegation/worker.ts";
 import { delegation } from "../delegation/records.ts";
 import { passHeavyStep } from "../verify/heavy-step.ts";
 import { duplicateHeadings, hasLessons, LESSONS_SECTION, linesSaid } from "../../knowledge/documents/templates.ts";
-import { git, isClean, readBranchTip } from "../../kernel/git.ts";
-import { ok } from "../../kernel/result.ts";
+import { git, isClean } from "../../kernel/git.ts";
 import { ensureWatcher, pathCanonReads, timingOf } from "../watch/watch.ts";
 import { missingMessage, passesMeta, planClose } from "../execution/landing.ts";
 import { runHooks } from "../hooks/hooks.ts";
@@ -36,7 +35,10 @@ import { stopGroupsSync, TERM_WAIT_MS } from "../verify/stop-groups.ts";
 import { changesIn, ownDiffId, rebaseInProgress } from "./worktree-state.ts";
 import { checkDocumentsBeforeQueue, checkNow, CONTENT_REASONS, contentTree, repeatedRefusal } from "./repeat.ts";
 import { counted, isSubagent, refusalsInARow, STALL_LIMIT, stallAdvice, stalled } from "./stall.ts";
-import { keptNote, lostTurn, predictedConflicts, priorityNow, waitPollMs } from "./queue/wait.ts";
+import { keptNote, lostTurn, priorityNow, waitPollMs } from "./queue/wait.ts";
+import { startWaiting, waitStep, type Waiter } from "./queue/step.ts";
+import { park, parkingOn, unparkFrom, unparkTakeOver, type Parking } from "./park.ts";
+import { reviveDispatcher } from "./revive.ts";
 import { removeReviewTree } from "./checks/review-tree.ts";
 import { findingDetail, verifyChange } from "./checks/steps.ts";
 import { runLandingTests, tail, unreportedRelated } from "./checks/merged-tests.ts";
@@ -323,7 +325,8 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     // The claim names this lander until the landing ends, so the session exiting meanwhile frees it to no one (BR-2142, issue #17).
     h.bound = lander ? bindToLander(ws.db, wt, ws.actor, lander) : undefined;
     const reexec = reexecOf(opts, lander, h);
-    const out = await queueAndLand(ws, opts, say, { entry, subject, branch: branch.value, running: h.running, close: h.close, ...(reexec ? { reexec } : {}) });
+    const parking = parkingOf(opts, lander, h);
+    const out = await queueAndLand(ws, opts, say, { entry, subject, branch: branch.value, running: h.running, close: h.close, ...(reexec ? { reexec } : {}), ...(parking ? { park: parking } : {}) });
     // After the turn has ended, so a slow remote holds up no other landing; a failed push leaves this landing landed (BR-2259, BR-2260).
     if (out.kind === "landed") pushMain(ws, say);
     return out;
@@ -338,19 +341,27 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
 async function resumeHandedOver(ws: Workspace, opts: LandOptions, say: Say, handover: Handover, subject: string | null): Promise<LandOutcome> {
   const branch = git(ws.root, "rev-parse", "--abbrev-ref", "HEAD");
   const lander = selfProcess();
-  const taken = opts.run !== undefined && branch.ok ? takeOver(ws, handover, { subject, branch: branch.value, lander, run: opts.run }) : undefined;
+  // reason: a parked landing is taken back from the landing dispatcher that started this process (BR-2709); a handover
+  // file without park is a landing that handed itself over to a newly installed canon (BR-2704)
+  const parked = handover.park !== undefined;
+  const from = parked ? unparkFrom() : undefined;
+  const at = opts.run !== undefined && branch.ok ? { subject, branch: branch.value, lander, run: opts.run } : undefined;
+  const taken = at ? (parked ? unparkTakeOver(ws, handover, from, at) : takeOver(ws, handover, at)) : undefined;
   if (!taken?.ok) {
     const why = taken ? taken.error.message : opts.run === undefined ? "it is not a background landing" : `its branch cannot be read: ${branch.ok ? "" : branch.error.message}`;
-    console.error(`canon: this canon (${canonBuild()}) did not take over the landing waiting as process ${handover.from.pid}: ${why}`);
+    console.error(parked ? `canon: this canon (${canonBuild()}) did not take queue entry ${handover.entry} from the landing dispatcher${from ? ` (process ${from.pid})` : ""}: ${why}` : `canon: this canon (${canonBuild()}) did not take over the landing waiting as process ${handover.from.pid}: ${why}`);
     process.exit(EXIT.env);
   }
   // reason: the run's exit code is this process's from here on; until it took the entry over the run was the old landing's (BR-2390, BR-2704)
   recordExit(opts.run!);
   const t = taken.value;
-  say(`canon: took over queue entry ${t.entry} from process ${handover.from.pid} (canon ${handover.build}) with the newly installed canon (${canonBuild()}); it keeps waiting at the same place`);
+  const turn = "turn" in t && t.turn === true;
+  if (parked) say(`canon: took queue entry ${t.entry} back from the landing dispatcher (process ${from!.pid}) to go on with it (canon ${canonBuild()})`);
+  else say(`canon: took over queue entry ${t.entry} from process ${handover.from.pid} (canon ${handover.build}) with the newly installed canon (${canonBuild()}); it keeps waiting at the same place`);
   return guarded(ws, say, subject, lander, { entry: t.entry, close: t.close, bound: t.binding }, async (h) => {
     const reexec = reexecOf(opts, lander, h);
-    const out = await queueAndLand(ws, opts, say, { entry: t.entry, subject, branch: handover.branch, running: h.running, close: h.close, resume: { deadline: t.deadline, queued: t.queued }, ...(reexec ? { reexec } : {}) });
+    const parking = parkingOf(opts, lander, h);
+    const out = await queueAndLand(ws, opts, say, { entry: t.entry, subject, branch: handover.branch, running: h.running, close: h.close, resume: { deadline: t.deadline, queued: t.queued, turn }, ...(reexec ? { reexec } : {}), ...(parking ? { park: parking } : {}) });
     if (out.kind === "landed") pushMain(ws, say);
     return out;
   });
@@ -366,12 +377,24 @@ function reexecOf(opts: LandOptions, lander: Proc | undefined, h: Held): Reexec 
   return { watch: new InstallWatch(bg.installed), run: opts.run, argv: bg.argv, lander, binding: () => h.bound };
 }
 
+/**
+ * What a background landing needs to park with the landing dispatcher while it waits (D-197, BR-2707); undefined for a
+ * landing in the caller's process, when this process's start could not be read, or with parking turned off.
+ */
+function parkingOf(opts: LandOptions, lander: Proc | undefined, h: Held): Parking | undefined {
+  const bg = opts.background;
+  if (opts.run === undefined || !bg || !lander || !parkingOn()) return undefined;
+  return { run: opts.run, argv: bg.argv, lander, binding: () => h.bound, notBefore: 0, onPark: (run) => { h.parkRun = run; } };
+}
+
 /** What a landing holds once it has made them, which its signal handler and its end give back (BR-2099, BR-2018, BR-2142). */
 interface Held {
   close: CloseCommit | undefined;
   entry: number | undefined;
   bound: ReturnType<typeof bindToLander> | undefined;
   readonly running: Running;
+  /** The run directory while this landing asks the dispatcher to take its entry (BR-2707). */
+  parkRun?: string | undefined;
 }
 
 /**
@@ -406,7 +429,7 @@ async function guarded(ws: Workspace, say: Say, subject: string | null, lander: 
       // reason: BR-2307 ends a landing with land.killed; the lander never reaches this before queueing today, but an await added before enqueue would (D-58).
       ws.db.event(ws.actor, "land.killed", subject, { signal, rebaseAborted: aborted, ...left });
       if (h.close) reopen(wt, h.close, say);
-    } else if (waitWhileLocked(ws, h.entry, say) && failIfActive(ws.db, h.entry, "killed", lander ?? null, ws.config.landKeepPlaceMs)) {
+    } else if (waitWhileLocked(ws, h.entry, say) && (failIfActive(ws.db, h.entry, "killed", lander ?? null, ws.config.landKeepPlaceMs) || stopParking(ws, h))) {
       // reason: the entry keeps its place for this change's next landing from this worktree, like a timeout (BR-2368, D-75).
       const until = keptUntil(ws.db, h.entry);
       if (until) say(`landing stopped by ${signal}; this landing keeps its place in the queue until ${until}: landing again from this worktree before then puts it back ahead of the landings queued after it`);
@@ -436,6 +459,19 @@ async function guarded(ws: Workspace, say: Say, subject: string | null, lander: 
     process.off("SIGTERM", onSignal);
     process.off("SIGINT", onSignal);
   }
+}
+
+/**
+ * A signal while the landing asks the dispatcher to take its entry, after the dispatcher took it (BR-2707, BR-2099):
+ * the parked entry is given up as the landing would give up its own, and the claim bound to the dispatcher goes back to
+ * the session process. False when the landing was not parking or the entry is not parked under its run.
+ */
+function stopParking(ws: Workspace, h: Held): boolean {
+  if (h.parkRun === undefined || h.entry === undefined) return false;
+  const holder = entryHolder(ws.db, h.entry);
+  if (!failParked(ws.db, h.entry, h.parkRun, ws.config.landKeepPlaceMs)) return false;
+  if (h.bound && holder?.pid != null && holder.pidStart !== null) unbindFromLander(ws.db, { ...h.bound, lander: { pid: holder.pid, start: holder.pidStart } });
+  return true;
 }
 
 /**
@@ -473,82 +509,59 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn):
   const wt = ws.root;
   const main = ws.config.main;
   const { entry, subject } = t;
-  let deadline = t.resume?.deadline ?? Date.now() + opts.timeoutMs;
-  const queued = t.resume?.queued ?? Date.now();
-  let lastAhead = -1;
-  let lastWaiting = "";
-  let lastMain = "";
-  // When this entry started being tested in another lander's batch; that time does not count toward the timeout (BR-2048).
-  let batchedSince: number | undefined;
+  const s = startWaiting(t.resume?.deadline ?? Date.now() + opts.timeoutMs, t.resume?.queued ?? Date.now());
   const poll = waitPollMs(ws.config.landerStaleMs);
+  const w: Waiter = { db: ws.db, entry, wt, main, staleMs: ws.config.landerStaleMs, keepMs: ws.config.landKeepPlaceMs, actor: ws.actor };
+  // reason: a landing the dispatcher took the turn for starts with its turn; the dispatcher recorded land.turn (BR-2709, BR-2122)
+  let turnTaken = t.resume?.turn === true;
   // reason: with lanes a landing goes back to waiting at its place when its lanes grew on the rebased tree (BR-2674) or its
   // lane result went stale in the gate (BR-2676); the time it spent in its turn does not count toward the timeout
   for (;;) {
-  for (;;) {
-    const turn = tryTurn(ws.db, entry, ws.config.landerStaleMs, priorityNow(ws), { ms: ws.config.landKeepPlaceMs, actor: ws.actor });
-    if (!turn.batched && batchedSince !== undefined) {
-      // reason: the deadline moves later by the time spent in the batch, so a member that comes back keeps the wait it had left (BR-2048, issue #75).
-      deadline += Date.now() - batchedSince;
-      batchedSince = undefined;
+  while (!turnTaken) {
+    const step = waitStep(w, s, priorityNow(ws), say, { hint: "; the landing goes on in the background: a timeout or Ctrl-C only stops following it, canon work land again follows it, --stop stops it" });
+    // reason: a parked entry ahead lost its dispatcher; it is started again rather than the entry skipped (BR-2098, BR-2710)
+    if (step.turn.revive) reviveDispatcher(ws.db, ws.primary);
+    if (step.kind === "lost") return lostTurn(ws, subject, wt, step.state, "queue");
+    if (step.kind === "landed") return landedInBatch(ws, opts, say, { entry, subject }, step.by);
+    if (step.kind === "refused") {
+      ws.db.event(ws.actor, "land.refuse", subject, { reason: step.by.reason, message: step.by.message.slice(0, 2000), batched_by: step.by.leader, diff: ownDiffId(wt, main) });
+      return { kind: "refused", reason: step.by.reason, message: step.by.message };
     }
-    // A later lander skipped this entry while it was silent; it may already have moved main (BR-2144, issue #29).
-    if (turn.lost !== undefined) return lostTurn(ws, subject, wt, turn.lost, "queue");
-    // The lander ahead tested this change in its batch and landed it (BR-2172).
-    if (turn.landedBy) return landedInBatch(ws, opts, say, { entry, subject }, turn.landedBy);
-    // The lander ahead found that the floor fails once this change joins its batch (BR-2173).
-    if (turn.refusedBy) {
-      ws.db.event(ws.actor, "land.refuse", subject, { reason: turn.refusedBy.reason, message: turn.refusedBy.message.slice(0, 2000), batched_by: turn.refusedBy.leader, diff: ownDiffId(wt, main) });
-      return { kind: "refused", reason: turn.refusedBy.reason, message: turn.refusedBy.message };
-    }
-    // While another lander tests this change in its batch, it neither refuses nor times out: the batch settles it (BR-2172).
-    if (turn.batched) {
-      batchedSince ??= Date.now();
-      if (lastAhead !== -2) say(`being tested in the batch of queue entry ${turn.batched.leader}; keep this worktree as it is`);
-      lastAhead = -2;
-      await Bun.sleep(poll);
-      continue;
-    }
-    if (turn.mine) {
+    if (step.kind === "mine") {
       // How long this lander waited in the queue, separate from how long its floor takes (BR-2122).
       // reason: the machine load at the turn lets canon work start say how long turns take when it is this busy (BR-2400)
-      ws.db.event(ws.actor, "land.turn", subject, { entry, waited_ms: Date.now() - queued, ...loadDetail() });
+      ws.db.event(ws.actor, "land.turn", subject, { entry, waited_ms: Date.now() - s.queued, ...loadDetail() });
+      turnTaken = true;
       break;
     }
-    // reason: said the first time the lander waits, the moment a session needs it, instead of in every session's guide (BR-2654, D-169)
-    const background = lastAhead === -1 ? "; the landing goes on in the background: a timeout or Ctrl-C only stops following it, canon work land again follows it, --stop stops it" : "";
-    // reason: with lanes only the entries in the lanes it occupies hold it back, so only they are counted, lane by lane (BR-2674)
-    const waiting = turn.aheadIn ? `canon: waiting: ${turn.aheadIn.filter((a) => a.ahead > 0).map((a) => `${a.ahead} landing(s) ahead in lane ${a.lane}`).join(", ") || `${turn.ahead} landing(s) ahead`}` : `waiting: ${turn.ahead} landing(s) ahead`;
-    if (waiting !== lastWaiting) say(`${waiting}${background}`);
-    lastWaiting = waiting;
-    lastAhead = turn.ahead;
-    // Each time main moves while this lander waits, a merge of main and HEAD in memory predicts the rebase:
-    // a conflict refuses now instead of when the turn comes, and the worktree is not touched (BR-2153, D-22).
-    // reason: main's commit is read from the ref files at every poll, git only when they do not settle it (C-836)
-    const read = readBranchTip(wt, main);
-    const tip = read !== undefined ? ok(read) : git(wt, "rev-parse", main);
-    if (tip.ok && tip.value !== lastMain) {
-      lastMain = tip.value;
-      const predicted = predictedConflicts(wt, tip.value);
-      if (!predicted.ok) say(`conflict check while waiting did not run (${predicted.error}); a conflict shows at the turn`);
-      const files = predicted.ok ? predicted.files : [];
-      if (files.length > 0) {
-        const found = `while waiting to land: a merge with ${main} ${tip.value.slice(0, 9)} conflicts in: ${files.join(", ")}\nResolve with \`git rebase ${main}\` in ${wt}, then land again.`;
-        const until = failKeepingPlace(ws.db, entry, `conflict: ${found.slice(0, 500)}`, ws.config.landKeepPlaceMs);
-        const message = found + keptNote(until);
-        ws.db.event(ws.actor, "land.refuse", subject, { reason: "conflict", message: message.slice(0, 2000), early: true, diff: ownDiffId(wt, main), ...(until ? { keeps_place_until: until } : {}) });
-        return { kind: "refused", reason: "conflict", message };
-      }
+    if (step.kind === "conflict") {
+      const found = `while waiting to land: a merge with ${main} ${step.tip.slice(0, 9)} conflicts in: ${step.files.join(", ")}\nResolve with \`git rebase ${main}\` in ${wt}, then land again.`;
+      const until = failKeepingPlace(ws.db, entry, `conflict: ${found.slice(0, 500)}`, ws.config.landKeepPlaceMs);
+      const message = found + keptNote(until);
+      ws.db.event(ws.actor, "land.refuse", subject, { reason: "conflict", message: message.slice(0, 2000), early: true, diff: ownDiffId(wt, main), ...(until ? { keeps_place_until: until } : {}) });
+      return { kind: "refused", reason: "conflict", message };
     }
-    if (Date.now() > deadline) {
+    if (step.kind === "timeout") {
       // reason: a landing that gave up waiting keeps its place for its own next landing, like a conflict (BR-2368, D-75).
       const until = failKeepingPlace(ws.db, entry, "timeout", ws.config.landKeepPlaceMs);
-      ws.db.event(ws.actor, "land.refuse", subject, { reason: "timeout", ahead: turn.ahead, diff: ownDiffId(wt, main), ...(until ? { keeps_place_until: until } : {}) });
-      return { kind: "timeout", ahead: turn.ahead, ...(until ? { keepsPlaceUntil: until } : {}) };
+      ws.db.event(ws.actor, "land.refuse", subject, { reason: "timeout", ahead: step.ahead, diff: ownDiffId(wt, main), ...(until ? { keeps_place_until: until } : {}) });
+      return { kind: "timeout", ahead: step.ahead, ...(until ? { keepsPlaceUntil: until } : {}) };
     }
-    // reason: only here, waiting with the turn not come and in no batch, is nothing of the landing under way, so it hands over
-    // to a newly installed canon only here; a stat per poll, no process (BR-2704)
-    const installed = t.reexec?.watch.due();
-    if (installed && t.reexec && (await handOver(ws, t.reexec, installed, { entry, subject, branch: t.branch, close: t.close !== undefined, deadline, queued }, t.running, say))) handedOff();
+    if (!step.batched) {
+      // reason: only here, waiting with the turn not come and in no batch, is nothing of the landing under way, so only here
+      // does it park with the landing dispatcher (D-197, BR-2707) or, when it does not, hand over to a newly installed
+      // canon; parking comes first (BR-2704)
+      const standing = { entry, subject, branch: t.branch, close: t.close !== undefined, deadline: s.deadline, queued: s.queued };
+      if (t.park && Date.now() >= t.park.notBefore) {
+        t.park.onPark(t.park.run);
+        const parked = await park(ws, t.park, standing, say);
+        if (parked) handedOff();
+        t.park.onPark(undefined);
+      }
+      // reason: a stat per poll, no process (BR-2704)
+      const installed = t.reexec?.watch.due();
+      if (installed && t.reexec && (await handOver(ws, t.reexec, installed, standing, t.running, say))) handedOff();
+    }
     await Bun.sleep(poll);
   }
 
@@ -563,9 +576,10 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn):
     clearInterval(beat);
   }
   if (result !== "again") return result;
-  deadline += Date.now() - began;
-  lastAhead = -2;
-  lastWaiting = "";
+  s.deadline += Date.now() - began;
+  s.lastAhead = -2;
+  s.lastWaiting = "";
+  turnTaken = false;
   }
 }
 
@@ -590,10 +604,15 @@ type Turn = {
   branch: string;
   running: Running;
   close: CloseCommit | undefined;
-  /** For a landing that took another one's entry over: the deadline and queue time it took over (BR-2704). */
-  resume?: { readonly deadline: number; readonly queued: number };
+  /**
+   * For a landing that took another one's entry over: the deadline and queue time it took over (BR-2704); `turn` when the
+   * landing dispatcher took its turn for it (BR-2709).
+   */
+  resume?: { readonly deadline: number; readonly queued: number; readonly turn?: boolean };
   /** For a background landing: how it hands itself over to a newly installed canon while it waits (BR-2704). */
   reexec?: Reexec;
+  /** For a background landing: how it parks with the landing dispatcher while it waits (BR-2707). */
+  park?: Parking;
 };
 
 async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Promise<LandOutcome | "again"> {

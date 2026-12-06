@@ -7,6 +7,7 @@ import { isGone, processOf } from "../claims/liveness.ts";
 import { enqueue, finishEntry } from "./queue/queue.ts";
 import { HANDOVER_ENV, InstallWatch, installedAt, takeOver, type Handover } from "./reexec.ts";
 import { LAUNCHER_ENV } from "./detach.ts";
+import { NO_PARK_ENV } from "./park.ts";
 
 // reason: these tests start the real CLI through a launcher script they replace, as installing a new canon does (BR-2704).
 const TIMED = 120_000;
@@ -42,7 +43,8 @@ function blocker(root: string): number {
 }
 
 function follower(cwd: string, launcher: string) {
-  const env: Record<string, string | undefined> = { ...process.env, CANON_ACTOR: "agent:a", [LAUNCHER_ENV]: launcher };
+  // reason: these are the tests of a landing that waits itself; a landing that parks with the dispatcher hands over as BR-2707 says (D-197)
+  const env: Record<string, string | undefined> = { ...process.env, CANON_ACTOR: "agent:a", [LAUNCHER_ENV]: launcher, [NO_PARK_ENV]: "0" };
   delete env["CLAUDECODE"];
   return Bun.spawn(["bun", CLI, "work", "land"], { cwd, stdout: "pipe", stderr: "pipe", env });
 }

@@ -95,7 +95,29 @@ export interface Handover {
   /** The canon build the old landing runs (BR-2475). */
   readonly build: string;
   readonly installed: string;
+  /** Set in a parked landing's `park.json`: what the landing dispatcher needs to start it again (D-197, BR-2707). */
+  readonly park?: ParkInfo;
 }
+
+/** What a parked landing leaves the dispatcher besides the handover: how to start it again, and the settings it waits by (BR-2707). */
+export interface ParkInfo {
+  readonly run: string;
+  /** The landing's own options (BR-2390). */
+  readonly argv: readonly string[];
+  /** The whole environment the landing was started with, so what it runs gets the session's environment (BR-2709). */
+  readonly env: Readonly<Record<string, string>>;
+  readonly main: string;
+  readonly staleMs: number;
+  readonly keepMs: number;
+  readonly leaseMs: number;
+  /** When it parked, in ms since the epoch. */
+  readonly at: number;
+}
+
+const parkInfo = (p: unknown): p is ParkInfo => {
+  const q = p as Partial<ParkInfo> | null;
+  return typeof q === "object" && q !== null && typeof q.run === "string" && Array.isArray(q.argv) && q.argv.every((a) => typeof a === "string") && typeof q.env === "object" && q.env !== null && Object.values(q.env).every((v) => typeof v === "string") && typeof q.main === "string" && typeof q.staleMs === "number" && typeof q.keepMs === "number" && typeof q.leaseMs === "number" && typeof q.at === "number";
+};
 
 /** The handover file this process was started with, taken out of the environment so nothing it starts sees it. */
 export function handoverFile(): string | undefined {
@@ -113,7 +135,7 @@ export function readHandover(path: string): Result<Handover> {
   }
   const proc = (p: unknown): p is Proc => typeof p === "object" && p !== null && typeof (p as Proc).pid === "number" && typeof (p as Proc).start === "string";
   const prior = h.prior === null || (typeof h.prior === "object" && typeof h.prior?.pid === "number" && typeof h.prior.pid_start === "string");
-  if (h.v !== 1 || typeof h.entry !== "number" || !proc(h.from) || typeof h.actor !== "string" || typeof h.worktree !== "string" || !(h.subject === null || typeof h.subject === "string") || typeof h.branch !== "string" || typeof h.close !== "boolean" || !prior || typeof h.deadline !== "number" || typeof h.queued !== "number" || typeof h.build !== "string" || typeof h.installed !== "string") {
+  if (h.v !== 1 || typeof h.entry !== "number" || !proc(h.from) || typeof h.actor !== "string" || typeof h.worktree !== "string" || !(h.subject === null || typeof h.subject === "string") || typeof h.branch !== "string" || typeof h.close !== "boolean" || !prior || typeof h.deadline !== "number" || typeof h.queued !== "number" || typeof h.build !== "string" || typeof h.installed !== "string" || (h.park !== undefined && !parkInfo(h.park))) {
     return err("io", `the handover file ${path} is not one this canon reads (version ${JSON.stringify(h.v)})`);
   }
   return ok(h as Handover);

@@ -7,6 +7,7 @@ import { err, ok, type Result } from "../kernel/result.ts";
 import { readConfig, type Config } from "../invocation/config.ts";
 import { git, listWorktreesLocked, toplevel } from "../kernel/git.ts";
 import { agentSession, sessionActor } from "../kernel/agent.ts";
+import { reviveDispatcher } from "./land/revive.ts";
 
 /**
  * Everything a command needs: which worktree it runs in, where the primary checkout is, the shared
@@ -89,6 +90,10 @@ export function openWorkspace(cwd: string, as?: string, env: Record<string, stri
   if (!wts.ok) return wts;
   const primary = wts.value[0]?.path;
   if (!primary) return err("io", "git reports no worktrees");
+  // reason: every command that opens the coordination database starts the landing dispatcher again when parked landings
+  // lost it; one query when nothing is parked (BR-2710, D-197)
+  const revived = reviveDispatcher(db.value, primary);
+  if (revived.error) process.stderr.write(`canon: note: ${revived.error}; the parked landings wait until a canon command starts it\n`);
   return ok({ root: root.value, primary, db: db.value, config: config.value, actor: actor.value });
 }
 

@@ -1,15 +1,18 @@
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import type { Workspace } from "../workspace.ts";
 import { logFile } from "../hooks/hooks.ts";
 import { canonCommand } from "../watch/watch.ts";
 import { isGone, processOf, type Proc } from "../claims/liveness.ts";
-import { attemptIn } from "./queue/interrupted.ts";
+import { attemptIn, closeCommitOf } from "./queue/interrupted.ts";
+import { failParked, parkedRun } from "./queue/queue.ts";
+import { reopen } from "./finish/finish.ts";
 import { EXIT } from "../../invocation/command.ts";
 import { git } from "../../kernel/git.ts";
 import { groupAlive } from "../verify/stop-groups.ts";
 import { hideFromSelf } from "../verify/heavy-step.ts";
+import { LAUNCHER_ENV, reviveDispatcher } from "./revive.ts";
 
 /**
  * A landing runs in its own background process; `canon work land` only follows it (D-80, BR-2390..BR-2393). The
@@ -20,11 +23,14 @@ import { hideFromSelf } from "../verify/heavy-step.ts";
 
 export const RUN_ENV = "CANON_LAND_RUN";
 
+/** A parked landing's file in its run directory (D-197, BR-2707); removed once the run has its exit code. */
+export const PARK_FILE = "park.json";
+
 /**
  * Names the launcher a background landing is started with instead of canon's own executable, e.g. a script that execs
  * canon; replacing that file is then what installs a new canon for the landings it started (BR-2704).
  */
-export const LAUNCHER_ENV = "CANON_LAND_LAUNCHER";
+export { LAUNCHER_ENV } from "./revive.ts";
 
 /** The command that starts canon for a background job: the launcher LAUNCHER_ENV names, else canon itself (BR-2390, BR-2704). */
 export function landCommand(env: Record<string, string | undefined> = process.env): string[] {
@@ -90,6 +96,8 @@ export function recordExit(dir: string): void {
     } catch {
       /* the follower reports a landing that ended without a recorded result */
     }
+    // reason: park.json holds the landing's whole environment; it is not kept once the run is over (D-197)
+    rmSync(join(dir, PARK_FILE), { force: true });
   });
 }
 
@@ -211,11 +219,21 @@ async function gone(l: Lander): Promise<void> {
   else if ("recorded" in l) for (const until = Date.now() + GONE_MS; isGone(l.recorded) === false && Date.now() < until; ) await Bun.sleep(POLL_MS / 4);
 }
 
+/** How often a follower reads a parked landing's output: it rarely changes while the dispatcher waits for it (D-197). */
+const PARKED_POLL_MS = 1_000;
+/** How long a follower waits for a new dispatcher to name itself in a parked run whose dispatcher is gone (BR-2710). */
+const REVIVE_WAIT_MS = 10_000;
+
+/** Whether this run's landing is parked with the landing dispatcher: its entry is waiting or landing with `parked` naming the run. */
+export const isParkedRun = (ws: Workspace, dir: string): boolean => parkedRun(ws.db, dir);
+
 /**
  * Follows a background landing (BR-2390): prints its standard output and standard error as they grow, from the start,
- * and returns its exit code once it ends, marking it seen. A landing whose process ended without writing its exit
- * code (killed where no handler runs) returns 75 with what to do next. A SIGINT, SIGTERM or SIGHUP to the follower only
- * detaches it (BR-2391).
+ * and returns its exit code once it ends, marking it seen. It follows the process the run's `pid` file names at each
+ * read, so it goes on across a handover (BR-2704), parking with the landing dispatcher and the landing process the
+ * dispatcher starts again (D-197); while the landing is parked it reads once a second and starts the dispatcher again
+ * when it is gone (BR-2710). A landing whose process ended without writing its exit code (killed where no handler runs)
+ * returns 75 with what to do next. A SIGINT, SIGTERM or SIGHUP to the follower only detaches it (BR-2391).
  */
 export async function follow(ws: Workspace, dir: string, lander: Lander, pid: number | null, job: BackgroundJob = LANDING): Promise<number> {
   let following = lander;
@@ -230,22 +248,41 @@ export async function follow(ws: Workspace, dir: string, lander: Lander, pid: nu
   };
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
   for (const s of signals) process.on(s, detach);
+  // reason: the process the run's pid file names now, when it is another live one than the one followed (BR-2704, D-197)
+  const switched = (): boolean => {
+    const next = runProcess(dir);
+    if (!next || next.pid === pidOf(following) || isGone(next) !== false) return false;
+    following = { recorded: next };
+    shown = next.pid;
+    return true;
+  };
   try {
     for (;;) {
       out = drain(join(dir, "out"), 1, out);
       err = drain(join(dir, "err"), 2, err);
       const code = exitOf(dir);
+      const parked = job === LANDING && code === undefined && isParkedRun(ws, dir);
+      if (parked) reviveDispatcher(ws.db, ws.primary);
+      if (code === undefined && runProcess(dir)?.pid !== pidOf(following)) switched();
       if (code !== undefined || ended(following)) {
         // reason: the exit file is written as the process exits, so it is read once more after the process is seen gone (BR-2390)
         const last = code ?? exitOf(dir);
-        // reason: a landing that handed itself over to a newly installed canon ends without an exit code after naming the
-        // process that took over in the run's pid file; the run goes on there, so it is followed on (BR-2704)
-        const next = last === undefined ? runProcess(dir) : undefined;
-        if (next && next.pid !== pidOf(following) && isGone(next) === false) {
-          following = { recorded: next };
-          shown = next.pid;
-          continue;
+        // reason: a landing that handed itself over (to a newly installed canon, BR-2704, or to the landing dispatcher, D-197)
+        // ends without an exit code after naming the process that took over in the run's pid file; the run goes on there
+        if (last === undefined && switched()) continue;
+        // reason: a parked landing whose dispatcher is gone waits for a new one to name itself in the pid file (BR-2710)
+        if (last === undefined && job === LANDING && isParkedRun(ws, dir)) {
+          const until = Date.now() + REVIVE_WAIT_MS;
+          let back = false;
+          while (!back && Date.now() < until && exitOf(dir) === undefined) {
+            reviveDispatcher(ws.db, ws.primary, { probe: true });
+            await Bun.sleep(POLL_MS * 2);
+            back = switched();
+          }
+          if (back || exitOf(dir) !== undefined) continue;
         }
+        // reason: the exit code may be written by the landing process the dispatcher started, after the follower last looked at the pid file
+        if (last !== undefined) switched();
         out = drain(join(dir, "out"), 1, out);
         err = drain(join(dir, "err"), 2, err);
         writeFileSync(join(dir, "seen"), "");
@@ -255,7 +292,7 @@ export async function follow(ws: Workspace, dir: string, lander: Lander, pid: nu
         writeSync(2, `canon: the ${job.noun} process${shown !== null ? ` ${shown}` : ""} ended without recording a result (killed where no handler runs); run ${job.again} again: it says what was left and cleans it up\n`);
         return EXIT.timeout;
       }
-      await Bun.sleep(POLL_MS);
+      await Bun.sleep(parked ? PARKED_POLL_MS : POLL_MS);
     }
   } finally {
     for (const s of signals) process.off(s, detach);
@@ -282,6 +319,9 @@ export async function landInBackground(ws: Workspace, args: readonly string[]): 
     if (last) {
       const a = attemptIn(ws.db, ws.config.main, ws.root);
       if (a && a.id === last.id && a.state === "running" && a.pid !== null && a.pidStart !== null) return { running: last, proc: { pid: a.pid, start: a.pidStart } };
+      // reason: a landing parked with the landing dispatcher still runs; it is followed through the process its run names (BR-2392, D-197)
+      const named = a?.state === "parked" && a.id === last.id ? runProcess(last.dir) : undefined;
+      if (named) return { running: last, proc: named };
       if (exitOf(last.dir) !== undefined && !existsSync(join(last.dir, "seen"))) return { unseen: last };
     }
     const dir = newRunDir(ws);
@@ -316,6 +356,12 @@ export async function landInBackground(ws: Workspace, args: readonly string[]): 
  * waits for it to end and prints its output. 0 once stopped; not found when no landing is running here.
  */
 export async function stopLanding(ws: Workspace): Promise<{ ok: true; code: number } | { ok: false; code: "not_found" | "io"; message: string }> {
+  const first = attemptIn(ws.db, ws.config.main, ws.root);
+  // reason: a parked landing is given up by this process itself; the landing dispatcher is never signalled (BR-2393, D-197)
+  if (first?.state === "parked" && first.parked) {
+    const stopped = await stopParked(ws, first.parked.run, first.ts);
+    if (stopped) return stopped;
+  }
   const a = attemptIn(ws.db, ws.config.main, ws.root);
   if (!a || a.state !== "running" || a.pid === null || a.pidStart === null) return { ok: false, code: "not_found", message: `no landing is running from this worktree (${ws.root})` };
   try {
@@ -340,6 +386,63 @@ export async function stopLanding(ws: Workspace): Promise<{ ok: true; code: numb
   }
   writeSync(1, `stopped the landing started ${a.ts} (process ${a.pid})\n`);
   return { ok: true, code: EXIT.ok };
+}
+
+/**
+ * `--stop` for a landing parked with the landing dispatcher (BR-2393, D-197): in one write transaction its entry, still
+ * waiting (or with its turn just taken) under this run, is failed as `killed`, keeping its place (BR-2099, BR-2368), and
+ * `land.killed` is recorded; then this process takes the close commit back, puts the claim back on the session process,
+ * writes the run's exit code 143 and prints the run. An entry a leader has locked in a batch is waited for until the
+ * batch settles. Undefined when the landing left for a landing process meanwhile: that one is signalled as before.
+ */
+async function stopParked(ws: Workspace, run: string, since: string): Promise<{ ok: true; code: number } | undefined> {
+  const park = readHandoverFile(join(run, PARK_FILE));
+  const keepMs = park?.park?.keepMs ?? ws.config.landKeepPlaceMs;
+  let said = false;
+  for (;;) {
+    const r = ws.db.db.transaction(() => {
+      const row = ws.db.db.query<{ id: number; state: string; batch: number | null; pid: number | null; pid_start: string | null; subject: string | null }, [string]>("SELECT id, state, batch, pid, pid_start, subject FROM queue WHERE parked = ? AND state IN ('waiting','landing') ORDER BY id DESC LIMIT 1").get(run);
+      if (!row) return undefined;
+      if (row.state === "landing" && row.batch !== null) return "locked" as const;
+      const failed = failParked(ws.db, row.id, run, keepMs);
+      if (!failed) return undefined;
+      ws.db.event(ws.actor, "land.killed", row.subject, { signal: "SIGTERM", parked: true, entry: row.id, ...(failed.until ? { keeps_place_until: failed.until } : {}) });
+      return { row, until: failed.until };
+    }).immediate();
+    if (r === undefined) return undefined;
+    if (r === "locked") {
+      if (!said) writeSync(2, "canon: the parked landing is locked in a batch whose leader is moving main; waiting for the batch to settle\n");
+      said = true;
+      await Bun.sleep(POLL_MS * 5);
+      continue;
+    }
+    const lines: string[] = [];
+    const say = (l: string) => lines.push(l);
+    if (r.until) say(`landing stopped by canon work land --stop while parked; this landing keeps its place in the queue until ${r.until}: landing again from this worktree before then puts it back ahead of the landings queued after it`);
+    if (park?.close) {
+      const close = closeCommitOf(ws.root, park.subject);
+      if (close) reopen(ws.root, close, say);
+    }
+    // reason: the claim named the dispatcher while the landing was parked; it names the session process again (BR-2142)
+    if (park?.prior && r.row.pid !== null && r.row.pid_start !== null) ws.db.db.query("UPDATE claims SET pid = ?, pid_start = ?, version = version + 1 WHERE worktree = ? AND holder = ? AND pid = ? AND pid_start = ?").run(park.prior.pid, park.prior.pid_start, ws.root, park.actor, r.row.pid, r.row.pid_start);
+    appendFileSync(join(run, "out"), lines.map((l) => `${l}\n`).join(""));
+    writeFileSync(join(run, "exit"), "143");
+    rmSync(join(run, PARK_FILE), { force: true });
+    drain(join(run, "out"), 1, 0);
+    drain(join(run, "err"), 2, 0);
+    writeFileSync(join(run, "seen"), "");
+    writeSync(1, `stopped the landing started ${since}, parked with the landing dispatcher (queue entry ${r.row.id})\n`);
+    return { ok: true, code: EXIT.ok };
+  }
+}
+
+/** A handover or park file, or undefined when it cannot be read. */
+function readHandoverFile(path: string): { subject: string | null; actor: string; close: boolean; prior: { pid: number; pid_start: string } | null; park?: { keepMs: number } } | undefined {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as ReturnType<typeof readHandoverFile>;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

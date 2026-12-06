@@ -188,6 +188,15 @@ CREATE TABLE IF NOT EXISTS landed_reviewer (
   pid_start  TEXT NOT NULL,
   started_at TEXT NOT NULL
 );
+-- The one landing dispatcher of this clone, waiting for every parked landing: its process, build and last round (D-197, BR-2706).
+CREATE TABLE IF NOT EXISTS land_dispatcher (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  pid        INTEGER NOT NULL,
+  pid_start  TEXT NOT NULL,
+  build      TEXT NOT NULL,
+  beat       TEXT NOT NULL,
+  started_at TEXT NOT NULL
+);
 -- The acceptances after landing, queued by the landing and run one at a time by one runner (BR-2544, BR-2667, D-173).
 CREATE TABLE IF NOT EXISTS acceptances (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,  -- queue order
@@ -344,6 +353,8 @@ const ADDED_COLUMNS: readonly (readonly [string, string])[] = [
   ["queue", "lanes TEXT"],
   // When the landing reached the gate that moves main one at a time; null while it is not there (BR-2676, D-174).
   ["queue", "gate_at TEXT"],
+  // The run directory of a waiting landing parked with the landing dispatcher, null while its own process holds it (D-197, BR-2707).
+  ["queue", "parked TEXT"],
 ];
 
 /**
@@ -500,6 +511,18 @@ export class CoordDb {
       this.db
         .query("INSERT INTO events(ts, actor, kind, subject, detail, worktree, canon) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(new Date().toISOString(), actor, kind, subject, JSON.stringify(detail), this.worktree, canonBuild()).lastInsertRowid,
+    );
+  }
+
+  /**
+   * Writes one event as recorded from `worktree`: the landing dispatcher records an entry's events under the worktree it
+   * waits for, not under the checkout it runs in, so the readers that find a landing by its worktree find them (D-197).
+   */
+  eventAt(worktree: string, actor: string, kind: string, subject: string | null, detail: Record<string, unknown>): number {
+    return Number(
+      this.db
+        .query("INSERT INTO events(ts, actor, kind, subject, detail, worktree, canon) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(new Date().toISOString(), actor, kind, subject, JSON.stringify(detail), worktree, canonBuild()).lastInsertRowid,
     );
   }
 

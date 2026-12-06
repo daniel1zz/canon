@@ -9,6 +9,7 @@ import { hookStatus } from "../../install/hook.ts";
 import { land } from "./land.ts";
 import { backgroundRun, installedFile, landArgs, landInBackground, recordExit, stopLanding } from "./detach.ts";
 import { handoverFile, installedAt, readHandover } from "./reexec.ts";
+import { runDispatcher } from "./dispatcher.ts";
 import { STALL_LIMIT, unstall } from "./stall.ts";
 import { choreIn, isChore } from "../session/subject.ts";
 import { isWorker } from "../delegation/worker.ts";
@@ -31,8 +32,17 @@ function landingCommand(chore: boolean) { return defineCommand({
     stop: { type: "boolean", description: "Stop this worktree's landing running in the background; it gives its turn up" },
     critical: { type: "string", description: "Raise this landing to critical with the reason: it is then always accepted after landing (BR-2543); nothing lowers it" },
     ...AS_ARG,
+    ...(chore ? {} : { dispatch: { type: "boolean" as const, description: "Internal, started by canon itself: wait for this repository's parked landings (D-197)" } }),
   },
   async run({ args }) {
+    if ("dispatch" in args && args.dispatch) {
+      if (args.finish || args.timeout !== undefined || args.critical !== undefined || args.stop || args.as !== undefined) fail({ code: "invalid", message: "--dispatch takes no other option" });
+      // reason: the dispatcher runs in the primary checkout and reads no worktree's config for the entries it holds (D-197, BR-2706)
+      const here = workspace();
+      if (here.root !== here.primary) process.chdir(here.primary);
+      const ws = here.root === here.primary ? here : workspace();
+      process.exit(await runDispatcher(ws));
+    }
     const run = backgroundRun();
     // reason: read first, so a canon installed while this one loads is still seen as newer than the one it runs (BR-2704)
     const installed = run !== undefined ? installedAt(installedFile()) : undefined;

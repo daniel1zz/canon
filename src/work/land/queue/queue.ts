@@ -37,6 +37,8 @@ export interface QueueEntry {
   readonly state: string;
   readonly enqueued_at: string;
   readonly heartbeat: string;
+  /** The run directory while the entry is parked with the landing dispatcher (D-197); only where it is read. */
+  readonly parked?: string | null;
 }
 
 /** `lander` is the landing process itself, so a waiter can see at once that it died (D-11). */
@@ -77,7 +79,7 @@ export function enter(db: CoordDb, worktree: string, subject: string | null, act
     if (kept) {
       // reason: the row keeps its id, and queue order is id order, so it is back where it was (BR-2177); it is a fresh attempt otherwise (solo, batch reset).
       db.db
-        .query("UPDATE queue SET state = 'waiting', result = NULL, heartbeat = ?, pid = ?, pid_start = ?, solo = ?, batch = NULL, head = NULL, keep_until = NULL, scoped = ?, actor = ?, epoch = ?, lanes = ?, gate_at = NULL WHERE id = ? AND state IN ('failed','abandoned')")
+        .query("UPDATE queue SET state = 'waiting', result = NULL, heartbeat = ?, pid = ?, pid_start = ?, solo = ?, batch = NULL, head = NULL, keep_until = NULL, scoped = ?, actor = ?, epoch = ?, lanes = ?, gate_at = NULL, parked = NULL WHERE id = ? AND state IN ('failed','abandoned')")
         .run(t, lander?.pid ?? null, lander?.start ?? null, scoped ? 1 : 0, scoped ? 1 : null, actor, epoch, laneCol, kept.id);
       // The heartbeat of a failed entry is the time it was refused (finishEntry), of an abandoned one the last time its lander beat, so this is how long the stop took to resolve.
       const resolveMs = Date.parse(t) - Date.parse(kept.heartbeat);
@@ -148,6 +150,8 @@ export interface Turn {
   readonly refusedBy?: { readonly leader: number; readonly reason: BatchRefusalReason; readonly message: string };
   /** With lanes, how many entries ahead hold each lane this entry occupies, in its own lane order (BR-2674). */
   readonly aheadIn?: readonly { readonly lane: string; readonly ahead: number }[];
+  /** A parked entry's holder probed as gone: it was not marked abandoned, and the landing dispatcher is to be started (BR-2098, D-197). */
+  readonly revive?: true;
 }
 
 /** How a batch refusal is kept in the queue row's `result`, so the member's own lander can read it back (BR-2173). */
@@ -224,7 +228,17 @@ export function landsBefore(a: { id: number; subject: string | null }, b: { id: 
  * Only an entry that is still 'waiting' can take the turn: one another lander marked abandoned (it stopped
  * heart-beating, or looked gone) gets `lost` and never lands after the landing that skipped it (BR-2144, issue #29).
  */
-export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, priority: Priority = NO_PRIORITY, keep?: KeepAbandoned): Turn {
+/**
+ * How the landing dispatcher tries for many entries in one round (D-197): `self` is its own process, whose entries it never
+ * probes, and `probes` remembers each process probed in the round, so a round probes each holder once.
+ */
+export interface TryOptions {
+  readonly frozen?: boolean;
+  readonly self?: Proc;
+  readonly probes?: Map<string, boolean | undefined>;
+}
+
+export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, priority: Priority = NO_PRIORITY, keep?: KeepAbandoned, opts: TryOptions = {}): Turn {
   // reason: with priorities any other active entry can be ahead (BR-2232), and an entry that took its kept place back
   // can be ahead of one that is landing (BR-2177, BR-2178), so every other active entry may be probed. Only those whose
   // heartbeat is older than two poll intervals are: a fresh heartbeat shows a running lander, and probing every entry at
@@ -232,11 +246,25 @@ export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, 
   // This entry's own batch leader is always probed, so a member never waits behind a dead leader (BR-2173).
   const leader = db.db.query<{ batch: number | null }, [number]>("SELECT batch FROM queue WHERE id = ?").get(entryId)?.batch ?? -1;
   const ahead = db.db
-    .query<{ id: number; pid: number; pid_start: string }, [number, string, number]>(
-      "SELECT id, pid, pid_start FROM queue WHERE id != ? AND state IN ('waiting','landing') AND pid IS NOT NULL AND pid_start IS NOT NULL AND (heartbeat < ? OR id = ?)",
+    .query<{ id: number; pid: number; pid_start: string; parked: string | null }, [number, string, number]>(
+      "SELECT id, pid, pid_start, parked FROM queue WHERE id != ? AND state IN ('waiting','landing') AND pid IS NOT NULL AND pid_start IS NOT NULL AND (heartbeat < ? OR id = ?)",
     )
     .all(entryId, iso(new Date(now().getTime() - probeAfterMs(staleMs))), leader);
-  const gone = ahead.filter((e) => isGone({ pid: e.pid, start: e.pid_start }) === true);
+  const probe = (p: Proc): boolean | undefined => {
+    // reason: the dispatcher holding many entries is alive while it asks, and probes each other holder once a round, so a round
+    // does not spawn ps for every pair of its own entries (C-836, D-197)
+    if (opts.self && p.pid === opts.self.pid && p.start === opts.self.start) return false;
+    const key = `${p.pid}:${p.start}`;
+    if (opts.probes?.has(key)) return opts.probes.get(key);
+    const gone = isGone(p);
+    opts.probes?.set(key, gone);
+    return gone;
+  };
+  const probed = ahead.filter((e) => probe({ pid: e.pid, start: e.pid_start }) === true);
+  // reason: a parked entry whose holder is gone waits for the landing dispatcher to be started again, not to be skipped;
+  // only its heartbeat going stale gives it up (BR-2098, BR-2044, D-197)
+  const gone = probed.filter((e) => e.parked === null);
+  const revive = probed.length > gone.length ? { revive: true as const } : {};
   const dead = gone.map((e) => e.id);
   const tx = db.db.transaction((): Turn => {
     // reason: the state is read and set in this one write transaction, so a skipped entry cannot slip back in (BR-2144).
@@ -244,10 +272,11 @@ export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, 
     // reason: a poller whose own last heartbeat is older than the stale time was itself not running (system sleep), so every
     // heartbeat it sees is stale because of that; it only refreshes its own and judges nobody on this poll (BR-2044, issue #138).
     // A stale time of 0 has no window to be frozen for: every heartbeat is older than it, so the grace never applies.
-    const frozen = staleMs > 0 && !!own && own.heartbeat < iso(new Date(now().getTime() - staleMs));
-    if (own?.state === "landed" && own.batch !== null && own.result && own.head) return { mine: false, ahead: 0, landedBy: { leader: own.batch, sha: own.result, head: own.head } };
+    // reason: the landing dispatcher beats every entry it holds before it tries their turns, so it says itself which were frozen (BR-2044, D-197)
+    const frozen = opts.frozen === true || (staleMs > 0 && !!own && own.heartbeat < iso(new Date(now().getTime() - staleMs)));
+    if (own?.state === "landed" && own.batch !== null && own.result && own.head) return { mine: false, ahead: 0, landedBy: { leader: own.batch, sha: own.result, head: own.head }, ...revive };
     const refusedInBatch = own?.state === "failed" && own.batch !== null ? readBatchRefusal(own.result) : undefined;
-    if (refusedInBatch) return { mine: false, ahead: 0, refusedBy: { leader: own!.batch!, ...refusedInBatch } };
+    if (refusedInBatch) return { mine: false, ahead: 0, refusedBy: { leader: own!.batch!, ...refusedInBatch }, ...revive };
     // reason: a batched entry stays 'waiting' with `batch` set, since the state column's CHECK constraint predates batches (D-26).
     // A member the leader has locked in just before moving main is 'landing' with `batch` set (BR-2172, issue #42).
     if ((own?.state === "waiting" || own?.state === "landing") && own.batch !== null && own.head) {
@@ -257,12 +286,12 @@ export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, 
       const fresh = iso(new Date(now().getTime() - staleMs));
       if (leader?.state === "landing" && (leader.heartbeat >= fresh || frozen) && !dead.includes(own.batch)) {
         db.db.query("UPDATE queue SET heartbeat = ? WHERE id = ?").run(iso(now()), entryId);
-        return { mine: false, ahead: 0, batched: { leader: own.batch, head: own.head } };
+        return { mine: false, ahead: 0, batched: { leader: own.batch, head: own.head }, ...revive };
       }
       db.db.query("UPDATE queue SET state = 'waiting', batch = NULL, head = NULL WHERE id = ? AND state IN ('waiting','landing')").run(entryId);
       own.state = "waiting";
     }
-    if (!own || own.state !== "waiting") return { mine: false, ahead: 0, lost: own ? `${own.state}${own.result ? `: ${own.result}` : ""}` : "no such queue entry" };
+    if (!own || own.state !== "waiting") return { mine: false, ahead: 0, lost: own ? `${own.state}${own.result ? `: ${own.result}` : ""}` : "no such queue entry", ...revive };
     for (const e of gone) abandonGone(db, e.id, { pid: e.pid, start: e.pid_start }, keep);
     const stale = iso(new Date(now().getTime() - staleMs));
     if (!frozen) {
@@ -281,9 +310,9 @@ export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, 
     const blocking = mine === null ? before : before.filter((o) => sharesLane(mine, laneList(o.lanes)));
     const ahead = blocking.length;
     if (ahead === 0) db.db.query("UPDATE queue SET state = 'landing' WHERE id = ? AND state = 'waiting'").run(entryId);
-    if (mine === null) return { mine: ahead === 0, ahead };
+    if (mine === null) return { mine: ahead === 0, ahead, ...revive };
     const aheadIn = mine.map((lane) => ({ lane, ahead: blocking.filter((o) => { const l = laneList(o.lanes); return l === null || l.includes(lane); }).length }));
-    return { mine: ahead === 0, ahead, aheadIn };
+    return { mine: ahead === 0, ahead, aheadIn, ...revive };
   });
   return tx.immediate();
 }
@@ -421,6 +450,139 @@ export function moveEntry(db: CoordDb, entryId: number, from: Proc, to: Proc, ho
     .immediate();
 }
 
+// ---- parking (D-197): a waiting entry held by the repository's landing dispatcher instead of its own landing process ----
+
+/**
+ * Asks the landing dispatcher to take this entry (BR-2707): marks it with the landing's run directory, only while
+ * `owner` holds it, waiting and in no batch. False when it is not so any more.
+ */
+export function requestPark(db: CoordDb, entryId: number, owner: Proc, run: string): boolean {
+  return db.db.query("UPDATE queue SET parked = ? WHERE id = ? AND pid = ? AND pid_start = ? AND state = 'waiting' AND batch IS NULL AND parked IS NULL").run(run, entryId, owner.pid, owner.start).changes > 0;
+}
+
+/** Takes the request back while `owner` still holds the entry (the dispatcher did not take it); false once it does not. */
+export function withdrawPark(db: CoordDb, entryId: number, owner: Proc): boolean {
+  return db.db.query("UPDATE queue SET parked = NULL WHERE id = ? AND pid = ? AND pid_start = ?").run(entryId, owner.pid, owner.start).changes > 0;
+}
+
+/** A parked entry as the landing dispatcher reads it. */
+export interface ParkedRow {
+  readonly id: number;
+  readonly worktree: string;
+  readonly subject: string | null;
+  readonly state: string;
+  readonly result: string | null;
+  readonly pid: number | null;
+  readonly pid_start: string | null;
+  readonly parked: string;
+  readonly batch: number | null;
+  readonly keep_until: string | null;
+}
+
+/**
+ * A parked entry whose landing is not over (D-197): waiting or landing, settled by a batch (landed or refused in it) and
+ * not yet finished by a landing process, or marked abandoned while it still keeps its place (BR-2380). `?` is now.
+ */
+export const OPEN_PARKED = "parked IS NOT NULL AND (state IN ('waiting','landing','landed','failed') OR (state = 'abandoned' AND keep_until >= ?))";
+
+/** Every open parked entry. */
+export function parkedEntries(db: CoordDb): ParkedRow[] {
+  return db.db
+    .query<ParkedRow, [string]>(`SELECT id, worktree, subject, state, result, pid, pid_start, parked, batch, keep_until FROM queue WHERE ${OPEN_PARKED} ORDER BY id`)
+    .all(iso(now()));
+}
+
+/** Whether the run's landing is parked and not over. */
+export function parkedRun(db: CoordDb, run: string): boolean {
+  return db.db.query(`SELECT 1 FROM queue WHERE parked = ? AND ${OPEN_PARKED} LIMIT 1`).get(run, iso(now())) !== null;
+}
+
+/** Whether a parked entry of this worktree is waiting or landing with a heartbeat newer than `staleMs` (BR-2142, D-197). */
+export function parkedFresh(db: CoordDb, worktree: string, staleMs: (run: string) => number): boolean {
+  const rows = db.db.query<{ parked: string; heartbeat: string }, [string]>("SELECT parked, heartbeat FROM queue WHERE worktree = ? AND parked IS NOT NULL AND state IN ('waiting','landing')").all(worktree);
+  return rows.some((r) => Date.parse(r.heartbeat) >= now().getTime() - staleMs(r.parked));
+}
+
+const moveClaim = (db: CoordDb, from: Proc, to: Proc, holder: { readonly worktree: string; readonly actor: string }): boolean =>
+  db.db.query("UPDATE claims SET pid = ?, pid_start = ?, version = version + 1 WHERE worktree = ? AND holder = ? AND pid = ? AND pid_start = ?").run(to.pid, to.start, holder.worktree, holder.actor, from.pid, from.start).changes > 0;
+
+/**
+ * The landing dispatcher takes a parked entry from `from` (the landing that asked, a dispatcher that is gone, or the one
+ * it takes over from when a new canon is installed), with the claim bound to `from`, in one write transaction; `then`
+ * runs in it once the entry moved (BR-2707, BR-2710). Only the holder changes, so an entry a leader batched meanwhile
+ * stays in its batch; the heartbeat is refreshed so nobody takes it for silent meanwhile (BR-2044).
+ */
+export function adoptParked(db: CoordDb, entryId: number, from: Proc, to: Proc, holder: { readonly worktree: string; readonly actor: string }, then: () => void): { readonly moved: boolean; readonly claim: boolean } {
+  return db.db
+    .transaction(() => {
+      // reason: an entry a batch settled keeps its heartbeat, which says when (BR-2177); it still needs a landing process to finish it
+      const moved = db.db.query("UPDATE queue SET pid = ?, pid_start = ?, heartbeat = CASE WHEN state IN ('waiting','landing') THEN ? ELSE heartbeat END WHERE id = ? AND pid = ? AND pid_start = ? AND parked IS NOT NULL AND state IN ('waiting','landing','landed','failed')").run(to.pid, to.start, iso(now()), entryId, from.pid, from.start).changes > 0;
+      if (!moved) return { moved: false, claim: false };
+      const claim = moveClaim(db, from, to, holder);
+      then();
+      return { moved: true, claim };
+    })
+    .immediate();
+}
+
+/**
+ * A new landing dispatcher takes back a parked entry another lander marked abandoned while no dispatcher held it, before
+ * its kept place runs out (BR-2380, BR-2710): waiting again at the same id, so at the same place. Only while the claim of
+ * its worktree is still its actor's; the claim moves along when it still names `from`.
+ */
+export function reclaimParked(db: CoordDb, entryId: number, from: Proc | null, to: Proc, holder: { readonly worktree: string; readonly actor: string }, then: () => void): boolean {
+  return db.db
+    .transaction(() => {
+      const claimed = db.db.query("SELECT 1 FROM claims WHERE worktree = ? AND holder = ?").get(holder.worktree, holder.actor) !== null;
+      if (!claimed) return false;
+      const t = iso(now());
+      const back = db.db.query("UPDATE queue SET state = 'waiting', result = NULL, keep_until = NULL, pid = ?, pid_start = ?, heartbeat = ? WHERE id = ? AND state = 'abandoned' AND parked IS NOT NULL AND keep_until >= ?").run(to.pid, to.start, t, entryId, t).changes > 0;
+      if (!back) return false;
+      if (from) moveClaim(db, from, to, holder);
+      then();
+      return true;
+    })
+    .immediate();
+}
+
+/**
+ * The landing process the dispatcher started for a parked entry takes it over (BR-2709): the entry and the claim bound
+ * to the dispatcher move to `to` and `parked` is cleared, in one write transaction; `then` runs in it. The entry may be
+ * waiting, landing (the dispatcher took its turn for it) or already settled (a batch landed or refused it, another lander
+ * skipped it): the landing then handles that with its own code. Undefined when the dispatcher no longer holds it parked.
+ */
+export function unparkEntry(db: CoordDb, entryId: number, from: Proc, to: Proc, holder: { readonly worktree: string; readonly actor: string }, then: () => void): { readonly state: string; readonly batch: number | null; readonly claim: boolean } | undefined {
+  return db.db
+    .transaction(() => {
+      const row = db.db.query<{ state: string; batch: number | null }, [number, number, string]>("SELECT state, batch FROM queue WHERE id = ? AND pid = ? AND pid_start = ? AND parked IS NOT NULL").get(entryId, from.pid, from.start);
+      if (!row) return undefined;
+      // reason: a settled entry keeps its heartbeat, which says when it was refused or skipped (BR-2177, BR-2380)
+      const active = row.state === "waiting" || row.state === "landing";
+      db.db.query(`UPDATE queue SET pid = ?, pid_start = ?, parked = NULL${active ? ", heartbeat = ?" : ""} WHERE id = ?`).run(...(active ? [to.pid, to.start, iso(now()), entryId] : [to.pid, to.start, entryId]));
+      const claim = moveClaim(db, from, to, holder);
+      then();
+      return { state: row.state, batch: row.batch, claim };
+    })
+    .immediate();
+}
+
+/**
+ * Gives up a parked landing that `canon work land --stop` or its own landing's signal stops (BR-2099, BR-2393): failed as
+ * `killed`, keeping its place for `keepMs` (BR-2368), `parked` cleared, unless a leader has it locked in a batch. Until when
+ * it keeps its place, or false when it was not parked under `run` any more (it left for a landing process meanwhile).
+ */
+export function failParked(db: CoordDb, entryId: number, run: string, keepMs: number): { readonly until: string | null } | false {
+  const t = now();
+  const until = keepMs > 0 ? iso(new Date(t.getTime() + keepMs)) : null;
+  const done = db.db.query("UPDATE queue SET state = 'failed', result = 'killed', heartbeat = ?, keep_until = ?, parked = NULL WHERE id = ? AND parked = ? AND state IN ('waiting','landing') AND NOT (state = 'landing' AND batch IS NOT NULL)").run(iso(t), until, entryId, run).changes > 0;
+  return done ? { until } : false;
+}
+
+/** The dispatcher's beat for every entry it holds, waiting or with its turn taken and not yet handed on (BR-2044, BR-2049). */
+export function beatHeld(db: CoordDb, self: Proc): number {
+  return db.db.query("UPDATE queue SET heartbeat = ? WHERE pid = ? AND pid_start = ? AND state IN ('waiting','landing')").run(iso(now()), self.pid, self.start).changes;
+}
+
 /** Beats only while the entry is landing; false once another lander marked it abandoned (BR-2144). */
 export function heartbeat(db: CoordDb, entryId: number): boolean {
   return db.db.query("UPDATE queue SET heartbeat = ? WHERE id = ? AND state = 'landing'").run(iso(now()), entryId).changes > 0;
@@ -469,7 +631,7 @@ export function keptUntil(db: CoordDb, entryId: number): string | null {
 }
 
 export function activeQueue(db: CoordDb): QueueEntry[] {
-  return db.db.query<QueueEntry, []>("SELECT id, worktree, subject, state, enqueued_at, heartbeat FROM queue WHERE state IN ('waiting','landing') ORDER BY id").all();
+  return db.db.query<QueueEntry, []>("SELECT id, worktree, subject, state, enqueued_at, heartbeat, parked FROM queue WHERE state IN ('waiting','landing') ORDER BY id").all();
 }
 
 // ---- batches (D-26): the lander holding the turn tests the entries right behind it together ----

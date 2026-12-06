@@ -1,8 +1,21 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import type { CoordDb } from "../db.ts";
 import { isGone, selfProcess, type Proc } from "./liveness.ts";
 import { workerMayUseClaim } from "../delegation/access.ts";
 import { lapsedTakeover } from "../delegation/take.ts";
+import { parkedFresh, QUEUE_STALE_MS } from "../land/queue/queue.ts";
+
+/** The stale time a parked landing waits by, from its run's park.json; the default when it cannot be read (BR-2044, D-197). */
+function parkedStaleMs(run: string): number {
+  try {
+    const p = (JSON.parse(readFileSync(join(run, "park.json"), "utf8")) as { park?: { staleMs?: unknown } }).park;
+    return typeof p?.staleMs === "number" ? p.staleMs : QUEUE_STALE_MS;
+  } catch {
+    return QUEUE_STALE_MS;
+  }
+}
 
 /**
  * Live coordination operations (design §2). Each is one transaction on the shared DB, so two sessions
@@ -101,12 +114,13 @@ export function renewClaim(db: CoordDb, worktree: string, actor: string, leaseMs
     // reason: while a landing of this worktree is in the queue, the claim names that lander, and the holder's own
     // work commands (a `canon work stop` while it waits) leave it so, or the session exiting would free it (BR-2142, issue #30).
     // A lander killed by SIGKILL leaves its queue row active: a gone lander is no landing (issue #31).
+    // A parked landing's claim names the landing dispatcher, which may be being started again (D-197).
     const landing =
       cur.holder === actor &&
       cur.pid !== null &&
       cur.pid_start !== null &&
       db.db.query("SELECT 1 FROM queue WHERE worktree = ? AND state IN ('waiting','landing') AND pid = ? AND pid_start = ?").get(worktree, cur.pid, cur.pid_start) !== null &&
-      isGone({ pid: cur.pid, start: cur.pid_start }) !== true;
+      (isGone({ pid: cur.pid, start: cur.pid_start }) !== true || parkedFresh(db, worktree, parkedStaleMs));
     // The holder's own session may run under a new process now (a resumed session): follow it, so the claim is not freed under it.
     const own = cur.holder === actor;
     const pid = landing ? cur.pid : (owner?.pid ?? (own ? cur.pid : null));
@@ -349,7 +363,10 @@ export function deletionOf(db: CoordDb, worktree: string): { subject: string } |
  * (BR-2360, D-66): every command that judges a claim goes through here, so none can miss it.
  */
 function stateOf(db: CoordDb, r: ClaimRow): ClaimState {
-  const state = judge(r);
+  const judged = judge(r);
+  // reason: while a landing of this worktree is parked and its heartbeat is fresh, the claim naming a dispatcher that is
+  // gone still binds: the dispatcher is being started again, and nobody may claim a change that waits to land (BR-2142, D-197)
+  const state = judged === "holder-gone" && r.worktree !== null && !isHold(r.worktree) && parkedFresh(db, r.worktree, parkedStaleMs) ? "live" : judged;
   // reason: a hold is a clean or drop in progress, not a claim on a change (BR-2360, BR-2025).
   if (state !== "live" && !isHold(r.worktree)) {
     db.eventOnce("canon", state === "expired" ? "claim.expired" : "claim.holder-gone", r.subject, { holder: r.holder, worktree: r.worktree, version: r.version });

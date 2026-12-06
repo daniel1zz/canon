@@ -29,6 +29,7 @@ import { claimOfWorktree, claimsWithState, type ClaimState } from "../claims/cla
 import { questions } from "../humans/questions.ts";
 import { activeQueue, keptPlaces } from "../land/queue/queue.ts";
 import { marks } from "../land/queue/urgent.ts";
+import { priorityNow } from "../land/queue/wait.ts";
 import { priorityLine } from "../priority/set.ts";
 import type { Assigned } from "../priority/store.ts";
 import { agenda, inboxLines, summary } from "../reminders/agenda.ts";
@@ -169,7 +170,7 @@ const status = defineCommand({
     const remote = ws.config.remoteHosts;
     // reason: how many cleaned worktrees wait for the next start; said only when there are some (BR-2192, BR-2703)
     const pool = pooledCount(ws);
-    const data = { chores, ...(stalled.length > 0 ? { stalled } : {}), ...(untested.length > 0 ? { untested } : {}), ...(unreviewed.length > 0 ? { unreviewed } : {}), ...(failedReviews.length > 0 ? { failed_reviews: failedReviews } : {}), claims: claimsWithState(ws.db), queue: activeQueue(ws.db).map((q) => ({ ...q, lander_gone: gone.has(q.id) })), landings: openAttempts(ws.db, ws.config.main), resolving: keptPlaces(ws.db), handoffs: handoffs(ws.db), questions: questions(ws.db, "pending"), design_requests: pendingRequests(ws.db), urgent: marks(ws.db), priorities: openPriorities(states).map((a) => ({ change: a.change, tier: a.tier, by: a.by, at: a.at, words: a.words, actor: a.actor, owner_tier: a.ownerTier, owner_words: a.ownerWords })), ...(remote === undefined ? {} : { remote_hosts: remoteData(ws.db, remote) }), ...(pool > 0 ? { worktree_pool: { pooled: pool, size: ws.config.worktreePool } } : {}) };
+    const data = { chores, ...(stalled.length > 0 ? { stalled } : {}), ...(untested.length > 0 ? { untested } : {}), ...(unreviewed.length > 0 ? { unreviewed } : {}), ...(failedReviews.length > 0 ? { failed_reviews: failedReviews } : {}), claims: claimsWithState(ws.db), queue: activeQueue(ws.db).map((q) => ({ ...q, lander_gone: gone.has(q.id) })), landings: openAttempts(ws.db, ws.config.main, priorityNow(ws)), resolving: keptPlaces(ws.db), handoffs: handoffs(ws.db), questions: questions(ws.db, "pending"), design_requests: pendingRequests(ws.db), urgent: marks(ws.db), priorities: openPriorities(states).map((a) => ({ change: a.change, tier: a.tier, by: a.by, at: a.at, words: a.words, actor: a.actor, owner_tier: a.ownerTier, owner_words: a.ownerWords })), ...(remote === undefined ? {} : { remote_hosts: remoteData(ws.db, remote) }), ...(pool > 0 ? { worktree_pool: { pooled: pool, size: ws.config.worktreePool } } : {}) };
     if (args.json) return json(data);
     const delegated = ws.db.db.query<{ subject: string }, []>("SELECT subject FROM delegations ORDER BY subject").all().map((r) => r.subject).filter((s) => !closed.has(s));
     for (const subject of delegated) for (const line of delegationNotice(ws.db, subject)) say(line);
@@ -184,7 +185,7 @@ const status = defineCommand({
     // Every row is listed; one that no longer binds is marked, judged as `canon work start` judges it (BR-2192, BR-2100).
     for (const c of data.claims) say(`  ${c.subject.padEnd(8)} ${c.actor}  ${c.holder}  until ${c.expires_at}${STALE[c.state]}`);
     say("Landing queue:");
-    for (const q of data.queue) say(`  #${q.id} ${q.state.padEnd(8)} ${q.subject ?? "-"}  ${q.worktree}${q.lander_gone ? "  (lander process gone)" : ""}`);
+    for (const q of data.queue) say(`  #${q.id} ${q.state.padEnd(8)} ${q.subject ?? "-"}  ${q.worktree}${q.lander_gone ? "  (lander process gone)" : ""}${q.parked ? "  (parked with the landing dispatcher)" : ""}`);
     // Refused for a conflict, keeping its place while its lander resolves it; the entries behind it land meanwhile (BR-2177).
     for (const q of data.resolving) say(`  #${q.id} resolving ${q.subject ?? "-"}  ${q.worktree}  keeps its place until ${q.keep_until}`);
     // Landings with no recorded result: still running, or killed where no signal handler could run (BR-2308, D-58).

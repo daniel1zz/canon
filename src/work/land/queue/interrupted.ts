@@ -6,7 +6,7 @@ import { isGone } from "../../claims/liveness.ts";
 import { leaveOnLanding } from "../batch/groups.ts";
 import { closeSubject, idOfChangeFile, reopen, type CloseCommit } from "../finish/finish.ts";
 import { isChore } from "../../session/subject.ts";
-import { abandonGone, finishEntry } from "./queue.ts";
+import { abandonGone, finishEntry, landsBefore, NO_PRIORITY, OPEN_PARKED, type Priority } from "./queue.ts";
 import { rebaseInProgress } from "../worktree-state.ts";
 
 /**
@@ -18,7 +18,18 @@ import { rebaseInProgress } from "../worktree-state.ts";
 /** The events that end a landing: BR-2307. */
 const ENDS = "('land.ok','land.refuse','land.killed','land.lost','land.interrupt')";
 
-export type AttemptState = "running" | "interrupted" | "landed" | "unknown";
+export type AttemptState = "running" | "parked" | "interrupted" | "landed" | "unknown";
+
+/** A landing parked with the landing dispatcher (D-197): its entry, when it parked, who holds it now and how many land before it. */
+export interface ParkedAttempt {
+  readonly entry: number;
+  readonly run: string;
+  readonly since: string;
+  readonly dispatcher: number | null;
+  /** The process holding the entry is gone: the dispatcher is being started again (BR-2710). */
+  readonly dispatcherGone: boolean;
+  readonly ahead: number;
+}
 
 export interface Attempt {
   /** The `land.start` event. */
@@ -33,6 +44,8 @@ export interface Attempt {
   readonly leftovers: Leftovers;
   /** The commit that reached main when the process was killed after moving main and before `land.ok` (BR-2309); only for `landed`. */
   readonly landedSha: string | null;
+  /** Only for `parked`. */
+  readonly parked?: ParkedAttempt;
 }
 
 export interface Leftovers {
@@ -53,7 +66,7 @@ interface StartRow {
   detail: string;
 }
 
-function toAttempt(db: CoordDb, main: string, r: StartRow): Attempt | undefined {
+function toAttempt(db: CoordDb, main: string, r: StartRow, priority: Priority = NO_PRIORITY): Attempt | undefined {
   // reason: a worktree that was cleaned or dropped has nothing left to report or clean (D-58).
   if (!existsSync(r.worktree)) return undefined;
   const ended = db.db
@@ -61,12 +74,16 @@ function toAttempt(db: CoordDb, main: string, r: StartRow): Attempt | undefined 
     .query<{ one: number }, [number, string, string | null, string | null]>(`SELECT 1 AS one FROM events WHERE id > ? AND kind IN ${ENDS} AND (worktree = ? OR (? IS NOT NULL AND subject = ?)) LIMIT 1`)
     .get(r.id, r.worktree, r.subject, r.subject);
   if (ended) return undefined;
-  const d = JSON.parse(r.detail) as { pid?: number | null; pid_start?: string | null };
+  const d = JSON.parse(r.detail) as { pid?: number | null; pid_start?: string | null; run?: unknown };
   const pid = typeof d.pid === "number" ? d.pid : null;
   const start = typeof d.pid_start === "string" ? d.pid_start : null;
   // reason: no recorded process, or an unreadable process table, proves nothing: say so instead of calling it killed (D-11).
   const gone = pid !== null && start !== null ? isGone({ pid, start }) : undefined;
   const dead = gone === true;
+  // reason: a landing that parked with the landing dispatcher ended its process without a result on purpose; its entry
+  // still waits under its run, so it is waiting, not killed (BR-2307, BR-2308, D-197)
+  const parked = dead && typeof d.run === "string" ? parkedOf(db, r.id, d.run, priority) : undefined;
+  if (parked) return { id: r.id, ts: r.ts, subject: r.subject, worktree: r.worktree, pid, pidStart: start, state: "parked", leftovers: NONE, landedSha: null, parked };
   // reason: killed between moving main and recording `land.ok`, main already holds the change: it landed, nothing is given back (BR-2309).
   const landedSha = dead ? reachedMain(db, main, r.worktree, pid!, start!) : null;
   const state: AttemptState = gone === undefined ? "unknown" : !gone ? "running" : landedSha !== null ? "landed" : "interrupted";
@@ -74,17 +91,31 @@ function toAttempt(db: CoordDb, main: string, r: StartRow): Attempt | undefined 
 }
 
 /** The unfinished landings of every worktree: its latest `land.start`, when nothing ended it. */
-export function openAttempts(db: CoordDb, main: string): Attempt[] {
+export function openAttempts(db: CoordDb, main: string, priority?: Priority): Attempt[] {
   const rows = db.db
     .query<StartRow, []>("SELECT id, ts, subject, worktree, detail FROM events WHERE kind = 'land.start' AND id IN (SELECT MAX(id) FROM events WHERE kind = 'land.start' GROUP BY worktree) ORDER BY id")
     .all();
-  return rows.flatMap((r) => toAttempt(db, main, r) ?? []);
+  return rows.flatMap((r) => toAttempt(db, main, r, priority) ?? []);
+}
+
+/**
+ * The parked landing of the run a `land.start` recorded: its entry waiting or landing with `parked` naming the run, held
+ * by the dispatcher (after `land.park`) or by the landing that asked, gone before the dispatcher took it (BR-2710).
+ */
+function parkedOf(db: CoordDb, start: number, run: string, priority: Priority): ParkedAttempt | undefined {
+  const q = db.db.query<{ id: number; subject: string | null; pid: number | null; pid_start: string | null; enqueued_at: string }, [string, string]>(`SELECT id, subject, pid, pid_start, enqueued_at FROM queue WHERE parked = ? AND ${OPEN_PARKED} ORDER BY id DESC LIMIT 1`).get(run, new Date().toISOString());
+  if (!q) return undefined;
+  const parkedAt = db.db.query<{ ts: string }, [number, string]>("SELECT ts FROM events WHERE id > ? AND kind = 'land.park' AND json_extract(detail, '$.run') = ? ORDER BY id DESC LIMIT 1").get(start, run);
+  const holder = q.pid !== null && q.pid_start !== null ? { pid: q.pid, start: q.pid_start } : null;
+  const others = db.db.query<{ id: number; subject: string | null; state: string }, [number]>("SELECT id, subject, state FROM queue WHERE id != ? AND state IN ('waiting','landing')").all(q.id);
+  const ahead = others.filter((o) => o.state === "landing" || landsBefore(o, q, priority)).length;
+  return { entry: q.id, run, since: parkedAt?.ts ?? q.enqueued_at, dispatcher: holder?.pid ?? null, dispatcherGone: holder === null || isGone(holder) === true, ahead };
 }
 
 /** The unfinished landing of one worktree. */
-export function attemptIn(db: CoordDb, main: string, worktree: string): Attempt | undefined {
+export function attemptIn(db: CoordDb, main: string, worktree: string, priority?: Priority): Attempt | undefined {
   const r = db.db.query<StartRow, [string]>("SELECT id, ts, subject, worktree, detail FROM events WHERE kind = 'land.start' AND worktree = ? ORDER BY id DESC LIMIT 1").get(worktree);
-  return r ? toAttempt(db, main, r) : undefined;
+  return r ? toAttempt(db, main, r, priority) : undefined;
 }
 
 /**
@@ -128,6 +159,11 @@ function leftoversOf(db: CoordDb, wt: string, subject: string | null, pid: numbe
 export function describeAttempt(a: Attempt): string[] {
   const who = `${a.subject ?? "-"} (${a.worktree})`;
   if (a.state === "running") return [`${who}: landing running, process ${a.pid} since ${a.ts}`];
+  if (a.state === "parked" && a.parked) {
+    const p = a.parked;
+    // reason: a parked landing is waiting, not interrupted, also while its dispatcher is being started again (BR-2308, BR-2710)
+    return [p.dispatcherGone ? `${who}: waiting (dispatcher gone, restarting): queue entry #${p.entry}, ${p.ahead} landing(s) ahead` : `${who}: waiting: queue entry #${p.entry}, parked with the landing dispatcher (process ${p.dispatcher}) since ${p.since}, ${p.ahead} landing(s) ahead`];
+  }
   if (a.state === "unknown") return [`${who}: landing started ${a.ts} has no recorded result; whether its process is still running could not be read`];
   if (a.state === "landed") {
     const out = [`${who}: the landing reached main (${a.landedSha?.slice(0, 9)}) but its process ${a.pid} (started ${a.ts}) is gone and no landing result was recorded`];
@@ -145,7 +181,8 @@ export function describeAttempt(a: Attempt): string[] {
 
 /** Queue entries whose lander process is gone, for `canon work status` (BR-2308). */
 export function goneLanders(db: CoordDb): Set<number> {
-  const rows = db.db.query<{ id: number; pid: number; pid_start: string }, []>("SELECT id, pid, pid_start FROM queue WHERE state IN ('waiting','landing') AND pid IS NOT NULL AND pid_start IS NOT NULL").all();
+  // reason: a parked entry whose dispatcher is gone is waiting for a new one, said as such, not as a gone lander (BR-2308, D-197)
+  const rows = db.db.query<{ id: number; pid: number; pid_start: string }, []>("SELECT id, pid, pid_start FROM queue WHERE state IN ('waiting','landing') AND pid IS NOT NULL AND pid_start IS NOT NULL AND parked IS NULL").all();
   return new Set(rows.filter((r) => isGone({ pid: r.pid, start: r.pid_start }) === true).map((r) => r.id));
 }
 

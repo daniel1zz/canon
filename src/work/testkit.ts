@@ -35,7 +35,8 @@ export async function reviewLandings(root: string, guide?: string): Promise<stri
  * The environment that makes a `canon work land` this process spawns the background landing process itself (D-80): its exit code,
  * its signal handling and its process are the landing's own, as a test that signals or kills the lander needs.
  */
-export const landingProcess = (): { CANON_LAND_RUN: string } => ({ CANON_LAND_RUN: `${process.pid}:${mkdtempSync(join(tmpdir(), "canon-run-"))}` });
+// reason: such a landing waits itself, never parking with the landing dispatcher (D-197): the tests read its own exit code and signals while it waits
+export const landingProcess = (): { CANON_LAND_RUN: string; CANON_LAND_PARK: string } => ({ CANON_LAND_RUN: `${process.pid}:${mkdtempSync(join(tmpdir(), "canon-run-"))}`, CANON_LAND_PARK: "0" });
 
 /** Counts the subprocesses started with `command` until restored; a command started by absolute path counts by its name (C-846 starts git so). */
 export function spawns(command: string): { readonly count: number; restore(): void } {
