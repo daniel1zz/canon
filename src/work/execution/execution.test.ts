@@ -12,6 +12,7 @@ import type { Change } from "../../knowledge/documents/model.ts";
 import { FAST, project, quiet, reviewLandings, sh, startNew, ws } from "../testkit.ts";
 import { recordReport } from "../verify/ledger.ts";
 import { commentOnly, newSideHunks } from "./evidence.ts";
+import { planClose } from "./landing.ts";
 import type { TestCase } from "../verify/report.ts";
 
 // reason: each test lands one or more changes through real worktrees, which takes seconds under load
@@ -352,6 +353,32 @@ describe("the close commit's records (BR-2242)", () => {
     write(s.worktree, { [`canon/rules/billing/${br(1)}.md`]: ruleText(1, { examples: "- input 1 → output 10" }), "src/billing/a.test.ts": testFile([1, 2]).replace("toBe(1)", "toBe(1); // output 10") });
     expect((await land(ws(s.worktree), FINISH, quiet)).kind).toBe("landed");
     expect(Object.keys(changeOn(root, "main", s.change).passes)).toEqual([br(1)]);
+  }, TIMED);
+
+  test("BR-2242: a change stacked on another change not yet on main records only its own rules, also after the one below made its close commit", async () => {
+    const root = fixture();
+    await migrated(root);
+    const below = startNew(root, "Below");
+    setChange(below.worktree, below.change, [br(1)]);
+    write(below.worktree, { [`canon/rules/billing/${br(1)}.md`]: ruleText(1, { examples: "- input 1 → output 10" }), "src/billing/a.test.ts": testFile([1, 2]).replace("toBe(1)", "toBe(1); // output 10") });
+    const above = startNew(root, "Above");
+    sh(above.worktree, "rebase", "-q", sh(below.worktree, "rev-parse", "HEAD").trim());
+    setChange(above.worktree, above.change, [br(2)]);
+    const twoTest = testFile([1, 2]).replace("toBe(1)", "toBe(1); // output 10").replace("toBe(2)", "toBe(2); // output 20");
+    write(above.worktree, { [`canon/rules/billing/${br(2)}.md`]: ruleText(2, { examples: "- input 2 → output 20" }), "src/billing/a.test.ts": twoTest });
+    const recorded = () => {
+      const w = ws(above.worktree);
+      const corpus = readCorpus(above.worktree).corpus;
+      const change = corpus.docs.find((d): d is Change => d.kind === "change" && d.id === above.change)!;
+      const planned = planClose(w.db, w.config, above.worktree, w.config.main, corpus, change);
+      if ("error" in planned) throw new Error(planned.error);
+      return Object.keys(planned.records);
+    };
+    expect(recorded()).toEqual([br(2)]);
+    // reason: the change below closes on its branch after the one above was stacked on it, as `canon work land --finish` does
+    writeFileSync(changePath(below.worktree, below.change), readFileSync(changePath(below.worktree, below.change), "utf8").replace(/^status: .*$/m, "status: done"));
+    sh(below.worktree, "commit", "-qam", `canon: close ${below.change}`);
+    expect(recorded()).toEqual([br(2)]);
   }, TIMED);
 
   test("BR-2242: a landing that edits a done change's records is refused with reason passes, naming it", async () => {

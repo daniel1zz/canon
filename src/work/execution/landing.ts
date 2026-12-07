@@ -1,5 +1,6 @@
 import type { Config } from "../../invocation/config.ts";
 import { git } from "../../kernel/git.ts";
+import { ownStart } from "../land/batch/fork-point.ts";
 import { behaviourHash, formatPass, parsePasses } from "../../knowledge/documents/behaviour.ts";
 import { parseDocFile } from "../../knowledge/documents/docfile.ts";
 import type { Change, Corpus, PassRecord, Rule } from "../../knowledge/documents/model.ts";
@@ -13,8 +14,10 @@ import { earlierLandings, hasPassesAt, passedVersion, plan, recordsOf, rulesAt, 
 /** BR-2241, BR-2242: the records the close commit of `change` writes, computed on the worktree before it queues. */
 export function planClose(db: CoordDb, config: Config, wt: string, main: string, corpus: Corpus, change: Change): Plan | { error: string } {
   const head = git(wt, "rev-parse", "HEAD");
-  const base = git(wt, "merge-base", main, "HEAD");
   if (!head.ok) return { error: head.error.message };
+  // reason: a branch stacked on another change not yet on main records only its own rules: the change below records
+  // its own, and the landing computes them from main or the member below, where that change already is (BR-2242)
+  const base = ownStart(wt, main, head.value);
   if (!base.ok) return { error: base.error.message };
   return plan({ db, root: wt, head: head.value, corpus, config, change, ranges: [...earlierLandings(db, change.id), { base: base.value, head: head.value }], mainHasPasses: hasPassesAt(wt, main) });
 }
