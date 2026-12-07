@@ -33,20 +33,31 @@ export interface FloorRun {
 /** Whether the floor can show which test files it ran, so the tests a landing selects can be left to it (BR-2381, D-200). */
 export const floorReports = (floor: string | undefined): boolean => floor !== undefined && floor.includes(REPORT_PLACEHOLDER);
 
+/** The floor command of the tree checked out in `wt`, which decides it (BR-2218); undefined when it names none or cannot be read. */
+export function treeFloor(wt: string): string | undefined {
+  const c = readWorkConfig(wt);
+  return c.ok ? c.value.floor : undefined;
+}
+
 /**
  * Runs the floor in `cwd`, its whole output in the log `name`; `running` lets a signal stop it (BR-2014, BR-2099).
  * A whole floor that fails with failing test files in its report runs those files once more, alone, with `test_command`;
  * when they all pass the floor counts as passed and they are recorded as flaky (BR-2534). `need` are test files the
  * landing chose to leave to the floor (BR-2381, BR-2645): those its report does not show run after it passes.
  */
-export async function runFloor(ws: Workspace, say: Say, cwd: string, name: string, running: Running, command: string = ws.config.floor!, need: readonly string[] = []): Promise<FloorRun> {
-  say(`floor: ${command}`);
+export async function runFloor(ws: Workspace, say: Say, cwd: string, name: string, running: Running, scoped?: string, need: readonly string[] = []): Promise<FloorRun> {
   const log = join(dirname(ws.db.db.filename), "logs", name);
   mkdirSync(dirname(log), { recursive: true });
+  // reason: the floor of the tree being landed runs, not the one read before the rebase: main may have changed it (BR-2014, BR-2218)
+  const config = readWorkConfig(cwd);
+  if (!config.ok) return { code: 4, log, tail: `canon: cannot read canon/config.yaml of the tree being landed: ${config.error.message}`, failed: [], flaky: [] };
+  if (!config.value.floor) return { code: 4, log, tail: "canon: canon/config.yaml of the tree being landed has no `floor` command; nothing proves the tree is sound", failed: [], flaky: [] };
+  const command = scoped ?? config.value.floor;
+  say(`floor: ${command}`);
   const fd = openSync(log, "w");
   const notes: string[] = [];
   const gate = running.gate;
-  const full = command === ws.config.floor;
+  const full = scoped === undefined;
   // reason: a scoped floor takes no slot but is a heavy step all the same, so it passes the gate here (BR-2630)
   if (!full && gate) {
     const g = await gate();
@@ -57,7 +68,7 @@ export async function runFloor(ws: Workspace, say: Say, cwd: string, name: strin
   }
   let failing: string[] = [];
   let ran: ReadonlySet<string> | undefined;
-  let code = await floorWithReport(ws.db, ws.config, cwd, command, async (command) => {
+  let code = await floorWithReport(ws.db, config.value, cwd, command, async (command) => {
     // reason: in a process group of its own, so a signal to the landing stops the floor's children too (BR-2099, #262)
     // reason: the floor is a heavy step, so a heavy step it starts does not wait on it again (BR-2630)
     // reason: the remote hosts are checked when the first project command is about to start, once per process (BR-2689)
@@ -74,8 +85,7 @@ export async function runFloor(ws: Workspace, say: Say, cwd: string, name: strin
   // reason: imported here, not at the top: merged-tests reaches verify, which imports this module, and a static import
   // makes that cycle read machineLoad before it is initialized (C-879)
   const { runLandingTests, tail } = await import("./merged-tests.ts");
-  const config = readWorkConfig(cwd);
-  const testCommand = config.ok ? config.value.testCommand : undefined;
+  const testCommand = config.value.testCommand;
   let flaky: string[] = [];
   // reason: a failure whose failing files all pass when run again unchanged is a flaky test, not this landing's fault;
   // without the rerun one flaky test refuses a change, or in a batch is pinned on its last member by the bisection (BR-2534)

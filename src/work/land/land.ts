@@ -42,7 +42,7 @@ import { reviveDispatcher } from "./revive.ts";
 import { removeReviewTree } from "./checks/review-tree.ts";
 import { findingDetail, verifyChange } from "./checks/steps.ts";
 import { runLandingTests, tail, unreportedRelated } from "./checks/merged-tests.ts";
-import { floorReports, floorScope, floorSkip, outsideSkipPaths, runFloor } from "./checks/floor.ts";
+import { floorReports, floorScope, floorSkip, outsideSkipPaths, runFloor, treeFloor } from "./checks/floor.ts";
 import { classify, laneConfigOf, laneNames, occupancyLine } from "./lanes.ts";
 import { runLanes } from "./lane-tests.ts";
 import { throughGate } from "./gate.ts";
@@ -768,7 +768,7 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   const head = tested;
   // reason: the whole floor runs on this tree below, so the tests the project selects for it are left to the floor and
   // only those its report does not show run after it, instead of running twice (BR-2381, BR-2645)
-  const leftToFloor = !floorDeferred && !skip && !scope && floorReports(ws.config.floor) ? new Set<string>() : undefined;
+  const leftToFloor = !floorDeferred && !skip && !scope && floorReports(treeFloor(wt)) ? new Set<string>() : undefined;
   const steps = await verifyChange(ws, opts, say, { wt, base: base.value, main: base.value, head: head.value, before: before.value, subject, branch: t.branch, running: t.running, worktree: wt }, leftToFloor);
   if (!steps.ok) return refuse(steps.reason, steps.message, steps.findings);
 
