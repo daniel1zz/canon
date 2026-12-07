@@ -234,6 +234,36 @@ describe("a batch verifies its members at once (D-188)", () => {
     expect(events(root, "batch.end").map((e) => e.landed)).toEqual([members.map((m) => entryOf(root, m.worktree)!.id)]);
     expect(mainLog(root).map((c) => c.subject)).toEqual(["lead.txt", "m1.txt", "m2.txt", "m3.txt", "m4.txt"]);
   }, TIMED);
+
+  test("BR-2049 BR-2172: a single synchronous git step longer than the stale time does not make members give the leader up (#380)", async () => {
+    // reason: lander_stale_minutes 0.05 is 3 s; one checkout in a batch worktree takes 4 s, so no beat between steps can cover it
+    const root = project();
+    writeFileSync(join(root, "canon/config.yaml"), readFileSync(join(root, "canon/config.yaml"), "utf8") + "land_batch_max: all\nlander_stale_minutes: 0.05\n");
+    sh(root, "commit", "-qam", "config");
+    const hooks = sh(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, "post-checkout"), '#!/bin/sh\ncase "$PWD" in */batch/*) sleep 4;; esac\n', { mode: 0o755 });
+    const [lead, ...members] = changes(root, ["lead", "m1", "m2"]);
+    const other = ws(root, "agent:b");
+    const blocker = enqueue(other.db, "/elsewhere", "C-99", "agent:b");
+    const beating = setInterval(() => other.db.db.query("UPDATE queue SET heartbeat = ? WHERE id = ?").run(new Date().toISOString(), blocker), 100);
+    try {
+      const runs: Promise<unknown>[] = [land(ws(lead!.worktree), FAST, () => {})];
+      await until(() => entryOf(root, lead!.worktree)?.state === "waiting");
+      for (const m of members) {
+        runs.push(spawnLand(m.worktree).exited);
+        await until(() => entryOf(root, m.worktree)?.state === "waiting");
+      }
+      clearInterval(beating);
+      finishEntry(other.db, blocker, "landed", "x");
+      await Promise.all(runs);
+    } finally {
+      clearInterval(beating);
+    }
+    expect(events(root, "queue.abandon")).toEqual([]);
+    expect(events(root, "batch.end").map((e) => e.landed)).toEqual([members.map((m) => entryOf(root, m.worktree)!.id)]);
+    expect(mainLog(root).map((c) => c.subject)).toEqual(["lead.txt", "m1.txt", "m2.txt"]);
+  }, TIMED);
 });
 
 describe("batch worktrees follow the project's worktree declaration", () => {

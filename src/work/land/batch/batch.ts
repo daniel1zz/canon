@@ -168,8 +168,8 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
 
   ws.db.event(ws.actor, "batch.start", t.subject, { entry: t.entry, members: members.map((m) => ({ entry: m.id, change: m.subject })) });
   const dir = batchDir(ws, t.entry);
-  // reason: stacking the members and creating the batch worktrees are synchronous git work that never yields, so the
-  // landing's heartbeat timer cannot fire through them; the leader beats between those steps itself (BR-2049)
+  // reason: the landing's beater thread keeps the heartbeat through any one long step (BR-2049); these beats between the
+  // synchronous steps also cover a leader whose beater has not started, as in a test that drives the batch directly
   const beat = () => void heartbeat(ws.db, t.entry);
   for (const d of batchDirs(ws, t.entry)) rmSync(d, { recursive: true, force: true });
   pruneWorktrees(ws.primary);

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { Say, Workspace } from "../workspace.ts";
 import { type Finding } from "../../knowledge/check/check.ts";
 import { bindToLander, claimOfWorktree, keepClaim, renewClaim, unbindFromLander } from "../claims/claims.ts";
-import { batchRefusal, enter, entryHolder, failKeepingPlace, failIfActive, failParked, finishEntry, heartbeat, holdsTurn, keptUntil, landerOf, lanesOf, narrowLanes, requeue, settleLocked } from "./queue/queue.ts";
+import { batchRefusal, enter, entryHolder, failKeepingPlace, failIfActive, failParked, finishEntry, holdsTurn, keptUntil, landerOf, lanesOf, narrowLanes, requeue, settleLocked } from "./queue/queue.ts";
 import { moveMainGuarded, snapshotDetail, withDesigner, workerLandingRefusal } from "./checks/delegation.ts";
 import { selfProcess, sessionProcess, type Proc } from "../claims/liveness.ts";
 import { noticeOverlaps } from "../session/overlap.ts";
@@ -55,6 +55,7 @@ import { settleInterrupted } from "./queue/interrupted.ts";
 import { loadDetail } from "../session/load.ts";
 import { closeRetired } from "../../knowledge/review/findings/findings.ts";
 import { leaveOnLanding } from "./batch/groups.ts";
+import { startBeater } from "./queue/beater.ts";
 import { handOver, InstallWatch, takeOver, type Handover, type Reexec } from "./reexec.ts";
 import { handedOff, recordExit } from "./detach.ts";
 import { canonBuild } from "../../kernel/build.ts";
@@ -567,13 +568,15 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn):
 
   // The heartbeat runs from the moment this lander has its turn until the landing ends, through the floor,
   // the review and before_land, so a slow step never makes a later lander think this one died (BR-2049).
-  const beat = setInterval(() => heartbeat(ws.db, entry), Math.min(30_000, Math.max(50, ws.config.landerStaleMs / 3)));
+  // reason: from a worker thread, so one long synchronous step (a git rebase, a worktree's checkout hooks) cannot hold
+  // it back the way it holds back a timer on this thread (BR-2049, #380)
+  const beat = startBeater(ws.db.db, entry, Math.min(30_000, Math.max(50, ws.config.landerStaleMs / 3)));
   const began = Date.now();
   let result: LandOutcome | "again";
   try {
     result = await landTurn(ws, opts, say, t);
   } finally {
-    clearInterval(beat);
+    beat.stop();
   }
   if (result !== "again") return result;
   s.deadline += Date.now() - began;
