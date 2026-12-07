@@ -237,7 +237,7 @@ describe("the landing's own test runs", () => {
     expect(counts.includes("2")).toBe(true);
   }, TIMED);
 
-  test("BR-2711: with test_batch_command the files run in groups, one start per group, and each file's verdict and report come from its own <reports>/<file>.xml", async () => {
+  test("BR-2711: with test_batch_command the files run in groups, one start per group, and each file's verdict and report come from its own <reports>/<file>.xml, not from the command's exit code", async () => {
     const root = project();
     mkdirSync(join(root, "t"), { recursive: true });
     // the batch runner counts its starts and writes a report per file: a failed case for a file marked broken, none for one marked silent
@@ -251,7 +251,7 @@ describe("the landing's own test runs", () => {
       '  if grep -q "^# broken" "$f"; then c="<failure message=\\"x\\"/>"; else c=""; fi',
       '  printf \'<testsuites><testsuite name="s"><testcase name="%s works" classname="">%s</testcase></testsuite></testsuites>\' "$f" "$c" > "$out/$f.xml"',
       "done",
-      "exit 0",
+      "exit 1",
       "",
     ].join("\n"));
     writeFileSync(join(root, "canon/config.yaml"), `floor: "true"\ntests: ["t/*.sh"]\ntest_command: "sh {file} {report}"\ntest_batch_command: "sh batch.sh {reports} {files}"\nreview: none\n`);
@@ -273,6 +273,25 @@ describe("the landing's own test runs", () => {
     const alone = await runLandingTests(ws(root), root, "sh {file} {report}", ["t/a.sh"], new Set(), 1, () => {});
     expect(alone.map((r) => r.file)).toEqual(["t/a.sh"]);
     expect(readFileSync(join(root, "starts"), "utf8").trim().split("\n")).toHaveLength(3);
+  }, TIMED);
+
+  test("BR-2711 BR-2304: a group stopped by a signal gives each of its files the group's own result, read from no report", async () => {
+    const root = project();
+    mkdirSync(join(root, "t"), { recursive: true });
+    // the runner writes a passing report for every file, then is stopped by SIGTERM
+    writeFileSync(join(root, "stop.sh"), [
+      'out="$1"; shift',
+      'for f in "$@"; do mkdir -p "$out/$(dirname "$f")"; printf \'<testsuites><testsuite name="s"><testcase name="x" classname="" /></testsuite></testsuites>\' > "$out/$f.xml"; done',
+      "kill -TERM $$",
+      "",
+    ].join("\n"));
+    writeFileSync(join(root, "canon/config.yaml"), `floor: "true"\ntests: ["t/*.sh"]\ntest_command: "sh {file} {report}"\ntest_batch_command: "sh stop.sh {reports} {files}"\nreview: none\n`);
+    for (const f of ["t/a.sh", "t/b.sh"]) writeFileSync(join(root, f), "# fine\n");
+    sh(root, "add", ".");
+    sh(root, "commit", "-qm", "stopped runner");
+    const runs = await runLandingTests(ws(root), root, "sh {file} {report}", ["t/a.sh", "t/b.sh"], new Set(), 1, () => {});
+    expect(runs.map((r) => [r.file, r.exitCode])).toEqual([["t/a.sh", 143], ["t/b.sh", 143]]);
+    expect(ws(root).db.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM test_reports").get()?.n).toBe(0);
   }, TIMED);
 
   test("BR-2711: groups are about four per job at most, in the files' order, never more than the files", () => {
