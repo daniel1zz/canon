@@ -1110,8 +1110,11 @@ describe("canon work test stops on a signal", () => {
 describe("canon work test stops its process tree on a real signal", () => {
   async function start(wt: string) {
     const proc = Bun.spawn(["bun", MAIN, "work", "test"], { cwd: wt, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, CANON_ACTOR: "agent:a" } });
-    await waitFor("the test file to write child.pid", () => existsSync(join(wt, "child.pid")));
-    expect(existsSync(join(wt, "child.pid"))).toBe(true);
+    // reason: the shell creates child.pid before it writes the pid into it; read too early, an empty file is pid 0, and
+    // kill(0, 0) asks about the test's own process group, which is always alive
+    const written = () => existsSync(join(wt, "child.pid")) && /^\d+\n/.test(readFileSync(join(wt, "child.pid"), "utf8"));
+    await waitFor("the test file to write child.pid", written);
+    expect(written()).toBe(true);
     return proc;
   }
   const alive = (pid: number) => {
