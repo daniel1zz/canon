@@ -140,7 +140,19 @@ function seed(cwd: string, spec: TemplateSpec, tree: string, tip: string, clone:
     const to = indexOf(tree);
     if (!to.ok) return to;
     const copied = copy(from.value, to.value);
-    return copied.ok ? restampIndex(tree, to.value) : copied;
+    if (!copied.ok) return copied;
+    const stamped = restampIndex(tree, to.value);
+    if (!stamped.ok) return stamped;
+    // reason: an ignored file made in the primary after the scans above and before its directory was cloned is in the
+    // template now; what the template holds is checked again, so no secret it was not meant to carry stays (BR-2705, #378)
+    const late = ignoredPaths(tree);
+    if (!late.ok) return late;
+    try {
+      for (const p of unregenerable(late.value, spec.regenerable)) rmSync(join(tree, strip(p)), { recursive: true, force: true });
+    } catch (e) {
+      return err("io", `cannot remove an ignored file that is not regenerable from the template: ${(e as Error).message}`);
+    }
+    return ok(undefined);
   })();
   if (!filled.ok) {
     dropAt(cwd, tree);

@@ -170,6 +170,22 @@ test.skipIf(!onMac)("BR-2705: top-level directories the sparse exclude leaves ou
   expect(JSON.parse(readFileSync(join(gitdir, "canon-checkout-env.json"), "utf8"))).toEqual({ CANON_TEMPLATE_TEST: "1" });
 });
 
+test.skipIf(!onMac)("BR-2705: an ignored file created in the primary after the template's scans but before its directory is cloned stays out of the template and the worktree (#378)", () => {
+  const { base, primary, spec, template } = project();
+  const late = join(primary, "big", ".env");
+  // reason: the file appears between the scan of ignored paths and the clone of its directory, as a tool writing a secret then would
+  const racing: Cloner = (from, to) => {
+    if (from.endsWith("/repo/big")) writeFileSync(late, "TOKEN=late\n");
+    return cloneFile(from, to);
+  };
+  const dir = join(base, "wt");
+  must(addDeclaredWorktree(primary, undefined, dir, ["-q", "--detach", dir, "main"], { template: spec, clone: racing }));
+  expect(existsSync(late)).toBe(true);
+  expect(existsSync(join(template, "big", ".env"))).toBe(false);
+  expect(existsSync(join(dir, "big", ".env"))).toBe(false);
+  expect(readFileSync(join(dir, "node_modules", "pkg", "index.js"), "utf8")).toBe("module.exports = 1;\n"); // regenerable ones stay
+});
+
 test.skipIf(!onMac)("BR-2705: the post-checkout hook runs once for a cloned worktree, not when hooks are off; a failing hook removes the worktree", () => {
   const { base, primary, spec } = project();
   const hook = join(primary, ".git", "hooks", "post-checkout");
