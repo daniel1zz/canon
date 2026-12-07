@@ -103,8 +103,11 @@ export function spawnGit<
   const Out extends SpawnOptions.Readable = "pipe",
   const Err extends SpawnOptions.Readable = "pipe",
 >(args: readonly string[], options?: SpawnOptions.SpawnSyncOptions<In, Out, Err>): SyncSubprocess<Out, Err> {
-  const base: Env = options?.env ?? process.env;
+  const given: Env = options?.env ?? process.env;
+  // reason: a read like git status must not take a worktree's index.lock to refresh its stat data, or a landing rebasing
+  // there at that moment fails with "index.lock: File exists" (BR-2712); a value the caller set is kept
+  const base: Env = given.GIT_OPTIONAL_LOCKS !== undefined ? given : { ...given, GIT_OPTIONAL_LOCKS: "0" };
   const l = gitLaunch(base);
-  const opts = l.execPath === undefined || base.GIT_EXEC_PATH !== undefined ? options : { ...options, env: { ...base, GIT_EXEC_PATH: l.execPath } };
+  const opts = { ...options, env: l.execPath === undefined || base.GIT_EXEC_PATH !== undefined ? base : { ...base, GIT_EXEC_PATH: l.execPath } };
   return Bun.spawnSync([l.bin, ...args], opts);
 }

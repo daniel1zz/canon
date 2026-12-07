@@ -96,3 +96,15 @@ test("C-846: the second git of a process with the same environment resolves noth
   launch({ PATH: `/nonexistent-canon-dir:${process.env.PATH}` });
   expect(resolved).toBe(2);
 });
+
+test("BR-2712: a git canon starts takes no optional index lock; a value the caller set is kept", () => {
+  const env = (extra: Record<string, string> = {}) => {
+    const base: Record<string, string | undefined> = { ...process.env, ...extra };
+    delete base["GIT_OPTIONAL_LOCKS"];
+    if (extra["GIT_OPTIONAL_LOCKS"] !== undefined) base["GIT_OPTIONAL_LOCKS"] = extra["GIT_OPTIONAL_LOCKS"];
+    return base as Record<string, string>;
+  };
+  const read = (e: Record<string, string>) => spawnGit(["-c", "alias.lockenv=!printenv GIT_OPTIONAL_LOCKS", "lockenv"], { env: e, stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
+  expect(read(env())).toBe("0");
+  expect(read(env({ GIT_OPTIONAL_LOCKS: "1" }))).toBe("1");
+});
