@@ -345,6 +345,33 @@ describe("what a parked landing's wait comes to (BR-2708, BR-2709)", () => {
     pb.kill(); // the entry stays parked; afterAll ends its dispatcher
   }, TIMED);
 
+  test("BR-2709: a landing started again whose take-over check fails says why, exits 4 without writing exit, and changes nothing", async () => {
+    const root = setup();
+    blocker(root);
+    const b = startNew(root, "Bad handover");
+    const pb = follower(b.worktree, {}, ["--timeout", "0.15"]);
+    await waitFor("the landing to park", () => parkedWith(root, b.worktree), 60_000);
+    const runDir = entryOf(root, b.worktree)!.parked!;
+    const before = entryOf(root, b.worktree)!;
+    const claim = () => ws(root).db.db.query<{ pid: number | null; pid_start: string | null; holder: string }, [string]>("SELECT pid, pid_start, holder FROM claims WHERE worktree = ?").get(b.worktree);
+    const heldBefore = claim();
+    // reason: the started landing reads park.json for its check (BR-2704 step 2); a branch it does not hold fails that check
+    const file = join(runDir, "park.json");
+    const kept = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    kept["branch"] = "change/not-this-one";
+    writeFileSync(file, JSON.stringify(kept));
+    const said = () => readFileSync(join(runDir, "out"), "utf8");
+    await waitFor("the landing started again to exit", () => said().includes("before taking queue entry"), 90_000);
+    expect(said()).toMatch(/the landing process \d+ exited 4 before taking queue entry \d+; it stays parked/);
+    expect(readFileSync(join(runDir, "err"), "utf8")).toContain("did not take queue entry"); expect(readFileSync(join(runDir, "err"), "utf8")).toContain("the parked landing is for branch change/not-this-one");
+    expect(existsSync(join(runDir, "exit"))).toBe(false);
+    expect(events(root, "land.start").filter((e) => e["unpark_of"] !== undefined)).toEqual([]);
+    const after = entryOf(root, b.worktree)!;
+    expect([after.id, after.state, after.parked, after.result]).toEqual([before.id, "waiting", runDir, null]);
+    expect(claim()).toEqual(heldBefore);
+    pb.kill(); // the entry stays parked; afterAll ends its dispatcher
+  }, TIMED);
+
   test("BR-2708 BR-2605: of two parked landings the one set to P0 takes the turn first", async () => {
     const root = setup();
     const block = blocker(root);
