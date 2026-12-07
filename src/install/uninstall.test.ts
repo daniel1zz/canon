@@ -7,6 +7,8 @@ import { boundedLoop, waitFor } from "../work/testkit.ts";
 import { CoordDb } from "../work/db.ts";
 import { processOf } from "../work/claims/liveness.ts";
 import { spawnGit } from "../kernel/git-launch.ts";
+import { addDeclaredWorktree } from "../kernel/git.ts";
+import { templateDir } from "../kernel/worktree-template.ts";
 
 // reason: every test drives the canon CLI through spawned processes, a landing included (C-111)
 setDefaultTimeout(60_000);
@@ -154,6 +156,22 @@ describe("canon uninstall", () => {
     const again = canon(root, env, "uninstall");
     expect(again.code).toBe(0);
     expect(again.out).toContain("canon is not installed here");
+  });
+
+  test.skipIf(process.platform !== "darwin")("BR-2705 BR-2280: uninstall removes the worktree template and its registration", () => {
+    const { root, env } = project();
+    const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    const template = templateDir(common);
+    // reason: a worktree made with the template leaves the template behind, as every canon work start on macOS does
+    const wt = join(`${root}.worktrees`, "made");
+    const made = addDeclaredWorktree(root, undefined, wt, ["-q", "--detach", wt, "main"], { template: { main: "main", exclude: [], worktrees: `${root}.worktrees`, regenerable: ["node_modules"] } });
+    if (!made.ok) throw new Error(made.error.message);
+    expect(run(root, "worktree", "remove", "--force", wt).exitCode).toBe(0);
+    expect(existsSync(template)).toBe(true);
+    expect(git(root, "worktree", "list", "--porcelain")).toContain(`worktree ${template}\n`);
+    expect(canon(root, env, "uninstall").code).toBe(0);
+    expect(existsSync(template)).toBe(false);
+    expect(git(root, "worktree", "list", "--porcelain")).not.toContain("worktree-template");
   });
 
   test("BR-2280: another clone that has not pulled the uninstall syncs to it and only cleans up locally", () => {
