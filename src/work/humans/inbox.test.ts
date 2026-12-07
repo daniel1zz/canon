@@ -2,6 +2,8 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
+import { inboxView } from "./inbox.ts";
 import { project, sh, ws } from "../testkit.ts";
 
 // reason: each case spawns canon several times; a loaded machine took longer than bun's 5 s default
@@ -287,4 +289,23 @@ test("BR-2693 BR-2022: a worker cannot resolve owner messages: exit 1 after the 
   expect(list(root).out).toContain("1 unresolved");
   expect(resolveEvents(root)).toEqual([]);
   expect(resolve(root, ["1", "--to", "C-12"], { CANON_ACTOR: "agent:s1" }).out).toBe("#1 → C-12\n");
+});
+
+test("BR-2527: the inbox count and the listed messages come from one snapshot, even when another session records a message in between (#371)", () => {
+  const root = repo();
+  const w = ws(root);
+  const add = (db: Database, text: string) => db.query("INSERT INTO owner_messages(at, session, text) VALUES (?, 's', ?)").run(new Date().toISOString(), text);
+  add(w.db.db, "first");
+  const other = new Database(w.db.db.filename);
+  other.exec("PRAGMA busy_timeout = 5000;");
+  // the other session's hook writes between the count query and the list query
+  const query = w.db.db.query.bind(w.db.db);
+  let n = 0;
+  (w.db.db as unknown as { query: typeof query }).query = ((sql: string) => { if (n++ === 1) add(other, "second"); return query(sql); }) as typeof query;
+  const view = inboxView(w.db);
+  (w.db.db as unknown as { query: typeof query }).query = query;
+  other.close();
+  expect(view.oldest.length).toBe(view.count);
+  expect(inboxView(w.db).count).toBe(2);
+  w.db.close();
 });

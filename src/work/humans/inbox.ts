@@ -194,9 +194,12 @@ export const INBOX_SHOWN = 3;
 
 /** The unresolved messages: their count and the oldest `shown`. */
 export function inboxView(db: CoordDb, shown = INBOX_SHOWN): InboxView {
-  const count = db.db.query<{ n: number }, []>("SELECT count(*) AS n FROM owner_messages WHERE target IS NULL").get()!.n;
-  const oldest = db.db.query<OwnerMessage, [number]>("SELECT id, at, session, text, target, resolved_at, resolved_by FROM owner_messages WHERE target IS NULL ORDER BY id LIMIT ?").all(shown);
-  return { count, oldest };
+  // reason: the count and the listed messages come from one read snapshot, so a message recorded or resolved by another session in between cannot make them disagree (BR-2527, #371)
+  return db.db.transaction((): InboxView => {
+    const count = db.db.query<{ n: number }, []>("SELECT count(*) AS n FROM owner_messages WHERE target IS NULL").get()!.n;
+    const oldest = db.db.query<OwnerMessage, [number]>("SELECT id, at, session, text, target, resolved_at, resolved_by FROM owner_messages WHERE target IS NULL ORDER BY id LIMIT ?").all(shown);
+    return { count, oldest };
+  })();
 }
 
 /** The unresolved messages one session recorded (its host session id, as the hook input names it), oldest first (BR-2655). */
