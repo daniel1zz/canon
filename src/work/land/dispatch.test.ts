@@ -317,6 +317,34 @@ describe("what a parked landing's wait comes to (BR-2708, BR-2709)", () => {
     expect(entryOf(root, b.worktree)).toMatchObject({ state: "failed", result: "timeout" });
   }, TIMED);
 
+  test("BR-2709 BR-2704 BR-2022: a parked landing started again as another actor is refused by the claim renewal with 5, before the take-over check", async () => {
+    const root = setup();
+    blocker(root);
+    const b = startNew(root, "Other actor");
+    // reason: the actor can differ only when what starts the landing again changes it, as a newly installed launcher can (BR-2704)
+    const launcher = join(mkdtempSync(join(tmpdir(), "canon-launcher-")), "canon");
+    const install = (body: string) => {
+      writeFileSync(`${launcher}.new`, `#!/bin/sh\n${body}\n`);
+      chmodSync(`${launcher}.new`, 0o755);
+      renameSync(`${launcher}.new`, launcher);
+    };
+    install(`exec bun ${CLI} "$@"`);
+    const pb = follower(b.worktree, { [LAUNCHER_ENV]: launcher }, ["--timeout", "0.15"]);
+    await waitFor("the landing to park", () => parkedWith(root, b.worktree), 60_000);
+    const runDir = entryOf(root, b.worktree)!.parked!;
+    install(`CANON_ACTOR=agent:z exec bun ${CLI} "$@"`);
+    const said = () => readFileSync(join(runDir, "out"), "utf8");
+    await waitFor("the landing started again to exit", () => said().includes("before taking queue entry"), 90_000);
+    expect(said()).toMatch(/the landing process \d+ exited 5 before taking queue entry \d+; it stays parked/);
+    const err = readFileSync(join(runDir, "err"), "utf8");
+    expect(err).toContain("canon: land refused (claimed): ");
+    expect(err).not.toContain("the handover is for agent:a"); // it never reached the take-over check (exit 4)
+    expect(events(root, "land.start").filter((e) => e["unpark_of"] !== undefined)).toEqual([]);
+    expect(entryOf(root, b.worktree)).toMatchObject({ state: "waiting", result: null });
+    expect(entryOf(root, b.worktree)!.parked).toBe(runDir);
+    pb.kill(); // the entry stays parked; afterAll ends its dispatcher
+  }, TIMED);
+
   test("BR-2708 BR-2605: of two parked landings the one set to P0 takes the turn first", async () => {
     const root = setup();
     const block = blocker(root);
