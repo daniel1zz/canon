@@ -12,13 +12,30 @@ import { testFilesFor } from "../../../knowledge/check/tests.ts";
 import { git } from "../../../kernel/git.ts";
 import { landingGroups, type Running } from "../outcome.ts";
 import { forgetEnded } from "../../verify/stop-groups.ts";
+import { runLandingTests, tail } from "./merged-tests.ts";
 import { heavyEnv, slotLimit } from "../../verify/heavy-step.ts";
 import { remoteEnv } from "../../verify/remote-hosts.ts";
 import type { Passed } from "../../verify/load-gate.ts";
 import type { Result } from "../../../kernel/result.ts";
 
-/** Runs the floor in `cwd`, its whole output in the log `name`; `running` lets a signal stop it (BR-2014, BR-2099). */
-export async function runFloor(ws: Workspace, say: Say, cwd: string, name: string, running: Running, command: string = ws.config.floor!): Promise<{ code: number; log: string; tail: string }> {
+/** What a floor run in a landing ended with. */
+export interface FloorRun {
+  readonly code: number;
+  readonly log: string;
+  readonly tail: string;
+  /** The test files that still fail: from the floor's report, then those of `need` that failed; empty when unknown. */
+  readonly failed: readonly string[];
+  /** The test files that failed in the floor and passed when run again unchanged (BR-2534). */
+  readonly flaky: readonly string[];
+}
+
+/**
+ * Runs the floor in `cwd`, its whole output in the log `name`; `running` lets a signal stop it (BR-2014, BR-2099).
+ * A whole floor that fails with failing test files in its report runs those files once more, alone, with `test_command`;
+ * when they all pass the floor counts as passed and they are recorded as flaky (BR-2534). `need` are test files the
+ * landing chose to leave to the floor (BR-2381, BR-2645): those its report does not show run after it passes.
+ */
+export async function runFloor(ws: Workspace, say: Say, cwd: string, name: string, running: Running, command: string = ws.config.floor!, need: readonly string[] = []): Promise<FloorRun> {
   say(`floor: ${command}`);
   const log = join(dirname(ws.db.db.filename), "logs", name);
   mkdirSync(dirname(log), { recursive: true });
@@ -31,10 +48,12 @@ export async function runFloor(ws: Workspace, say: Say, cwd: string, name: strin
     const g = await gate();
     if (!g.ok) {
       closeSync(fd);
-      return { code: 4, log, tail: `canon: ${g.error.message}` };
+      return { code: 4, log, tail: `canon: ${g.error.message}`, failed: [], flaky: [] };
     }
   }
-  const code = await floorWithReport(ws.db, ws.config, cwd, command, async (command) => {
+  let failing: string[] = [];
+  let ran: ReadonlySet<string> | undefined;
+  let code = await floorWithReport(ws.db, ws.config, cwd, command, async (command) => {
     // reason: in a process group of its own, so a signal to the landing stops the floor's children too (BR-2099, #262)
     // reason: the floor is a heavy step, so a heavy step it starts does not wait on it again (BR-2630)
     // reason: the remote hosts are checked when the first project command is about to start, once per process (BR-2689)
@@ -45,10 +64,41 @@ export async function runFloor(ws: Workspace, say: Say, cwd: string, name: strin
     const exit = await proc.exited;
     forgetEnded(groups);
     return exit;
-  }, (line) => notes.push(line), undefined, full ? { actor: ws.actor, worktree: cwd, say, ...(gate ? { gate } : {}) } : undefined);
+  }, (line) => notes.push(line), (files, seen) => { failing = files; ran = seen; }, full ? { actor: ws.actor, worktree: cwd, say, ...(gate ? { gate } : {}) } : undefined);
   closeSync(fd);
   if (notes.length) appendFileSync(log, notes.map((n) => `${n}\n`).join(""));
-  return { code, log, tail: code === 0 ? "" : readFileSync(log, "utf8").split("\n").slice(-40).join("\n") };
+  const config = readWorkConfig(cwd);
+  const testCommand = config.ok ? config.value.testCommand : undefined;
+  let flaky: string[] = [];
+  // reason: a failure whose failing files all pass when run again unchanged is a flaky test, not this landing's fault;
+  // without the rerun one flaky test refuses a change, or in a batch is pinned on its last member by the bisection (BR-2534)
+  if (full && code !== 0 && failing.length > 0 && testCommand) {
+    say(`floor: running the ${failing.length} failing test file(s) again, alone: ${failing.join(", ")}`);
+    const runs = await runLandingTests(ws, cwd, testCommand, failing, landingGroups(running), 1, say);
+    appendFileSync(log, `\ncanon: ran again alone: ${runs.map((r) => `${r.file} ${r.exitCode === 0 ? "pass" : `exit ${r.exitCode}`}`).join(", ")}\n`);
+    const still = runs.filter((r) => r.exitCode !== 0).map((r) => r.file);
+    if (runs.length === failing.length && still.length === 0) {
+      flaky = failing;
+      code = 0;
+      const sha = git(cwd, "rev-parse", "HEAD");
+      ws.db.event(ws.actor, "floor.flaky", null, { sha: sha.ok ? sha.value : null, files: flaky, log, landing: true });
+      say(`floor: passed once its failing test file(s) passed alone; they are flaky: ${flaky.join(", ")} (canon work due)`);
+    } else if (still.length > 0) failing = still;
+  }
+  // reason: a test file the landing left to the floor runs here when the floor's report does not show it, so a floor that
+  // runs only some tests never stands in for the ones it skipped (BR-2381, BR-2645)
+  const missing = code === 0 ? need.filter((f) => !ran?.has(f)) : [];
+  if (missing.length > 0 && testCommand) {
+    say(`floor: its report does not show ${missing.length} test file(s) this landing left to it; running them: ${missing.join(", ")}`);
+    const runs = await runLandingTests(ws, cwd, testCommand, missing, landingGroups(running), ws.config.testJobs, say);
+    const broken = runs.filter((r) => r.exitCode !== 0);
+    appendFileSync(log, `\ncanon: test files not in the floor's report: ${runs.map((r) => `${r.file} ${r.exitCode === 0 ? "pass" : `exit ${r.exitCode}`}`).join(", ")}\n`);
+    if (broken.length > 0) {
+      appendFileSync(log, broken.map((b) => `\n--- ${b.file}\n${b.output}`).join(""));
+      return { code: 1, log, tail: `${broken[0]!.file} failed on the tree being landed (it is not in the floor's report, so it ran after it):\n${tail(broken[0]!.output)}`, failed: broken.map((b) => b.file), flaky };
+    }
+  }
+  return { code, log, tail: code === 0 ? "" : readFileSync(log, "utf8").split("\n").slice(-40).join("\n"), failed: code === 0 ? [] : failing, flaky };
 }
 
 /**
@@ -157,7 +207,7 @@ export async function floorWithReport(
   command: string,
   run: (command: string) => Promise<number>,
   note: (line: string) => void,
-  failed?: (files: string[]) => void,
+  failed?: (files: string[], ran: ReadonlySet<string>) => void,
   fullRun?: FullRun,
 ): Promise<number> {
   // reason: the whole floor is a full run, so it takes the machine's slot like `canon work test` does; a scoped floor is not and passes no `fullRun` (BR-2576)
@@ -210,7 +260,7 @@ async function reportedFloor(
   command: string,
   run: (command: string) => Promise<number>,
   note: (line: string) => void,
-  failed?: (files: string[]) => void,
+  failed?: (files: string[], ran: ReadonlySet<string>) => void,
 ): Promise<number> {
   if (!command.includes(REPORT_PLACEHOLDER)) return run(command);
   const dir = mkdtempSync(join(tmpdir(), "canon-report-"));
@@ -225,7 +275,7 @@ async function reportedFloor(
 }
 
 /** Records the floor's report; returns what is wrong with it, undefined when it is recorded. */
-function recordFloorReport(db: CoordDb, config: Config, cwd: string, report: string, note: (line: string) => void, failed?: (files: string[]) => void): string | undefined {
+function recordFloorReport(db: CoordDb, config: Config, cwd: string, report: string, note: (line: string) => void, failed?: (files: string[], ran: ReadonlySet<string>) => void): string | undefined {
   const fail = (why: string) => {
     note(`canon: floor report: ${why}`);
     return why;
@@ -259,6 +309,6 @@ function recordFloorReport(db: CoordDb, config: Config, cwd: string, report: str
   }
   if (skipped) note(`canon: floor report: ${skipped} file(s) in the report match no \`tests\` glob and were not recorded`);
   // reason: the files with a failing test are what the background floor reruns and probes with (BR-2534, BR-2535)
-  failed?.([...byFile].filter(([file, cases]) => tests.has(file) && cases.some((c) => c.failed)).map(([file]) => file).sort());
+  failed?.([...byFile].filter(([file, cases]) => tests.has(file) && cases.some((c) => c.failed)).map(([file]) => file).sort(), new Set([...byFile.keys()].filter((f) => tests.has(f))));
   return undefined;
 }

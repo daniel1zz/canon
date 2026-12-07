@@ -766,7 +766,10 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   // or a review never wastes a floor run (BR-2014, BR-2248, D-26, D-42, #134); the test report canon check reads is
   // written by `canon work test`, not by this floor (D-64).
   const head = tested;
-  const steps = await verifyChange(ws, opts, say, { wt, base: base.value, main: base.value, head: head.value, before: before.value, subject, branch: t.branch, running: t.running, worktree: wt });
+  // reason: the whole floor runs on this tree below, so the tests the project selects for it are left to the floor and
+  // only those its report does not show run after it, instead of running twice (BR-2381, BR-2645)
+  const leftToFloor = !floorDeferred && !skip && !scope && ws.config.floor ? new Set<string>() : undefined;
+  const steps = await verifyChange(ws, opts, say, { wt, base: base.value, main: base.value, head: head.value, before: before.value, subject, branch: t.branch, running: t.running, worktree: wt }, leftToFloor);
   if (!steps.ok) return refuse(steps.reason, steps.message, steps.findings);
 
   if (floorDeferred) {
@@ -780,8 +783,8 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
     const floor = await runFloor(ws, say, wt, `land-${entry}.log`, t.running, scope.command);
     if (floor.code !== 0) return refuse("floor", `floor scope command exited ${floor.code} (full log: ${floor.log})\n${floor.tail}`);
   } else {
-    const floor = await runFloor(ws, say, wt, `land-${entry}.log`, t.running);
-    if (floor.code !== 0) return refuse("floor", `floor exited ${floor.code} (full log: ${floor.log})\n${floor.tail}`);
+    const floor = await runFloor(ws, say, wt, `land-${entry}.log`, t.running, undefined, [...(leftToFloor ?? [])].sort());
+    if (floor.code !== 0) return refuse("floor", `floor exited ${floor.code} (full log: ${floor.log})${floor.failed.length > 0 ? `; failing test file(s): ${floor.failed.join(", ")}` : ""}\n${floor.tail}`);
   }
   // reason: after the landing's own steps, the command of each lane it occupies runs on this tree; a lane that fails
   // refuses it and the lanes go to the next entry (BR-2675, D-174)

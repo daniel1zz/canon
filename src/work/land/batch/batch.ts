@@ -226,7 +226,9 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         if (pause?.kind === "wait") return { ok: false, reason: "red-main", message: pause.message };
       }
       // reason: the whole batch moves main at once, so every member is compared with main, not the member before it (BR-2248)
-      const selection = t.crossBatch ? new Set<string>() : undefined;
+      // reason: with the floor before main moves, the whole floor runs on every prefix holding this link, so the tests the
+      // project selects for it are left to that floor; those its report does not show run after it (BR-2381, BR-2645)
+      const selection = t.crossBatch || (!laned && ws.config.floor) ? new Set<string>() : undefined;
       if (selection) prefixSelections.set(l.entry, selection);
       return verifyChange(ws, opts, out, { wt, base: l.base, main: t.base, head: l.head, before: l.before, subject: l.subject, branch: l.branch, running: t.running, worktree: l.worktree }, selection);
     };
@@ -458,16 +460,33 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         const failed = await runLanes(ws, say, { wt: dir, entry: t.entry, subject: t.subject, lanes: laneList, running: t.running, tag: `-batch${run > 1 ? `-${run}` : ""}` });
         return { ok: failed === undefined, log: failed?.message ?? "", skipped: false, full: true, failed: [] };
       }
-      const skip = floorSkip(dir, t.base, tip, say);
+      const need = [...new Set(links.slice(0, len).flatMap((l) => [...(prefixSelections.get(l.entry) ?? [])]))].sort();
+      const config = readWorkConfig(dir);
+      const testCommand = config.ok ? config.value.testCommand : undefined;
+      // reason: while bisecting a failed floor, only the files that failed on the top say where the failure starts; the
+      // prefix that will land gets a whole floor afterwards, since `full` is false here (BR-2173, D-200)
+      const files = only && testCommand ? [...only].sort() : undefined;
+      const skip = files ? undefined : floorSkip(dir, t.base, tip, say);
       if (skip) {
         say(`floor: skipped — all ${skip.paths.length} changed path(s) of the batch are under floor_skip_paths (${skip.under.join(", ")})`);
         ws.db.event(ws.actor, "floor.skip", t.subject, { entry: t.entry, paths: skip.paths.slice(0, 50), under: skip.under });
-        return { ok: true, log: "", skipped: true, full: true, failed: [] };
+      }
+      // reason: a skipped floor runs no test, so the tests the members left to it run on their own (BR-2381, BR-2645)
+      const alone = files ?? (skip ? need : undefined);
+      if (alone) {
+        if (alone.length === 0) return { ok: true, log: "", skipped: true, full: true, failed: [] };
+        const gated = await t.running.gate?.();
+        if (gated && !gated.ok) return { ok: false, skipped: false, log: gated.error.message, full: true, failed: [] };
+        run++;
+        say(`batch: ${alone.length} test file(s) on ${names(links.slice(0, len))} (${tip.slice(0, 9)})${files ? ": only the ones that failed in the floor on the batch's top" : ", left to a floor that was skipped"}`);
+        const results = await runLandingTests(ws, dir, testCommand, alone, landingGroups(t.running), ws.config.testJobs, say);
+        const failed = results.filter((r) => r.exitCode !== 0);
+        return { ok: failed.length === 0, log: failed[0] ? `${failed[0].file} failed on ${tip}:\n${tail(failed[0].output)}` : "", skipped: Boolean(skip), full: !files, failed: failed.map((r) => r.file) };
       }
       run++;
       if (len > 1) say(`batch: floor on ${names(links.slice(0, len))} (${tip.slice(0, 9)})`);
-      const floor = await runFloor(ws, say, dir, `land-${t.entry}-batch${run > 1 ? `-${run}` : ""}.log`, t.running);
-      return { ok: floor.code === 0, log: `floor exited ${floor.code} (full log: ${floor.log})\n${floor.tail}`, skipped: false, full: true, failed: [] };
+      const floor = await runFloor(ws, say, dir, `land-${t.entry}-batch${run > 1 ? `-${run}` : ""}.log`, t.running, undefined, need);
+      return { ok: floor.code === 0, log: `floor exited ${floor.code} (full log: ${floor.log})${floor.failed.length > 0 ? `; failing test file(s): ${floor.failed.join(", ")}` : ""}\n${floor.tail}`, skipped: false, full: true, failed: floor.failed };
     };
     let skipped = false;
     for (;;) {
@@ -479,7 +498,8 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         let lo = 0;
         let hi = n; // prefix length n fails
         let failLog = top.log;
-        const only = t.crossBatch && top.failed.length > 0 ? new Set(top.failed) : undefined;
+        // reason: the floor's failing files bisect the same way as the cross tests' (BR-2173, BR-2645, D-200)
+        const only = !laned && top.failed.length > 0 ? new Set(top.failed) : undefined;
         while (hi - lo > 1) {
           const mid = Math.floor((lo + hi) / 2);
           const r = await floorOn(mid, only);
