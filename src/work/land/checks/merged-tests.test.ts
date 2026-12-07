@@ -248,6 +248,7 @@ describe("the landing's own test runs", () => {
       'for f in "$@"; do',
       '  mkdir -p "$out/$(dirname "$f")"',
       '  if grep -q "^# silent" "$f"; then continue; fi',
+      '  if grep -q "^# garbled" "$f"; then echo "<testsuites" > "$out/$f.xml"; continue; fi',
       '  if grep -q "^# broken" "$f"; then c="<failure message=\\"x\\"/>"; else c=""; fi',
       '  printf \'<testsuites><testsuite name="s"><testcase name="%s works" classname="">%s</testcase></testsuite></testsuites>\' "$f" "$c" > "$out/$f.xml"',
       "done",
@@ -255,16 +256,17 @@ describe("the landing's own test runs", () => {
       "",
     ].join("\n"));
     writeFileSync(join(root, "canon/config.yaml"), `floor: "true"\ntests: ["t/*.sh"]\ntest_command: "sh {file} {report}"\ntest_batch_command: "sh batch.sh {reports} {files}"\nreview: none\n`);
-    const files = ["t/a.sh", "t/b.sh", "t/broken.sh", "t/c.sh", "t/silent.sh"];
-    for (const f of files) writeFileSync(join(root, f), f.includes("broken") ? "# broken\n" : f.includes("silent") ? "# silent\n" : "# fine\n");
+    const files = ["t/a.sh", "t/b.sh", "t/broken.sh", "t/c.sh", "t/garbled.sh", "t/silent.sh"];
+    for (const f of files) writeFileSync(join(root, f), `# ${f.includes("broken") ? "broken" : f.includes("silent") ? "silent" : f.includes("garbled") ? "garbled" : "fine"}\n`);
     sh(root, "add", ".");
     sh(root, "commit", "-qm", "batch runner");
     const progress: string[] = [];
     const runs = await runLandingTests(ws(root), root, "sh {file} {report}", files, new Set(), 1, (line) => progress.push(line));
-    // one job at most: four groups at most, so five files go in groups of two, two and one
+    // one job at most: four groups at most, so six files go in three groups of two
     expect(readFileSync(join(root, "starts"), "utf8").trim().split("\n")).toHaveLength(3);
-    expect(progress).toContain("landing tests: 5 file(s) in 3 group(s) through test_batch_command");
-    expect(runs.map((r) => [r.file, r.exitCode])).toEqual([["t/a.sh", 0], ["t/b.sh", 0], ["t/broken.sh", 1], ["t/c.sh", 0], ["t/silent.sh", 1]]);
+    expect(progress).toContain("landing tests: 6 file(s) in 3 group(s) through test_batch_command");
+    expect(runs.map((r) => [r.file, r.exitCode])).toEqual([["t/a.sh", 0], ["t/b.sh", 0], ["t/broken.sh", 1], ["t/c.sh", 0], ["t/garbled.sh", 1], ["t/silent.sh", 1]]);
+    expect(runs.find((r) => r.file === "t/garbled.sh")!.output).toContain("t/garbled.sh: its report is not valid JUnit XML");
     expect(runs.find((r) => r.file === "t/broken.sh")!.output).toContain("t/broken.sh: 1 test(s) failed in its report: t/broken.sh works");
     expect(runs.find((r) => r.file === "t/silent.sh")!.output).toContain("test_batch_command wrote no report for it");
     const recorded = ws(root).db.db.query<{ n: number }, []>("SELECT COUNT(DISTINCT path) AS n FROM test_reports").get();
