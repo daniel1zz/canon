@@ -73,6 +73,7 @@ test("BR-2534 BR-2583: a flaky test's item names canon work handled; once handle
   const flaky = (ts: number) => { const w = ws(root); w.db.db.query("INSERT INTO events(ts, actor, worktree, kind, subject, detail) VALUES (?, 'canon', ?, 'floor.flaky', NULL, ?)").run(new Date(ts).toISOString(), root, JSON.stringify({ sha: "x", files: ["t/a.test.sh"] })); w.db.close(); };
   flaky(Date.now() - HOUR);
   const it = items(root).find((i) => i.key === "flaky:t/a.test.sh");
+  expect(it?.next).toContain("open an issue for this flaky test (one per file), then fix or quarantine it");
   expect(it?.next).toContain('canon work handled flaky:t/a.test.sh --not-doing');
   const r = cli(root, "agent:s1", ["work", "handled", "flaky:t/a.test.sh", "--not-doing", "fixed by C-9"]);
   expect(r.text).toContain("handled flaky:t/a.test.sh");
