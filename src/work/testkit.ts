@@ -1,5 +1,5 @@
-import { afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { openWorkspace, type Workspace } from "./workspace.ts";
@@ -73,6 +73,7 @@ export function sh(cwd: string, ...args: string[]) {
  */
 export function project(): string {
   const root = mkdtempSync(join(tmpdir(), "canon-next-work-"));
+  projects.add(realpathSync(root));
   sh(root, "init", "-q", "-b", "main");
   sh(root, "config", "user.email", "t@t");
   sh(root, "config", "user.name", "t");
@@ -195,6 +196,28 @@ export function processReaper() {
  * that a runner killed with SIGKILL, which runs no cleanup, leaves nothing behind for long (C-374, #126).
  */
 export const HANG_SECONDS = 120;
+
+/** The repositories project() made in this test file, as real paths. */
+const projects = new Set<string>();
+// reason: an after-mode landing starts `canon floor watch` detached in its repository (BR-2219), and a test that reaps it
+// by the watcher table misses one that has not recorded itself yet; under load that one outlived the test file and failed
+// main's floor (C-882). It is found by its working directory instead, which it has from the moment it starts.
+afterAll(() => {
+  if (projects.size === 0) return;
+  const found = Bun.spawnSync(["pgrep", "-f", "floor watch"], { stdout: "pipe", stderr: "ignore" }).stdout.toString().split("\n").map(Number).filter((n) => n > 1 && n !== process.pid);
+  for (const pid of found) {
+    const cwd = Bun.spawnSync(["lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn"], { stdout: "pipe", stderr: "ignore" }).stdout.toString().split("\n").find((l) => l.startsWith("n"))?.slice(1);
+    if (cwd === undefined || ![...projects].some((r) => cwd === r || cwd.startsWith(`${r}/`))) continue;
+    for (const target of [-pid, pid]) {
+      try {
+        process.kill(target, "SIGKILL");
+      } catch {
+        // already gone, or not a group leader
+      }
+    }
+  }
+  projects.clear();
+});
 
 const hung = new Set<{ kill: (signal: "SIGKILL") => void }>();
 // reason: registered once per test file that imports this module; afterEach runs after a failing test too (C-374, #126)

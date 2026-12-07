@@ -19,7 +19,7 @@ function fixture() {
   return { root, config };
 }
 
-test("BR-2057 BR-2218: a landing runs the before_land hooks and the floor of the tree rebased onto main, not the ones its branch had", async () => {
+test("BR-2014 BR-2057 BR-2218: a landing runs the before_land hooks and the floor of the tree rebased onto main, not the ones its branch had", async () => {
   const { root, config } = fixture();
   const s = startNew(root, "Some work");
   writeFileSync(join(s.worktree, "work.txt"), "w\n");
