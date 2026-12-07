@@ -30,6 +30,16 @@ export function hideFromSelf(name: string): string | undefined {
   return value;
 }
 /**
+ * Removes `name` from `process.env` for good: neither this process nor any command it starts sees it. For the variables
+ * that hand a parked or re-executed landing to its new process (BR-2709, BR-2704): a project command that runs canon
+ * must not take that landing over again (BR-2307).
+ */
+export function takeFromEnv(name: string): string | undefined {
+  const value = process.env[name];
+  delete process.env[name];
+  return value;
+}
+/**
  * `process.env` for a project command a heavy step runs, with the variables hideFromSelf removed and `remote`, what
  * remoteEnv answered for the remote hosts (BR-2689).
  */

@@ -6,7 +6,7 @@ import type { Workspace } from "../workspace.ts";
 import { isGone, selfProcess, type Proc } from "../claims/liveness.ts";
 import { keepClaim } from "../claims/claims.ts";
 import { canonBuild } from "../../kernel/build.ts";
-import { hideFromSelf } from "../verify/heavy-step.ts";
+import { takeFromEnv } from "../verify/heavy-step.ts";
 import { loadDetail } from "../session/load.ts";
 import { adoptParked, beatHeld, landsBefore, OPEN_PARKED, parkedEntries, reclaimParked, waitPollMs, type ParkedRow } from "./queue/queue.ts";
 import { priorityNow } from "./queue/wait.ts";
@@ -97,7 +97,7 @@ function beatRound(db: CoordDb, self: Proc): boolean {
 
 /** The dispatcher a new one was started to take over from, taken out of the environment (BR-2704). */
 function predecessor(): Proc | undefined {
-  const m = /^(\d+)\t(.+)$/.exec(hideFromSelf(DISPATCH_FROM_ENV) ?? "");
+  const m = /^(\d+)\t(.+)$/.exec(takeFromEnv(DISPATCH_FROM_ENV) ?? "");
   return m ? { pid: Number(m[1]), start: m[2]! } : undefined;
 }
 

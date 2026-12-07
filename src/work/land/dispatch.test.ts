@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { project, sh, startNew, waitFor, ws } from "../testkit.ts";
 import { isGone, processOf, type Proc } from "../claims/liveness.ts";
 import { CoordDb } from "../db.ts";
@@ -71,8 +71,9 @@ const parkedWith = (root: string, wt: string) => {
 };
 
 describe("a waiting background landing parks with the repository's landing dispatcher (D-197)", () => {
-  test("BR-2707 BR-2708 BR-2709 BR-2390 BR-2142 BR-2122 BR-2307: the second landing parks behind a held first one, its process exits, and it lands once the first is through", async () => {
-    const root = setup(`floor: 'if [ -e HOLD ]; then ${"__n=0; while [ ! -e \"$(git rev-parse --git-common-dir)/release\" ] && [ $__n -lt 1200 ]; do sleep 0.05; __n=$((__n + 1)); done"}; fi'\ntests: []\nreview: none\n`);
+  test("BR-2707 BR-2708 BR-2709 BR-2390 BR-2142 BR-2122 BR-2307: the second landing parks behind a held first one, its process exits, and it lands once the first is through; its project commands see none of the handover variables", async () => {
+    // reason: the floor also writes the CANON_LAND variables it sees, so the test shows what a project command of the revived landing gets (BR-2307)
+    const root = setup(`floor: 'if [ -e HOLD ]; then ${"__n=0; while [ ! -e \"$(git rev-parse --git-common-dir)/release\" ] && [ $__n -lt 1200 ]; do sleep 0.05; __n=$((__n + 1)); done"}; fi; env | grep "^CANON_LAND" > "$(git rev-parse --git-common-dir)/env-$(basename "$PWD")" || true'\ntests: []\nreview: none\n`);
     const a = startNew(root, "Held");
     writeFileSync(join(a.worktree, "HOLD"), "");
     sh(a.worktree, "add", "HOLD");
@@ -108,6 +109,10 @@ describe("a waiting background landing parks with the repository's landing dispa
     expect(readFileSync(join(run, "exit"), "utf8")).toBe("0");
     expect(existsSync(join(run, "park.json"))).toBe(false);
     expect(entryOf(root, b.worktree)!.state).toBe("landed");
+    // the revived landing's floor runs canon-free of the handover: a canon command it ran would not take the landing over again
+    const seen = readFileSync(join(root, ".git", `env-${basename(b.worktree)}`), "utf8");
+    expect(seen).not.toContain("CANON_LAND_HANDOVER=");
+    expect(seen).not.toContain("CANON_LAND_UNPARK=");
     expect(claimPid(root, b.worktree)).toBe(process.pid); // back on the session process once the landing ended (BR-2142)
     const turns = events(root, "land.turn").filter((t) => t["entry"] === queued.id);
     expect(turns).toHaveLength(1);

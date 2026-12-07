@@ -6,7 +6,7 @@ import type { Proc } from "../claims/liveness.ts";
 import type { LanderBinding } from "../claims/claims.ts";
 import { canonBuild } from "../../kernel/build.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
-import { hideFromSelf } from "../verify/heavy-step.ts";
+import { takeFromEnv } from "../verify/heavy-step.ts";
 import { landCommand, RUN_ENV, writeRunProcess } from "./detach.ts";
 import { beatWaiting, entryHolder, moveEntry, waitPollMs } from "./queue/queue.ts";
 import { closeCommitOf } from "./queue/interrupted.ts";
@@ -121,7 +121,7 @@ const parkInfo = (p: unknown): p is ParkInfo => {
 
 /** The handover file this process was started with, taken out of the environment so nothing it starts sees it. */
 export function handoverFile(): string | undefined {
-  const value = hideFromSelf(HANDOVER_ENV);
+  const value = takeFromEnv(HANDOVER_ENV);
   return value ? value : undefined;
 }
 

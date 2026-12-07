@@ -5,7 +5,7 @@ import type { Proc } from "../claims/liveness.ts";
 import type { LanderBinding } from "../claims/claims.ts";
 import { canonBuild } from "../../kernel/build.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
-import { hideFromSelf, heavyEnv } from "../verify/heavy-step.ts";
+import { takeFromEnv, heavyEnv } from "../verify/heavy-step.ts";
 import { entryHolder, requestPark, unparkEntry, waitPollMs, withdrawPark, beatWaiting } from "./queue/queue.ts";
 import { closeCommitOf } from "./queue/interrupted.ts";
 import { PARK_FILE, writeRunProcess, RUN_ENV } from "./detach.ts";
@@ -129,7 +129,7 @@ export async function park(ws: Workspace, p: Parking, s: ParkStanding, say: Say)
 
 /** The dispatcher a landing was started to go on for, taken out of the environment so nothing it starts sees it. */
 export function unparkFrom(): Proc | undefined {
-  const value = hideFromSelf(UNPARK_ENV);
+  const value = takeFromEnv(UNPARK_ENV);
   const m = /^(\d+)\t(.+)$/.exec(value ?? "");
   return m ? { pid: Number(m[1]), start: m[2]! } : undefined;
 }
