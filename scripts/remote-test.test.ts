@@ -3,7 +3,7 @@ import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, 
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mergeJunit } from "./remote-test.ts";
+import { mergeJunit, PRUNE } from "./remote-test.ts";
 import { spawnGit } from "../src/kernel/git-launch.ts";
 
 // C-831, D-187: with remote hosts from canon (BR-2689) scripts/test.sh hands test files to them. A fake ssh runs the
@@ -383,4 +383,33 @@ describe("mergeJunit", () => {
     expect(filesIn(merged)).toEqual(["a.test.ts", "b.test.ts"]);
     expect(() => mergeJunit(["not xml"])).toThrow("no <testsuites>");
   });
+});
+
+// #374: a run marks a copy in use by touching its .canon-ready without the host lock. A fake find stands for the run
+// arriving between prune's check and its removal: it answers "not used for an hour" for the copy, then touches it.
+test("#374: pruning keeps a copy a run started using between the check and the removal, and still removes the idle ones", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "canon-prune-")));
+  const trees = join(dir, "trees");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const names = ["n1", "n2", "n3", "n4", "n5", "old-a", "old-b"];
+  names.forEach((n, i) => {
+    mkdirSync(join(trees, n), { recursive: true });
+    writeFileSync(join(trees, n, "f"), n);
+    const ready = join(trees, n, ".canon-ready");
+    writeFileSync(ready, "");
+    // the five newest were used minutes ago, the last two two hours ago
+    const age = n.startsWith("old") ? 2 * 3600 + i : 60 + i;
+    const t = new Date(Date.now() - age * 1000);
+    Bun.spawnSync(["touch", "-t", `${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, "0")}${String(t.getDate()).padStart(2, "0")}${String(t.getHours()).padStart(2, "0")}${String(t.getMinutes()).padStart(2, "0")}.${String(t.getSeconds()).padStart(2, "0")}`, ready]);
+  });
+  const realFind = Bun.spawnSync(["sh", "-c", "command -v find"]).stdout.toString().trim();
+  writeFileSync(join(bin, "find"), `#!/bin/sh\nif [ "$1" = "old-a/.canon-ready" ] && [ ! -e "${dir}/raced" ]; then : > "${dir}/raced"; touch old-a/.canon-ready; exit 0; fi\nexec ${realFind} "$@"\n`);
+  chmodSync(join(bin, "find"), 0o755);
+  const p = Bun.spawnSync(["sh", "-c", `${PRUNE}\nprune "$1"`, "prune", trees], { env: { ...process.env, PATH: `${bin}:${process.env["PATH"]}` }, stdout: "pipe", stderr: "pipe" });
+  expect(p.stderr.toString()).toBe("");
+  expect(p.exitCode).toBe(0);
+  expect(existsSync(join(dir, "raced"))).toBe(true);
+  expect(readdirSync(trees).sort()).toEqual(["n1", "n2", "n3", "n4", "n5", "old-a"]);
+  expect(readFileSync(join(trees, "old-a", "f"), "utf8")).toBe("old-a");
 });

@@ -356,16 +356,25 @@ done
 echo $$ > "$l/pid"
 trap 'rm -rf "$l"' EXIT`;
 
-/** Removes, in directory $1, the entries beyond the newest few not used in the last hour, and parts left over an hour. */
-const PRUNE = `prune() {
+/**
+ * Removes, in directory $1, the entries beyond the newest few not used in the last hour, and parts and set-aside entries
+ * left over an hour.
+ */
+// reason: a run marks a copy in use by touching its .canon-ready without the host lock, so the check and the removal
+// cannot be one step; the entry is first moved aside, which no run can reach, then checked again and moved back when a
+// run touched it meanwhile; a run arriving while it is aside finds no copy and has it prepared again or runs here (#374)
+export const PRUNE = `prune() {
   cd "$1"
   i=0
   for r in $(ls -t -- */.canon-ready 2>/dev/null || true); do
+    case "$r" in *.gone.*) continue ;; esac
     i=$((i + 1))
     if [ "$i" -le ${KEEP_TREES} ] || [ -n "$(find "$r" -mmin -60)" ]; then continue; fi
-    rm -rf "\${r%/.canon-ready}"
+    d="\${r%/.canon-ready}"; g="$d.gone.$$"
+    mv "$d" "$g" 2>/dev/null || continue
+    if [ -n "$(find "$g/.canon-ready" -mmin -60 2>/dev/null)" ] && [ ! -e "$d" ]; then mv "$g" "$d"; else rm -rf "$g"; fi
   done
-  for x in *.part; do
+  for x in *.part *.gone.*; do
     if [ -d "$x" ] && [ -n "$(find "$x" -maxdepth 0 -mmin +60)" ]; then rm -rf "$x"; fi
   done
 }`;
