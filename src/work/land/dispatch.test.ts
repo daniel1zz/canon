@@ -106,6 +106,13 @@ describe("a waiting background landing parks with the repository's landing dispa
     expect(rb.out).toContain(`took queue entry ${queued.id} back from the landing dispatcher`);
     expect(rb.out).toContain("landed");
     const run = String(parked!["run"]);
+    // the dispatcher says why it starts the landing again, then the started landing writes to the same run's out (BR-2709)
+    const out = readFileSync(join(run, "out"), "utf8");
+    const departs = out.indexOf(`canon: its turn came; the landing dispatcher (process ${reg.pid}) starts the landing again to go on with it`);
+    const takes = out.indexOf(`canon: took queue entry ${queued.id} back from the landing dispatcher (process ${reg.pid}) to go on with it`);
+    expect(departs).toBeGreaterThan(-1);
+    expect(takes).toBeGreaterThan(departs);
+    expect(out.indexOf("landed", takes)).toBeGreaterThan(takes);
     expect(readFileSync(join(run, "exit"), "utf8")).toBe("0");
     expect(existsSync(join(run, "park.json"))).toBe(false);
     expect(entryOf(root, b.worktree)!.state).toBe("landed");
@@ -363,7 +370,9 @@ describe("what a parked landing's wait comes to (BR-2708, BR-2709)", () => {
     const said = () => readFileSync(join(runDir, "out"), "utf8");
     await waitFor("the landing started again to exit", () => said().includes("before taking queue entry"), 90_000);
     expect(said()).toMatch(/the landing process \d+ exited 4 before taking queue entry \d+; it stays parked/);
-    expect(readFileSync(join(runDir, "err"), "utf8")).toContain("did not take queue entry"); expect(readFileSync(join(runDir, "err"), "utf8")).toContain("the parked landing is for branch change/not-this-one");
+    const err = readFileSync(join(runDir, "err"), "utf8");
+    expect(err).toContain("did not take queue entry");
+    expect(err).toContain("the parked landing is for branch change/not-this-one");
     expect(existsSync(join(runDir, "exit"))).toBe(false);
     expect(events(root, "land.start").filter((e) => e["unpark_of"] !== undefined)).toEqual([]);
     const after = entryOf(root, b.worktree)!;
