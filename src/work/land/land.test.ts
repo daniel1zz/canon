@@ -10,6 +10,7 @@ import { CONTENT_REASONS } from "./repeat.ts";
 import { LAND_MARKER } from "./finish/finish.ts";
 import { ensureGuard } from "../../install/githook.ts";
 import { FAST, project, quiet, sh, startNew, waitFor, ws } from "../testkit.ts";
+import { recordFailure } from "../watch/redmain.ts";
 import { spawnGit } from "../../kernel/git-launch.ts";
 
 describe("work land", () => {
@@ -163,7 +164,7 @@ describe("work land", () => {
     expect(out.kind === "refused" && out.findings?.map((f) => f.rule)).toEqual(["ref-dangling"]);
   });
 
-  test("BR-2388: a content refusal is repeated at once on the same content and main; new content or main rechecks documents before queueing, while floor refusals queue", async () => {
+  test("BR-2388: a content refusal is repeated at once on the same content and main, and a chain of repeats points at the first refusal; new content or main rechecks documents before queueing, while floor refusals queue", async () => {
     const root = project();
     const s = startNew(root, "Bad ref");
     writeFileSync(join(s.worktree, "canon/changes/C-1-bad-ref.md"), "---\nid: C-1\ntitle: Bad ref\nowner_gate: \"none: t\"\nadvances: \"none: t\"\n---\n## 为什么\n\nSee D-99.\n\n## 要改什么\n\nX.\n\n## 任务\n\n- [ ] X\n");
@@ -208,6 +209,21 @@ describe("work land", () => {
     expect(finish.kind === "refused" && finish.message).not.toContain("nothing changed since");
     const last = ws(root).db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'land.refuse' ORDER BY id DESC LIMIT 1").get()!;
     expect(JSON.parse(last.detail).repeat_of).toBeUndefined();
+  });
+
+  test("BR-2388 BR-2644: on the same content and main, a landing paused because main fails its background floor ends there with red-main, before the repeated check", async () => {
+    const root = project();
+    const s = startNew(root, "Bad ref");
+    writeFileSync(join(s.worktree, "canon/changes/C-1-bad-ref.md"), "---\nid: C-1\ntitle: Bad ref\nowner_gate: \"none: t\"\nadvances: \"none: t\"\n---\n## 为什么\n\nSee D-99.\n\n## 要改什么\n\nX.\n\n## 任务\n\n- [ ] X\n");
+    sh(s.worktree, "commit", "-qam", "dangling");
+    const first = await land(ws(s.worktree), FAST, quiet);
+    expect(first.kind === "refused" && first.reason).toBe("check");
+    recordFailure(ws(root).db, { sha: sh(root, "rev-parse", "main"), log: "/logs/watch.log", tail: "boom", green: null, files: ["t/x.test.ts"], reported: true });
+    const paused = await land(ws(s.worktree), FAST, quiet);
+    expect(paused.kind === "refused" && paused.reason).toBe("red-main");
+    expect(paused.kind === "refused" && paused.message).not.toContain("nothing changed since");
+    const last = ws(root).db.db.query<{ detail: string }, []>("SELECT detail FROM events WHERE kind = 'land.refuse' ORDER BY id DESC LIMIT 1").get()!;
+    expect(JSON.parse(last.detail).reason).toBe("red-main");
   });
 
   test("BR-2388: canon check runs again before queueing: a finding gone without a new commit lets the landing queue", async () => {
