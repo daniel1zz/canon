@@ -12,7 +12,6 @@ import { testFilesFor } from "../../../knowledge/check/tests.ts";
 import { git } from "../../../kernel/git.ts";
 import { landingGroups, type Running } from "../outcome.ts";
 import { forgetEnded } from "../../verify/stop-groups.ts";
-import { runLandingTests, tail } from "./merged-tests.ts";
 import { heavyEnv, slotLimit } from "../../verify/heavy-step.ts";
 import { remoteEnv } from "../../verify/remote-hosts.ts";
 import type { Passed } from "../../verify/load-gate.ts";
@@ -72,6 +71,9 @@ export async function runFloor(ws: Workspace, say: Say, cwd: string, name: strin
   }, (line) => notes.push(line), (files, seen) => { failing = files; ran = seen; }, full ? { actor: ws.actor, worktree: cwd, say, ...(gate ? { gate } : {}) } : undefined);
   closeSync(fd);
   if (notes.length) appendFileSync(log, notes.map((n) => `${n}\n`).join(""));
+  // reason: imported here, not at the top: merged-tests reaches verify, which imports this module, and a static import
+  // makes that cycle read machineLoad before it is initialized (C-879)
+  const { runLandingTests, tail } = await import("./merged-tests.ts");
   const config = readWorkConfig(cwd);
   const testCommand = config.ok ? config.value.testCommand : undefined;
   let flaky: string[] = [];
