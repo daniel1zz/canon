@@ -595,18 +595,35 @@ test("BR-2684 BR-2527 BR-2655: a stalled tip with recent attempts groups distinc
   }
   expect(due(now + 1).alerts).toEqual([]);
   for (const id of ["C-1", "C-1", "C-2"]) w.db.event(w.actor, "land.refuse", id, { reason: "check", findings: { "rule-untested": 66 } });
+  // the first refusal came right after main moved, so the stall counts from then; the others are recent
   w.db.db.query("UPDATE events SET ts=? WHERE kind='land.refuse'").run(new Date(now).toISOString());
-  expect(due(now).alerts).toEqual([]);
-  const lines = agendaLines(due(now + 1));
+  w.db.db.query("UPDATE events SET ts=? WHERE id = (SELECT MIN(id) FROM events WHERE kind='land.refuse')").run(new Date(at + 10_000).toISOString());
+  expect(due(now + 10_000).alerts).toEqual([]);
+  const lines = agendaLines(due(now + 10_001));
   expect(lines[0]).toContain("[critical] landing-stalled");
   expect(lines[0]).toContain("check/rule-untested: 2 (C-1, C-2)");
-  expect(must(checkDispatch(w, w.actor, w.actor, root, { now: now + 1, slots: NONE(), read: CALM }))?.reason).toContain(lines[0]!);
+  expect(must(checkDispatch(w, w.actor, w.actor, root, { now: now + 10_001, slots: NONE(), read: CALM }))?.reason).toContain(lines[0]!);
   w.db.db.query("DELETE FROM events WHERE kind='land.refuse'").run();
-  w.db.db.query("INSERT INTO queue(worktree,subject,state,enqueued_at,heartbeat) VALUES ('/w','C-3','waiting',?,?)").run(new Date(now).toISOString(), new Date(now).toISOString());
-  expect(agendaLines(due(now + 1))[0]).toContain("waiting: 1 (C-3)");
+  w.db.db.query("INSERT INTO queue(worktree,subject,state,enqueued_at,heartbeat) VALUES ('/w','C-3','waiting',?,?)").run(new Date(at + 10_000).toISOString(), new Date(now).toISOString());
+  expect(agendaLines(due(now + 10_001))[0]).toContain("waiting: 1 (C-3)");
   const cfg = join(root, "canon/config.yaml");
   writeFileSync(cfg, readFileSync(cfg, "utf8") + "watch: {landing_stalled: {stall_minutes: 0}}\n");
-  expect(must(agenda(ws(root), { now: now + 1, slots: NONE(), read: CALM })).alerts).toEqual([]);
+  expect(must(agenda(ws(root), { now: now + 10_001, slots: NONE(), read: CALM })).alerts).toEqual([]);
+});
+
+test("BR-2684: main standing still with an empty queue is no stall; the clock starts when a landing first waits", () => {
+  const root = fresh();
+  const w = ws(root);
+  const at = Number(sh(root, "show", "-s", "--format=%ct", "main").trim()) * 1000;
+  // main last moved 49 minutes ago; the queue was empty until 3 minutes ago
+  const now = at + 49 * 60_000;
+  w.db.db.query("INSERT INTO queue(worktree,subject,state,enqueued_at,heartbeat) VALUES ('/w','C-1678','waiting',?,?)").run(new Date(now - 3 * 60_000).toISOString(), new Date(now).toISOString());
+  const due = (time: number) => must(agenda(w, { now: time, slots: NONE(), read: CALM }));
+  expect(due(now).alerts).toEqual([]);
+  // 46 minutes after it began to wait, with main still unchanged, it is a stall, and the message says both times
+  const later = now - 3 * 60_000 + 46 * 60_000;
+  const line = agendaLines(due(later))[0]!;
+  expect(line).toContain("[critical] landing-stalled: main unchanged for 92 min, landings waiting or refused for 46 min; waiting: 1 (C-1678)");
 });
 
 test("BR-2684 BR-2528: workers-low counts live workers, repeats at its interval, clears when work ends, and can be disabled", async () => {

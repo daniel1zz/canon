@@ -26,6 +26,15 @@ function stalled(ws: Workspace, now: number, minutes: number): ProjectAlert | un
   const commit = timestamp ? undefined : git(ws.primary, "show", "-s", "--format=%ct", ref);
   const moved = Number(timestamp || (commit?.ok ? commit.value.trim() : NaN)) * 1000;
   if (!Number.isFinite(moved) || now - moved <= minutes * 60_000) return;
+  // reason: main standing still while nothing waits is no stall; the clock starts when work first waited or was refused
+  // after main last moved, so an empty queue that just got an entry does not wake the owner (BR-2684)
+  const movedAt = new Date(moved).toISOString();
+  const firstRefused = ws.db.db.query<{ ts: string | null }, [string]>("SELECT MIN(ts) AS ts FROM events WHERE kind='land.refuse' AND subject IS NOT NULL AND ts > ?").get(movedAt)?.ts ?? null;
+  const firstWaiting = ws.db.db.query<{ ts: string | null }, []>("SELECT MIN(enqueued_at) AS ts FROM queue WHERE state IN ('waiting','landing')").get()?.ts ?? null;
+  const demand = [firstRefused, firstWaiting].filter((t): t is string => t !== null).map((t) => Date.parse(t)).filter(Number.isFinite);
+  if (demand.length === 0) return;
+  const since = Math.max(moved, Math.min(...demand));
+  if (now - since <= minutes * 60_000) return;
   const groups = new Map<string, Set<string>>();
   function add(kind: string, subject: string) {
     const ids = groups.get(kind) ?? new Set<string>();
@@ -44,7 +53,8 @@ function stalled(ws: Workspace, now: number, minutes: number): ProjectAlert | un
     if (kind === "red-main") next = "canon work start --fix-main";
     return `${kind}: ${ids.size} (${[...ids].join(", ")}) → ${next}`;
   });
-  return { kind: "landing-stalled", level: "critical", message: `main unchanged for ${Math.floor((now - moved) / 60_000)} min; ${reasons.join("; ")}; notify the owner now` };
+  const waited = since > moved ? `, landings waiting or refused for ${Math.floor((now - since) / 60_000)} min` : "";
+  return { kind: "landing-stalled", level: "critical", message: `main unchanged for ${Math.floor((now - moved) / 60_000)} min${waited}; ${reasons.join("; ")}; notify the owner now` };
 }
 
 export function projectAlerts(ws: Workspace, now: number, states: readonly ChangeState[], dispatchable: readonly string[]): ProjectAlert[] {
