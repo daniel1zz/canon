@@ -117,6 +117,29 @@ describe("a batch's own edges", () => {
     expect(events(root, "batch.drop")).toEqual([]);
   }, TIMED);
 
+  test("BR-2172: a member stacked on another member before that one moved on (its close commit) still replays only its own commits", async () => {
+    const { root } = batchProject("land_batch_max: 3\n");
+    writeFileSync(join(root, "shared.txt"), "x\n");
+    sh(root, "add", "shared.txt");
+    sh(root, "commit", "-qm", "shared");
+    const l = startNew(root, "Leader");
+    commitFile(l.worktree, "l.txt", "l\n");
+    const a = startNew(root, "Below");
+    commitFile(a.worktree, "shared.txt", "y\n");
+    const b = startNew(root, "Above");
+    sh(b.worktree, "rebase", "-q", sh(a.worktree, "rev-parse", "HEAD"));
+    commitFile(b.worktree, "b.txt", "b\n");
+    // reason: Below moves on after Above stacked on it, on the line Above's base holds, as a close commit does; its head is no
+    // longer Above's ancestor, and replaying Below's first commit onto a chain that already holds this one conflicts
+    commitFile(a.worktree, "shared.txt", "z\n");
+    const run = await landTogether(root, [l.worktree, a.worktree, b.worktree]);
+    const out = (await run.done) as { kind: string }[];
+    expect(out.map((o) => o.kind)).toEqual(["landed", "landed", "landed"]);
+    expect(readFileSync(join(root, "shared.txt"), "utf8")).toBe("z\n");
+    expect(readFileSync(join(root, "b.txt"), "utf8")).toBe("b\n");
+    expect(events(root, "batch.drop")).toEqual([]);
+  }, TIMED);
+
   test("BR-2172: land_batch_max 2 takes only the entry right behind the leader; the next one waits for its own turn", async () => {
     const { root, floorRuns } = batchProject("land_batch_max: 2\n");
     const wts = ["A", "B", "C"].map((t) => {

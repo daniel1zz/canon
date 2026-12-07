@@ -274,7 +274,8 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
         if (!top.ok) {
           // reason: a change that conflicts with the ones ahead of it in the batch is not judged here; it waits for its own turn (BR-2172).
           if (rebaseInProgress(chainDir)) git(chainDir, "rebase", "--abort");
-          out.push({ at, m, drop: { reason: "rebase", message: `batch: ${name(m)} does not rebase onto the batch; it goes back to the queue`, extra: {} } });
+          const why = top.error.message.split("\n").find((x) => /^(CONFLICT|error|fatal|Could not apply)/.test(x.trim())) ?? top.error.message.split("\n")[0];
+          out.push({ at, m, drop: { reason: "rebase", message: `batch: ${name(m)} does not rebase onto the batch (${why?.trim()}); it goes back to the queue`, extra: {} } });
           continue;
         }
         const link: Link = { entry: m.id, subject: m.subject, worktree: m.worktree, branch: m.branch, joined: m.joined, before: m.joined, base: prev, head: top.value };
