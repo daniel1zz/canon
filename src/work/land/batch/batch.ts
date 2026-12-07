@@ -9,7 +9,7 @@ import { readWorkConfig, type Say, type Workspace } from "../../workspace.ts";
 import { addDeclaredWorktree, type BranchMoveFailure, git, isClean, moveBranch, pruneWorktrees, removeWorktree } from "../../../kernel/git.ts";
 import { forkPoint } from "./fork-point.ts";
 import { isGone } from "../../claims/liveness.ts";
-import { runFloor, floorSkip } from "../checks/floor.ts";
+import { floorReports, runFloor, floorSkip } from "../checks/floor.ts";
 import { verifyChange, type StepFailure, type Steps } from "../checks/steps.ts";
 import { afterLand, closeSubject, finishLanding, idOfChangeFile, reopen } from "../finish/finish.ts";
 import { moveMainGuarded, snapshotDetail, staleEpoch, withDesigner, workerLandingRefusal, type RedMainCheck, type WorkerLanding } from "../checks/delegation.ts";
@@ -228,7 +228,7 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       // reason: the whole batch moves main at once, so every member is compared with main, not the member before it (BR-2248)
       // reason: with the floor before main moves, the whole floor runs on every prefix holding this link, so the tests the
       // project selects for it are left to that floor; those its report does not show run after it (BR-2381, BR-2645)
-      const selection = t.crossBatch || (!laned && ws.config.floor) ? new Set<string>() : undefined;
+      const selection = t.crossBatch || (!laned && floorReports(ws.config.floor)) ? new Set<string>() : undefined;
       if (selection) prefixSelections.set(l.entry, selection);
       return verifyChange(ws, opts, out, { wt, base: l.base, main: t.base, head: l.head, before: l.before, subject: l.subject, branch: l.branch, running: t.running, worktree: l.worktree }, selection);
     };

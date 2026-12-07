@@ -115,8 +115,8 @@ describe("a landing alone with the floor before main moves (D-200)", () => {
     const { root } = floorBefore("t/a_test.sh");
     const s = change(root, "Breaks b", { "fail-b": "x\n" });
     const r = await landHere(s.worktree);
-    expect(r.out).toMatchObject({ kind: "refused", reason: "floor" });
-    expect(r.out.kind === "refused" && r.out.message).toContain("t/b_test.sh failed on the tree being landed (it is not in the floor's report");
+    expect(r.out).toMatchObject({ kind: "refused", reason: "check" });
+    expect(r.out.kind === "refused" && r.out.message).toContain("t/b_test.sh selected by test_select_command failed on the landing tree, after the floor, whose report does not show it");
   });
 });
 

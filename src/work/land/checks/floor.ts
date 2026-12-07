@@ -27,7 +27,12 @@ export interface FloorRun {
   readonly failed: readonly string[];
   /** The test files that failed in the floor and passed when run again unchanged (BR-2534). */
   readonly flaky: readonly string[];
+  /** True when the floor passed and a file of `need` its report did not show failed after it (BR-2381). */
+  readonly afterFloor?: boolean;
 }
+
+/** Whether the floor can show which test files it ran, so the tests a landing selects can be left to it (BR-2381, D-200). */
+export const floorReports = (floor: string | undefined): boolean => floor !== undefined && floor.includes(REPORT_PLACEHOLDER);
 
 /**
  * Runs the floor in `cwd`, its whole output in the log `name`; `running` lets a signal stop it (BR-2014, BR-2099).
@@ -95,7 +100,7 @@ export async function runFloor(ws: Workspace, say: Say, cwd: string, name: strin
     appendFileSync(log, `\ncanon: test files not in the floor's report: ${runs.map((r) => `${r.file} ${r.exitCode === 0 ? "pass" : `exit ${r.exitCode}`}`).join(", ")}\n`);
     if (broken.length > 0) {
       appendFileSync(log, broken.map((b) => `\n--- ${b.file}\n${b.output}`).join(""));
-      return { code: 1, log, tail: `${broken[0]!.file} failed on the tree being landed (it is not in the floor's report, so it ran after it):\n${tail(broken[0]!.output)}`, failed: broken.map((b) => b.file), flaky };
+      return { code: 1, log, tail: `${broken[0]!.file} selected by test_select_command failed on the landing tree, after the floor, whose report does not show it (BR-2381):\n${tail(broken[0]!.output)}`, failed: broken.map((b) => b.file), flaky, afterFloor: true };
     }
   }
   return { code, log, tail: code === 0 ? "" : readFileSync(log, "utf8").split("\n").slice(-40).join("\n"), failed: code === 0 ? [] : failing, flaky };
