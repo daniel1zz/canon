@@ -68,7 +68,7 @@ test("BR-2639 BR-2534: policies.agenda.flaky_days decides how long a flaky test 
   }
 });
 
-test("BR-2534 BR-2583: a flaky test's item names canon work handled; once handled it leaves the agenda until the file is flaky again (#379)", () => {
+test("BR-2534 BR-2583: a flaky test's item says to open one issue per file, fix or quarantine it, then canon work handled; once handled it leaves the agenda until the file is flaky again (#379)", () => {
   const root = fresh();
   const flaky = (ts: number) => { const w = ws(root); w.db.db.query("INSERT INTO events(ts, actor, worktree, kind, subject, detail) VALUES (?, 'canon', ?, 'floor.flaky', NULL, ?)").run(new Date(ts).toISOString(), root, JSON.stringify({ sha: "x", files: ["t/a.test.sh"] })); w.db.close(); };
   flaky(Date.now() - HOUR);
