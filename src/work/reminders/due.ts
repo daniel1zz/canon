@@ -210,8 +210,8 @@ export function mainItems(ws: Workspace, now: number, states: readonly ChangeSta
   }
   // reason: a rule that landed without evidence is a reminder until it is executed, never a hold (BR-2241, D-141)
   items.push(...unverifiedItems(ws, corpus));
-  // reason: a flaky test is a reminder for a week, not a hold (BR-2534)
-  for (const f of flakyFiles(ws, now)) items.push(item(`flaky:${f.file}`, "flaky", f.since, "failed in the background floor and passed when run again unchanged", "open an issue for this flaky test (one per file), then fix or quarantine it", "open an issue for each flaky test, then fix or quarantine it", "judge", 2));
+  // reason: a flaky test is a reminder for a week, not a hold; once fixed, canon work handled settles it until the file is flaky again (BR-2534, #379)
+  for (const f of flakyFiles(ws, now)) items.push(item(`flaky:${f.file}`, "flaky", f.since, "failed in the background floor and passed when run again unchanged", `open an issue for this flaky test (one per file), then fix or quarantine it; once the fix is on main: canon work handled flaky:${f.file} --not-doing "<fixed by C-n>"`, "open an issue for each flaky test, then fix or quarantine it; once fixed: canon work handled flaky:<file> --not-doing \"<why>\"", "judge", 2));
   items.push(...qualityItems(ws, corpus));
   const batch = batchItem(ws);
   if (batch) items.push(batch);
