@@ -121,14 +121,14 @@ async function atCommit<T>(ws: Workspace, sha: string, use: (dir: string) => Pro
 }
 
 /** Runs the failing test files with `test_command`, one at a time; a file missing here passes (BR-2535). */
-export async function runFiles(config: Config, dir: string, files: readonly string[], fd: number): Promise<boolean> {
+export async function runFiles(config: Config, dir: string, files: readonly string[], fd: number, stop?: AbortSignal): Promise<boolean> {
   if (!config.testCommand) return false;
   for (const file of files) {
     if (!git(dir, "cat-file", "-e", `HEAD:${file}`).ok) continue;
     const reports = mkdtempSync(join(tmpdir(), "canon-probe-"));
     try {
       const report = config.testCommand.includes(REPORT_PLACEHOLDER) ? join(reports, "report.xml") : undefined;
-      if ((await runLogged(commandFor(config.testCommand, file, report), dir, fd)) !== 0) return false;
+      if ((await runLogged(commandFor(config.testCommand, file, report), dir, fd, undefined, stop)) !== 0) return false;
     } finally {
       rmSync(reports, { recursive: true, force: true });
     }
@@ -137,13 +137,13 @@ export async function runFiles(config: Config, dir: string, files: readonly stri
 }
 
 /** The whole floor on the tree in `dir`, in a machine slot like every full run (BR-2535, BR-2576); its report goes to a temporary file. */
-async function wholeFloor(ws: Workspace, c: Config, dir: string, fd: number): Promise<boolean> {
+async function wholeFloor(ws: Workspace, c: Config, dir: string, fd: number, stop?: AbortSignal): Promise<boolean> {
   if (!c.floor) return false;
   const reports = mkdtempSync(join(tmpdir(), "canon-probe-"));
   try {
     const command = c.floor.replaceAll(REPORT_PLACEHOLDER, shellQuote(join(reports, "report.xml")));
     const say = (line: string) => void writeSync(fd, `${line}\n`);
-    return (await floorWithReport(ws.db, c, dir, command, (cmd) => runLogged(cmd, dir, fd), say, undefined, { actor: ws.actor, worktree: dir, say })) === 0;
+    return (await floorWithReport(ws.db, c, dir, command, (cmd) => runLogged(cmd, dir, fd, undefined, stop), say, undefined, { actor: ws.actor, worktree: dir, say })) === 0;
   } finally {
     rmSync(reports, { recursive: true, force: true });
   }
@@ -153,22 +153,58 @@ async function wholeFloor(ws: Workspace, c: Config, dir: string, fd: number): Pr
  * Setup, then the probe: the failing files; else typecheck_command when the floor's report showed the failure was not in
  * a test file; else the whole floor (BR-2535).
  */
-async function probeIn(ws: Workspace, dir: string, f: Failure): Promise<boolean> {
+async function probeIn(ws: Workspace, dir: string, f: Failure, stop?: AbortSignal): Promise<boolean> {
   const config = readConfig(dir);
   if (!config.ok) return false;
   const c = config.value;
-  if (c.setup && (await runLogged(c.setup, dir, f.fd)) !== 0) return false;
-  if (f.files.length > 0 && c.testCommand) return runFiles(c, dir, f.files, f.fd);
+  if (c.setup && (await runLogged(c.setup, dir, f.fd, undefined, stop)) !== 0) return false;
+  if (f.files.length > 0 && c.testCommand) return runFiles(c, dir, f.files, f.fd, stop);
   // reason: without a report canon does not know which test failed; typecheck_command passes on such a commit too and would clear every landing (BR-2535)
-  if (f.reported && c.typecheckCommand) return (await runLogged(c.typecheckCommand, dir, f.fd)) === 0;
-  return wholeFloor(ws, c, dir, f.fd);
+  if (f.reported && c.typecheckCommand) return (await runLogged(c.typecheckCommand, dir, f.fd, undefined, stop)) === 0;
+  return wholeFloor(ws, c, dir, f.fd, stop);
 }
 
-async function probe(ws: Workspace, f: Failure, sha: string, what: string): Promise<boolean> {
+/** How often a running probe, and a bisection waiting on a fix change, read the failing-main record again (BR-2535). */
+export const FIX_POLL_MS = 1000;
+
+/**
+ * One probe of `sha`; "stood down" when a fix change (BR-2221) was opened while it ran: everything it started got SIGTERM,
+ * so a full run it held (the machine's slot, a project's own lock) goes to the fix, and its result means nothing (BR-2535).
+ */
+async function probe(ws: Workspace, f: Failure, sha: string, what: string): Promise<boolean | "stood down"> {
   writeSync(f.fd, `\ncanon: probing ${what} ${sha.slice(0, 9)}\n`);
-  const passed = await atCommit(ws, sha, (dir) => probeIn(ws, dir, f));
-  writeSync(f.fd, `canon: ${what} ${sha.slice(0, 9)} ${passed ? "passes" : "fails"}\n`);
-  return passed;
+  const stop = new AbortController();
+  const watching = setInterval(() => {
+    if (redMain(ws.db)?.change) stop.abort();
+  }, FIX_POLL_MS);
+  try {
+    const passed = await atCommit(ws, sha, (dir) => probeIn(ws, dir, f, stop.signal));
+    if (stop.signal.aborted) {
+      writeSync(f.fd, `canon: stopped probing ${what} ${sha.slice(0, 9)}: ${redMain(ws.db)?.change ?? "a fix change"} began fixing main\n`);
+      return "stood down";
+    }
+    writeSync(f.fd, `canon: ${what} ${sha.slice(0, 9)} ${passed ? "passes" : "fails"}\n`);
+    return passed;
+  } finally {
+    clearInterval(watching);
+  }
+}
+
+/**
+ * Waits while a fix change is open on the failing-main record (BR-2221, BR-2535): the fix landing (or a later commit
+ * passing) ends the search as recovered; the fix being dropped lets the bisection go on where it was.
+ */
+async function waitForFix(ws: Workspace, f: Failure): Promise<Recovery | undefined> {
+  let said = false;
+  for (;;) {
+    const back = recoveredSince(ws, f);
+    if (back) return back;
+    const fixing = redMain(ws.db)?.change;
+    if (!fixing) return undefined;
+    if (!said) writeSync(f.fd, `canon: ${fixing} is fixing main; the bisection waits for it to land or be dropped\n`);
+    said = true;
+    await Bun.sleep(FIX_POLL_MS);
+  }
 }
 
 /** A landing where the probe turns from passing (the one before it, or green) to failing, found by bisection that assumes it keeps failing after; or why there is none (BR-2535). */
@@ -180,8 +216,16 @@ export async function locate(ws: Workspace, f: Failure): Promise<Landing | strin
   if (revertedSince(ws, red!.since)) return "a landing was already reverted since main began failing";
   const cands = landingsBetween(ws, green, f.sha);
   if (cands.length === 0) return `no landing between ${green.slice(0, 9)} and ${f.sha.slice(0, 9)} recorded its base`;
-  // reason: a probe may hold the machine's full-run slot for an hour; main recovering meanwhile ends the search before the next one (BR-2535, C-854)
-  const checked = async (sha: string, what: string): Promise<boolean | Recovery> => recoveredSince(ws, f) ?? (await probe(ws, f, sha, what));
+  // reason: a probe may hold the machine's full-run slot for an hour; main recovering meanwhile ends the search before the next one (BR-2535, C-854),
+  // and a fix change opened meanwhile stops the probe at once and holds the search until the fix lands or is dropped
+  const checked = async (sha: string, what: string): Promise<boolean | Recovery> => {
+    for (;;) {
+      const back = await waitForFix(ws, f);
+      if (back) return back;
+      const passed = await probe(ws, f, sha, what);
+      if (passed !== "stood down") return passed;
+    }
+  };
   const g = await checked(green, "the last green commit");
   if (typeof g === "object") return g;
   if (!g) return `the probe fails on the last green commit ${green.slice(0, 9)} too, so it cannot tell landings apart`;

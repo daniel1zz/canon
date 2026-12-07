@@ -7,7 +7,7 @@ import { land } from "../land/land.ts";
 import { dueItems } from "../reminders/agenda.ts";
 import { start, startChore } from "../session/session.ts";
 import { hang, project, quiet, sh, startNew, ws } from "../testkit.ts";
-import { redMain, startFixMain } from "./redmain.ts";
+import { clearFixChange, redMain, startFixMain } from "./redmain.ts";
 import { GREEN_REF, watch } from "./watch.ts";
 
 // reason: each case lands real changes and runs real background floors and probes in worktrees (BR-2534 to BR-2536)
@@ -162,6 +162,29 @@ describe("BR-2535: the bisection reads main again before every probe and before 
       expect(changeFile(h.root, "main", h.bad)).toMatch(/^status: done$/m);
       // the watcher then tests main's latest commit, which passes
       expect(sh(h.root, "rev-parse", GREEN_REF)).toBe(fixed);
+    } finally {
+      h.release();
+      await h.running;
+    }
+  });
+
+  test("BR-2535 BR-2221: a fix-main change opened while a probe runs stops that probe at once; the bisection waits, and goes on where it was once the fix is dropped", async () => {
+    const h = await holding();
+    try {
+      const fix = startFixMain(ws(h.root, "agent:fixer"), quiet);
+      if (!fix.ok) throw new Error(fix.error.message);
+      const log = () => readFileSync(events(h.root, "floor.fail")[0]!.detail.log, "utf8");
+      // the held probe never gets its go: only the stop ends it
+      for (let i = 0; i < 400 && !log().includes("the bisection waits for it to land or be dropped"); i++) await Bun.sleep(25);
+      expect(log()).toContain(`canon: stopped probing the last green commit`);
+      expect(log()).toContain(`canon: ${fix.value.change} is fixing main; the bisection waits for it to land or be dropped`);
+      expect(sh(h.root, "worktree", "list")).not.toContain("revert-");
+      // the fix is dropped: the bisection probes the last green commit again, finds the landing that broke the value and reverts it
+      h.release();
+      clearFixChange(ws(h.root).db, fix.value.change);
+      expect((await h.running).ok).toBe(true);
+      expect(events(h.root, "revert.locate").map((e) => e.subject)).toEqual([h.bad]);
+      expect(probes(h.root).filter((l) => l.includes("the last green commit"))).toHaveLength(2);
     } finally {
       h.release();
       await h.running;
