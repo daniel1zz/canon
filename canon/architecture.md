@@ -62,6 +62,7 @@ title: 架构总览
 
 **后台 floor watch（`floor_timing: after` 时）**
 - 职责：合入后在 git 公共目录下的临时 worktree 里，对 main 的最新提交按批跑 floor；通过就移动 `refs/canon/green` 并运行 `after_green`；没通过时先把失败的测试文件原样重跑一次，都通过就记为不稳定测试、按通过处理（BR-2534）；结束时负载达到重步骤上限的失败记为过载失败（`floor.overload`），不记 main 没通过、不撤回，负载降下后重测，连续第 3 次才按失败处理（BR-2666、D-172）；真失败就记下，在这一批合入里二分找出让它失败的合入（BR-2535），撤回后的树检查通过时在 main 上追加撤回提交、推送，并把变更重放到它的分支上退回（BR-2536）；撤回不了时由下一个会话 `canon work start --fix-main` 向前修。
+- 项目自己在后台跑全量测试时（`floor_timing` 是什么都可以），用 `canon floor full-run --result fail|pass` 把结果写进同一张 red_main 表（`src/work/watch/full-run.ts`）：记录记下哪些来源在失败（floor、全量测试），每个来源通过只去掉自己，都去掉才删记录；只有全量测试在失败时不等自动撤回，提示和修复变更的标题写全量测试，`--culprit` 找出的合入照 BR-2677 暂停它占的道（BR-2713、D-201）。
 - 数据：`refs/canon/green`，`state.db` 里的 watcher 和 red_main 表，日志在 git 公共目录下。
 - 代码：`src/work/watch`。
 - 决策：D-31、D-55、D-59、D-137。

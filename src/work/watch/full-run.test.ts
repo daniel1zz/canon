@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { project, quiet, sh, ws } from "../testkit.ts";
 import { selfProcess } from "../claims/liveness.ts";
 import { pausedLanes, pausedLine } from "../land/red-main-pause.ts";
-import { fixTitle, redMain, revertSettled } from "./redmain.ts";
+import { fixTitle, redMain, redMainLandingLines, revertSettled } from "./redmain.ts";
 import { watch } from "./watch.ts";
 
 // reason: each case spawns the CLI, which under load takes seconds per run (C-111)
@@ -39,7 +39,7 @@ function history() {
 const fail = (root: string, sha: string, log: string, ...extra: string[]) => canon(root, "floor", "full-run", "--result", "fail", "--commit", sha, "--log", log, ...extra);
 
 describe("canon floor full-run", () => {
-  test("BR-2713: a failure goes into the failing-main record, brief and due name the full run, and --fix-main opens a change titled for it", () => {
+  test("BR-2713 BR-2221: a failure goes into the failing-main record, brief and due name the full run, and --fix-main opens a change titled for the full run", () => {
     const { root, green, culprit, a, log } = history();
     const r = fail(root, a, log, "--files", "t/b.test.ts, t/a.test.ts", "--last-pass", green, "--culprit", culprit);
     expect(r.code).toBe(0);
@@ -148,6 +148,16 @@ describe("canon floor full-run", () => {
     expect(revertSettled(w.db, redMain(w.db)!)).toBe(true);
     w.db.db.query("UPDATE red_main SET sources = ? WHERE id = 1").run(JSON.stringify(["floor", "full-run"]));
     expect(revertSettled(w.db, redMain(w.db)!)).toBe(false);
+  });
+
+  test("BR-2306 BR-2713: with only the full run failing, the lines a landing repeats are the brief's full-run head and its fixer line", () => {
+    const { root, a, log } = history();
+    expect(fail(root, a, log).code).toBe(0);
+    const lines = redMainLandingLines(ws(root).db, "agent:a");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toStartWith(`main is failing its full test run since ${a.slice(0, 9)}`);
+    expect(canon(root, "brief").out).toContain(lines[0]!);
+    expect(lines[1]).toContain("canon work start --fix-main");
   });
 
   test("BR-2677 BR-2713: the landing the full run found pauses the lanes its land.ok recorded", () => {
