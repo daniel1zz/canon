@@ -440,7 +440,7 @@ async function testCommit(ws: Workspace, say: Say, sha: string): Promise<Result<
     say(flaky ? `floor watch: ${ws.config.main} ${sha.slice(0, 9)} passed once its failing test files passed on a second run; they are flaky: ${failing.join(", ")} (canon work due)` : `floor watch: ${ws.config.main} ${sha.slice(0, 9)} passed`);
     // reason: the ref moves before the pass is recorded, so a watcher killed in between only makes the commit be tested again (#86).
     markGreen(ws, sha, say);
-    const recorded = record(() => clearRedMain(ws.db));
+    const recorded = record(() => void clearRedMain(ws.db, "floor"));
     if (!recorded.ok) return recorded;
     // reason: every passing commit is a chance to accept the documents and move the acceptance point; an error there is only logged (BR-2538)
     try {

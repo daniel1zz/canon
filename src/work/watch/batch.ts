@@ -83,7 +83,8 @@ export function plan(ws: Workspace, tip: string, force: boolean): Result<Plan> {
   }
   if (force) return ok({ kind: "run", why: "run now was asked for", backlog: b });
   // reason: the floor of a failing main runs back to back, as before, so a fix is confirmed without waiting (BR-2311).
-  if (redMain(ws.db)) return ok({ kind: "run", why: "main is failing, so there is no quiet wait", backlog: b });
+  // reason: only the floor's own failure hurries it; a failure only the full run reports is not the floor's to re-test (BR-2713)
+  if (redMain(ws.db)?.sources.includes("floor")) return ok({ kind: "run", why: "main is failing, so there is no quiet wait", backlog: b });
   if (b.lastTested === null) return ok({ kind: "run", why: "no commit of main is recorded as tested", backlog: b });
   const config = readConfig(ws.primary);
   if (!config.ok) return err(config.error.code, config.error.message);

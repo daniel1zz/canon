@@ -10,7 +10,7 @@ import { check } from "../check/check.ts";
 import type { ReadResult } from "../documents/read.ts";
 import { docsAt, linksOf } from "../links/start.ts";
 import { reviewEntries } from "../../work/land/checks/review-scope.ts";
-import { redMain, fixLandedIn } from "../../work/watch/redmain.ts";
+import { redMain, fixLandedIn, fullRunOnly } from "../../work/watch/redmain.ts";
 import { liveWatcher, tested, timingOnMain, watch } from "../../work/watch/watch.ts";
 import { corpusOf as corpusAtRef } from "../../work/session/session.ts";
 import { fingerprintOf } from "../links/links.ts";
@@ -338,7 +338,7 @@ export async function accept(ws: Workspace, say: Say, corpusRead: ReadResult): P
   const waiting = [...c.value.waiting];
   if (reasons.length === 0 && waiting.length === 0 && !isTested) {
     const red = redMain(ws.db);
-    if (red && !fixLandedIn(ws, red.sha)) reasons.push(`main has an unfixed floor failure at ${red.sha.slice(0, 9)} (log: ${red.log})`);
+    if (red && !fixLandedIn(ws, red.sha)) reasons.push(`main has an unfixed ${fullRunOnly(red) ? "full-run" : "floor"} failure at ${red.sha.slice(0, 9)} (log: ${red.log})`);
     else if (liveWatcher(ws.db)) waiting.push(`the background floor is testing main; run canon accept again when it finishes (canon work status shows it)`);
     else {
       say(`accept: ${commit.value.slice(0, 9)} is untested; running the floor now (BR-2462)`);

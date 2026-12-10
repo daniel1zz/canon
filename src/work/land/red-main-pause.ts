@@ -1,4 +1,4 @@
-import { fixLandedIn, redMain, type RedMain } from "../watch/redmain.ts";
+import { culpritName, failingWhat, fixLandedIn, redMain, type RedMain } from "../watch/redmain.ts";
 import { git } from "../../kernel/git.ts";
 import { configAt } from "../delegation/delegate.ts";
 import { landingPolicyOf } from "./config-keys.ts";
@@ -39,6 +39,13 @@ export function pausedLanes(ws: Workspace, red: RedMain, config: Pick<LaneConfig
     // reason: a landing that recorded no lanes landed as one queue, holding every lane, as an entry queued without lanes does (BR-2674)
     const held = Array.isArray(lanes) ? lanes.filter((l): l is string => typeof l === "string") : config.lanes.map((l) => l.name);
     for (const l of held) if (config.lanes.some((c) => c.name === l)) add(l, who);
+  }
+  // reason: the landing the project's full run bisected to pauses its lanes as one the automatic revert found does (BR-2677, BR-2713)
+  const culprit = red.culprit ? landed.find((d) => d.sha === red.culprit) : undefined;
+  if (culprit && red.culprit) {
+    const lanes = culprit.lanes;
+    const held = Array.isArray(lanes) ? lanes.filter((l): l is string => typeof l === "string") : config.lanes.map((l) => l.name);
+    for (const l of held) if (config.lanes.some((c) => c.name === l)) add(l, `${culpritName(ws.db, red.culprit)}, which the full run found broke main, occupied it`);
   }
   for (const file of red.files) for (const l of config.lanes) if (under(file, l.paths)) add(l.name, `failing ${file} is under it`);
   if (why.size === 0) return { kind: "all", lanes: config.lanes.map((l) => l.name) };
@@ -115,7 +122,7 @@ export function judgeRedMain(ws: Workspace, red: RedMain, j: JudgedAt, facts: Tr
   // reason: once the fix is on main the next background floor decides; landings need not wait for it (BR-2644)
   if (red.change !== null && j.tip !== undefined && fixLandedIn(ws, j.tip)) return undefined;
   if (!facts) return "need-facts";
-  const since = `main is failing its background floor since ${red.first_sha.slice(0, 9)} (now ${red.sha.slice(0, 9)})`;
+  const since = `main is failing ${failingWhat(red)} since ${red.first_sha.slice(0, 9)} (now ${red.sha.slice(0, 9)})`;
   if (facts.kind === "unknown") return { kind: "wait", message: `${since}; ${facts.message}` };
   if (facts.kind === "skip") return { kind: "skip-only", note: `${since}, but all ${facts.paths} changed path(s) are under floor_skip_paths (${facts.under.join(", ")}), so this landing is not paused (BR-2644)` };
   const lanes = laneConfigOf(raw, j.wt);
@@ -132,7 +139,7 @@ export function judgeRedMain(ws: Workspace, red: RedMain, j: JudgedAt, facts: Tr
     if (hit.length === 0) return { kind: "lane-free", note: `${since}; ${line}; this landing occupies ${mine.length > 0 ? `only ${mine.join(", ")}` : "no lane"}, so it is not paused (BR-2677)` };
     pausedNote = `\n${line}; this landing occupies ${hit.join(", ")} (BR-2677)`;
   }
-  const files = red.files.length > 0 ? `failing test files: ${red.files.join(", ")}` : red.filesUnknown === "before-tests" ? "it failed before the tests ran" : "no failing test file was reported";
+  const files = red.files.length > 0 ? `failing test files: ${red.files.join(", ")}` : red.filesUnknown === "before-tests" ? "it failed before the tests ran" : red.filesUnknown === "full-run-unnamed" ? "the full run named no failing test file" : "no failing test file was reported";
   const fix = red.change !== null ? `the fix is ${red.change}, not landed yet; land after it` : "nobody is fixing it yet: canon work start --fix-main";
   return { kind: "wait", message: `${since}; ${files}; log: ${red.log}; landing waits until it is fixed (BR-2644): ${fix}. Only ${lanes.value ? "a landing the floor skips, or one outside the paused lanes," : "a landing the floor skips"} goes on, and this one is not (${facts.why}). A project turns this off with policies.landing.pause_on_red_main: false${pausedNote}` };
 }

@@ -338,6 +338,10 @@ const ADDED_COLUMNS: readonly (readonly [string, string])[] = [
   // The test files the background floor's last failure named, a JSON array, and why it is empty: `no-report` or `before-tests` (BR-2599, D-155).
   ["red_main", "files TEXT"],
   ["red_main", "files_unknown TEXT"],
+  // Which background runs are failing, a JSON array of `floor` and `full-run`, null on a record the floor wrote before; and the landing the
+  // project's full run found by bisection (BR-2713, D-201).
+  ["red_main", "sources TEXT"],
+  ["red_main", "culprit TEXT"],
   // Why a question was taken back unanswered, superseded or no longer needed; null while it stands (BR-2628, #299).
   ["questions", "withdrawn TEXT"],
   // Why a delegation is light: its worker runs no tests or builds, so the machine's load does not stop delegating it; null for a heavy one (BR-2632, D-161).

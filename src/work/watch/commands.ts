@@ -1,6 +1,7 @@
 import { defineCommand } from "citty";
 import { entry, EXIT, must, say, workspace, type DomainCommands } from "../../invocation/command.ts";
 import { watch } from "./watch.ts";
+import { fullRun } from "./full-run.ts";
 
 /** `canon floor watch`: the background floor of merge-then-test (D-31). */
 
@@ -15,7 +16,24 @@ const watchCmd = defineCommand({
   },
 });
 
+const fullRunCmd = defineCommand({
+  meta: { description: "Record the project's own background full test run on main: --result fail puts main's failure in the failing-main record (canon brief, canon work due, --fix-main); --result pass takes it off (BR-2713)" },
+  args: {
+    result: { type: "string", required: true, description: "fail or pass" },
+    commit: { type: "string", required: true, description: "The commit of main the full run tested" },
+    log: { type: "string", description: "fail: the full run's log; its last 40 lines go into the record" },
+    files: { type: "string", description: "fail: the failing test files, comma-separated" },
+    "last-pass": { type: "string", description: "fail: the last commit of main the full run passed on" },
+    culprit: { type: "string", description: "fail: the landing the full run found by bisection" },
+  },
+  run({ args }) {
+    const ws = workspace();
+    const s = (v: unknown) => (typeof v === "string" ? v : undefined);
+    must(fullRun(ws, { result: s(args.result), commit: s(args.commit), log: s(args.log), files: s(args.files), lastPass: s(args["last-pass"]), culprit: s(args.culprit) }, say));
+  },
+});
+
 export const watchCommands: DomainCommands = {
-  groups: [{ name: "floor", rank: 125, meta: { description: "The floor run in the background on main (floor_timing: after, D-31)" } }],
-  commands: [entry("watch", 10, watchCmd, "floor")],
+  groups: [{ name: "floor", rank: 125, meta: { description: "The tests run in the background on main: canon's floor (floor_timing: after, D-31) and the project's own full run (BR-2713)" } }],
+  commands: [entry("watch", 10, watchCmd, "floor"), entry("full-run", 20, fullRunCmd, "floor")],
 };

@@ -38,36 +38,59 @@ export interface RedMain {
    * record written before canon recorded them.
    */
   readonly filesUnknown: FilesUnknown | null;
+  /** The background runs failing on main, in SOURCES order: canon's floor, the project's full run, or both (BR-2713, D-201). */
+  readonly sources: readonly FailSource[];
+  /** The landing the project's full run found by bisection (BR-2713); null when it named none. */
+  readonly culprit: string | null;
 }
 
-export type FilesUnknown = "no-report" | "before-tests";
+export type FilesUnknown = "no-report" | "before-tests" | "full-run-unnamed";
 
-type Row = Omit<RedMain, "files" | "filesUnknown"> & { readonly files: string | null; readonly files_unknown: string | null };
+/** Who reports a failing main: `canon floor watch` (BR-2220) or the project's own full run (`canon floor full-run`, BR-2713). */
+export type FailSource = "floor" | "full-run";
+const SOURCES: readonly FailSource[] = ["floor", "full-run"];
+
+type Row = Omit<RedMain, "files" | "filesUnknown" | "sources"> & { readonly files: string | null; readonly files_unknown: string | null; readonly sources: string | null };
+
+const FILES_UNKNOWN: readonly string[] = ["no-report", "before-tests", "full-run-unnamed"];
 
 export function redMain(db: CoordDb): RedMain | undefined {
-  const row = db.db.query<Row, []>("SELECT sha, first_sha, log, tail, since, green, change, fix_pid, fix_start, files, files_unknown FROM red_main WHERE id = 1").get();
+  const row = db.db.query<Row, []>("SELECT sha, first_sha, log, tail, since, green, change, fix_pid, fix_start, files, files_unknown, sources, culprit FROM red_main WHERE id = 1").get();
   if (!row) return undefined;
-  const { files, files_unknown, ...rest } = row;
-  const unknown = files_unknown === "no-report" || files_unknown === "before-tests" ? files_unknown : null;
-  return { ...rest, files: files ? (JSON.parse(files) as string[]) : [], filesUnknown: unknown };
+  const { files, files_unknown, sources, ...rest } = row;
+  const unknown = files_unknown !== null && FILES_UNKNOWN.includes(files_unknown) ? (files_unknown as FilesUnknown) : null;
+  // reason: a record written before canon kept sources came from the floor, the only reporter then (D-201)
+  const named = sources ? (JSON.parse(sources) as string[]) : ["floor"];
+  return { ...rest, files: files ? (JSON.parse(files) as string[]) : [], filesUnknown: unknown, sources: SOURCES.filter((s) => named.includes(s)) };
 }
+
+/** Whether only the project's full run is failing, so what is said names it instead of the floor (BR-2713). */
+export const fullRunOnly = (r: RedMain) => !r.sources.includes("floor");
 
 /**
  * Records a background failure (BR-2220): a new record when there is none; otherwise only its failing commit, log,
  * output tail and failing test files change (BR-2599), never when it began, the last passing commit or the fix change.
  * `reported` says whether the floor writes a report: only then does an empty `files` mean it failed before the tests.
  */
-export function recordFailure(db: CoordDb, f: { sha: string; log: string; tail: string; green: string | null; fixLanded?: boolean; files: readonly string[]; reported: boolean }): void {
+export function recordFailure(
+  db: CoordDb,
+  f: { sha: string; log: string; tail: string; green: string | null; fixLanded?: boolean; files: readonly string[]; reported: boolean; source?: FailSource; culprit?: string | null },
+): void {
   const now = new Date().toISOString();
+  const source = f.source ?? "floor";
   const files = [...new Set(f.files)].sort();
-  const unknown: FilesUnknown | null = files.length > 0 ? null : f.reported ? "before-tests" : "no-report";
+  const unknown: FilesUnknown | null = files.length > 0 ? null : source === "full-run" ? "full-run-unnamed" : f.reported ? "before-tests" : "no-report";
   // reason: a fix change that has landed and is part of the commit that still fails has done what it could; the record must not keep naming it, or no one can open the next fix (BR-2221).
   if (f.fixLanded) db.db.query("UPDATE red_main SET change = NULL, fix_pid = NULL, fix_start = NULL WHERE id = 1").run();
+  const before = redMain(db);
+  const sources = JSON.stringify(SOURCES.filter((s) => s === source || (before?.sources.includes(s) ?? false)));
+  // reason: only the full run bisects, so a floor failure leaves the landing it found as it is (BR-2713)
+  const culprit = source === "full-run" ? (f.culprit ?? null) : (before?.culprit ?? null);
   db.db
     .query(
-      "INSERT INTO red_main(id, sha, first_sha, log, tail, since, green, updated_at, files, files_unknown) VALUES (1, ?1, ?1, ?2, ?3, ?4, ?5, ?4, ?6, ?7) ON CONFLICT(id) DO UPDATE SET sha = excluded.sha, log = excluded.log, tail = excluded.tail, updated_at = excluded.updated_at, files = excluded.files, files_unknown = excluded.files_unknown",
+      "INSERT INTO red_main(id, sha, first_sha, log, tail, since, green, updated_at, files, files_unknown, sources, culprit) VALUES (1, ?1, ?1, ?2, ?3, ?4, ?5, ?4, ?6, ?7, ?8, ?9) ON CONFLICT(id) DO UPDATE SET sha = excluded.sha, log = excluded.log, tail = excluded.tail, updated_at = excluded.updated_at, files = excluded.files, files_unknown = excluded.files_unknown, sources = excluded.sources, culprit = excluded.culprit",
     )
-    .run(f.sha, f.log, f.tail, now, f.green, JSON.stringify(files), unknown);
+    .run(f.sha, f.log, f.tail, now, f.green, JSON.stringify(files), unknown, sources, culprit);
 }
 
 /**
@@ -76,6 +99,8 @@ export function recordFailure(db: CoordDb, f: { sha: string; log: string; tail: 
  * nothing is locating or reverting any more, so that counts as a result too.
  */
 export function revertSettled(db: CoordDb, r: RedMain): boolean {
+  // reason: the automatic revert runs only after the background floor fails, so a failure only the full run reports has nothing to wait for (BR-2601, BR-2713)
+  if (fullRunOnly(r)) return true;
   if (db.db.query("SELECT 1 FROM events WHERE kind = 'revert.skip' AND ts >= ? LIMIT 1").get(r.since)) return true;
   const failedAfterRevert = db.db
     .query("SELECT 1 FROM events f WHERE f.kind = 'floor.fail' AND EXISTS (SELECT 1 FROM events v WHERE v.kind = 'land.revert' AND v.ts >= ? AND v.id < f.id) LIMIT 1")
@@ -86,9 +111,22 @@ export function revertSettled(db: CoordDb, r: RedMain): boolean {
   return !w || isGone({ pid: w.pid, start: w.pid_start }) === true;
 }
 
-/** Main passed: the record goes (BR-2222). */
-export function clearRedMain(db: CoordDb): void {
-  db.db.query("DELETE FROM red_main WHERE id = 1").run();
+/**
+ * `source` passed on main: it is no longer failing, and the record goes once no source is (BR-2222, BR-2713). Returns
+ * whether the record is gone.
+ */
+export function clearRedMain(db: CoordDb, source: FailSource): boolean {
+  const r = redMain(db);
+  if (!r) return true;
+  const left = r.sources.filter((s) => s !== source);
+  if (left.length === 0) {
+    db.db.query("DELETE FROM red_main WHERE id = 1").run();
+    return true;
+  }
+  // reason: the landing the full run found no longer explains a failure only the floor still reports (BR-2713)
+  const culprit = source === "full-run" ? null : r.culprit;
+  db.db.query("UPDATE red_main SET sources = ?, culprit = ?, updated_at = ? WHERE id = 1").run(JSON.stringify(left), culprit, new Date().toISOString());
+  return false;
 }
 
 /** Whether the fix change on the record has landed and `sha` contains the commit it landed as (BR-2221). */
@@ -142,6 +180,7 @@ export function redMainNotice(db: CoordDb, mine: string | undefined, actor: stri
   ];
   const files = filesLine(r);
   if (files) lines.push(files);
+  if (r.culprit) lines.push(`  the landing that broke it, by the full run's bisection: ${culpritName(db, r.culprit)}`);
   lines.push(redMainFixer(db, r, actor));
   if (mine && mine === r.change) lines.push(`  ${mine} is the change that fixes it.`);
   else if (mine) lines.push(`  These failures are not caused by ${mine}: do not fix them in ${mine}; its own tests may fail for the same reason.`);
@@ -150,8 +189,19 @@ export function redMainNotice(db: CoordDb, mine: string | undefined, actor: stri
 
 const redMainHead = (r: RedMain) => {
   const since = r.first_sha === r.sha ? short(r.sha) : `${short(r.first_sha)} (latest failing commit ${short(r.sha)})`;
+  if (fullRunOnly(r)) return `main is failing its full test run since ${since}, first failed at ${r.since} (canon floor full-run, BR-2713)`;
+  if (r.sources.includes("full-run")) return `main is failing floor and its full test run since ${since}, first failed at ${r.since} (canon floor watch and canon floor full-run, BR-2713)`;
   return `main is failing floor since ${since}, first failed at ${r.since} (canon floor watch, D-31)`;
 };
+
+/** The culprit commit, with the change whose landing it is when a `land.ok` names it (BR-2713). */
+export function culpritName(db: CoordDb, sha: string): string {
+  const row = db.db.query<{ subject: string | null }, [string]>("SELECT subject FROM events WHERE kind = 'land.ok' AND json_extract(detail, '$.sha') = ? ORDER BY id DESC LIMIT 1").get(sha);
+  return row?.subject ? `${short(sha)} (${row.subject})` : short(sha);
+}
+
+/** What main is failing, for messages: the background floor or the project's full run (BR-2713). */
+export const failingWhat = (r: RedMain) => (fullRunOnly(r) ? "its full test run" : "its background floor");
 
 /** The most failing test files the brief names (BR-2599). */
 const FILES_SHOWN = 10;
@@ -164,6 +214,7 @@ function filesLine(r: RedMain): string | undefined {
   }
   if (r.filesUnknown === "no-report") return "  failing test files: not known, the floor wrote no report canon could read ({report})";
   if (r.filesUnknown === "before-tests") return "  failing test files: none, it failed before the tests (setup or typecheck)";
+  if (r.filesUnknown === "full-run-unnamed") return "  failing test files: not named by the full run (canon floor full-run --files)";
   return undefined;
 }
 
@@ -202,8 +253,8 @@ export function failingOnMainToo(db: CoordDb, failed: readonly string[]): string
   return failed.filter((f) => onMain.has(f));
 }
 
-/** The title of the fix change for a failing commit (BR-2221). */
-export const fixTitle = (sha: string) => `修复 main 上没通过的 floor（${short(sha)}）`;
+/** The title of the fix change for a failing commit (BR-2221); `full` when only the project's full run is failing (BR-2713). */
+export const fixTitle = (sha: string, full = false) => `修复 main 上没通过的${full ? "全量测试" : " floor"}（${short(sha)}）`;
 
 /**
  * `canon work start --fix-main` (BR-2221): opens and claims the one change that fixes the failing main, with the
@@ -218,7 +269,7 @@ export function startFixMain(ws: Workspace, say: Say): Result<Started> {
   const reserved = ws.db.db
     .transaction((): Result<RedMain> => {
       const r = redMain(ws.db);
-      if (!r) return err("not_found", "main is not failing: there is no failed background floor to fix (canon floor watch records one)");
+      if (!r) return err("not_found", "main is not failing: there is no failed background floor or full run to fix (canon floor watch or canon floor full-run records one)");
       if (r.change) return err("conflict", `main is already being fixed in ${r.change}`);
       // reason: a session that died while opening the fix change must not block the next one for ever (D-11).
       if (r.fix_pid !== null && r.fix_start !== null && isGone({ pid: r.fix_pid, start: r.fix_start }) !== true) {
@@ -235,7 +286,8 @@ export function startFixMain(ws: Workspace, say: Say): Result<Started> {
   const r = reserved.value;
   const release = () => ws.db.db.query("UPDATE red_main SET fix_pid = NULL, fix_start = NULL WHERE fix_pid = ? AND fix_start = ?").run(self.pid, self.start);
   // reason: canon opens this change itself, so it states the fields for the session: fixing main needs no owner approval and advances no success criterion (BR-2623, D-155)
-  const s = start(ws, { title: fixTitle(r.sha), fields: { owner_gate: "none: fixing main's failing floor (D-155)", advances: "none: fixing main's failing floor (D-155)" } }, say, { fixMain: true });
+  const what = fullRunOnly(r) ? "full test run" : "floor";
+  const s = start(ws, { title: fixTitle(r.sha, fullRunOnly(r)), fields: { owner_gate: `none: fixing main's failing ${what} (D-155)`, advances: `none: fixing main's failing ${what} (D-155)` } }, say, { fixMain: true });
   if (!s.ok) {
     release();
     return s;
@@ -256,11 +308,16 @@ function fillWhy(ws: Workspace, s: Started, r: RedMain): Result<void> {
   const file = join(s.worktree, doc.path);
   // reason: a fence inside the output would end the block early and turn the rest into references (BR-2221).
   const tail = r.tail.trimEnd().replaceAll("```", "'''");
+  const what = fullRunOnly(r)
+    ? "main 上项目自己的后台全量测试没通过（`canon floor full-run`，BR-2713），这个变更负责把它修好。"
+    : `main 上后台测试的 floor 没通过（\`canon floor watch\`，D-31）${r.sources.includes("full-run") ? "，项目自己的后台全量测试也没通过（BR-2713）" : ""}，这个变更负责把它修好。`;
   const why = [
-    "main 上后台测试的 floor 没通过（`canon floor watch`，D-31），这个变更负责把它修好。",
+    what,
     "",
     `- 失败的提交：\`${r.sha}\``,
     `- 最近通过的提交：${r.green ? `\`${r.green}\`` : "无"}`,
+    ...(r.files.length > 0 ? [`- 失败的测试文件：${r.files.map((f) => `\`${f}\``).join("、")}`] : []),
+    ...(r.culprit ? [`- 全量测试二分找出的合入：\`${culpritName(ws.db, r.culprit)}\``] : []),
     `- 日志：\`${r.log}\``,
     "- 输出尾部：",
     "",
