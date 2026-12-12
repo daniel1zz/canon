@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { git } from "../../kernel/git.ts";
 import { land } from "../../work/land/land.ts";
 import { FAST, project, reviewLandings, sh, startNew, ws } from "../../work/testkit.ts";
 import { readCorpus } from "../documents/read.ts";
 import { recordFindings, type Finding } from "../review/findings/findings.ts";
-import { accept, acceptAfterFloor, ACCEPTED_REF } from "./accept.ts";
+import { accept, acceptAfterFloor, acceptDocs, ACCEPTED_REF } from "./accept.ts";
 import { watch } from "../../work/watch/watch.ts";
 import { fingerprintOf } from "../links/links.ts";
 
@@ -344,6 +345,54 @@ describe("canon accept (BR-2462)", () => {
     const tip = sh(root, "rev-parse", "main");
     expect(await acceptAfterFloor(ws(root), root, tip, readCorpus(root))).toStartWith("not accepted:");
     expect(docAccepts(root, "BR-1")).toBe(0);
+  });
+
+  test("BR-2537 #361: with no acceptance and no review row yet, the first landing whose row is not inserted yet is not accepted", async () => {
+    const root = fixture();
+    await landRule(root, "narrow", rule(1, " Only overseas."));
+    // the moment between the first landing ever moving main and queueing its review (BR-2441)
+    ws(root).db.db.query("DELETE FROM landed_reviews").run();
+    expect(git(root, "rev-parse", "--verify", "--quiet", ACCEPTED_REF).ok).toBe(false);
+    const tip = sh(root, "rev-parse", "main");
+    expect(await acceptAfterFloor(ws(root), root, tip, readCorpus(root))).toStartWith("not accepted:");
+    expect(docAccepts(root, "BR-1")).toBe(0);
+  });
+
+  test("BR-2537 #360: a review row inserted while the floor's acceptance reads the rows does not count as coverage of the commit it read as uncovered", async () => {
+    const root = fixture();
+    await landRule(root, "narrow", rule(1, " Only overseas."));
+    await reviewLandings(root);
+    await landRule(root, "narrower", rule(1, " Only overseas, in euros."));
+    const w = ws(root);
+    const row = w.db.db.query<Record<string, unknown>, []>("SELECT * FROM landed_reviews ORDER BY id DESC LIMIT 1").get()!;
+    w.db.db.query("DELETE FROM landed_reviews WHERE id = ?").run(row["id"] as number);
+    // reason: forces #360's interleaving: the landing inserts its queued row right after the acceptance's first read of the rows
+    const query = w.db.db.query.bind(w.db.db);
+    let inserted = false;
+    w.db.db.query = ((sql: string) => {
+      const q = query(sql);
+      if (inserted || !sql.includes("FROM landed_reviews")) return q;
+      return new Proxy(q, {
+        get(target, key) {
+          const v = Reflect.get(target, key) as unknown;
+          if ((key !== "all" && key !== "get") || typeof v !== "function") return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+          return (...args: unknown[]) => {
+            const out = (v as (...a: unknown[]) => unknown).apply(target, args);
+            if (!inserted) {
+              inserted = true;
+              query("INSERT INTO landed_reviews(id, entry, change, base, head, landed, log, state, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)").run(row["id"] as number, row["entry"] as number, row["change"] as string | null, row["base"] as string, row["head"] as string, row["landed"] as number, row["log"] as string, new Date().toISOString());
+            }
+            return out;
+          };
+        },
+      });
+    }) as typeof w.db.db.query;
+    const tip = sh(root, "rev-parse", "main");
+    // reason: with the links and findings given, the first read of landed_reviews is the review hold's own (BR-2537)
+    const debts = acceptDocs(w, root, readCorpus(root).corpus, tip, false, { links: [], findings: [] });
+    if (!debts.ok) throw new Error(debts.error.message);
+    expect(inserted).toBe(true);
+    expect(debts.value.has("BR-1")).toBe(true);
   });
 
   test("BR-2537 BR-2462: a document whose landing's review failed is not accepted; with no review command it is accepted at once", async () => {

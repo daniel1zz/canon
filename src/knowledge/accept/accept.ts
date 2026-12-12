@@ -39,12 +39,14 @@ interface FindingRow {
 }
 
 /** The base the review-completeness range starts from (D-104). */
-function reviewBase(ws: Workspace): string | undefined {
+function reviewBase(ws: Workspace, rows: readonly ReviewRow[] = reviewRows(ws)): string | undefined {
   const accepted = git(ws.root, "rev-parse", "--verify", "--quiet", `${ACCEPTED_REF}^{commit}`);
   if (accepted.ok && accepted.value !== "") return accepted.value;
   // reason: landings before the first landed_reviews row were reviewed inside the landing itself (pre-D-89), so they need no row (D-104)
-  const first = ws.db.db.query<{ base: string }, []>("SELECT base FROM landed_reviews ORDER BY id LIMIT 1").get();
-  return first?.base;
+  if (rows.length > 0) return rows[0]!.base;
+  // reason: with no row and no acceptance yet, the first landing starts the range, so a first landing whose row is not inserted yet is held, not accepted unreviewed (#361, BR-2537)
+  const first = ws.db.db.query<{ base: string | null }, []>("SELECT json_extract(detail, '$.base') AS base FROM events WHERE kind = 'land.ok' AND json_extract(detail, '$.base') IS NOT NULL ORDER BY id LIMIT 1").get();
+  return first?.base ?? undefined;
 }
 
 function corpusInput(ws: Workspace, read: ReadResult): Result<Parameters<typeof check>[0]> {
@@ -70,10 +72,10 @@ function inRangeOf(ws: Workspace, base: string, commit: string): (sha: string) =
   };
 }
 
-interface ReviewRow { id: number; change: string | null; base: string; head: string; state: string }
+interface ReviewRow { id: number; change: string | null; base: string; head: string; state: string; landed: number }
 
 const reviewRows = (ws: Workspace): ReviewRow[] =>
-  ws.db.db.query<ReviewRow, []>("SELECT id, change, base, head, state FROM landed_reviews ORDER BY id").all();
+  ws.db.db.query<ReviewRow, []>("SELECT id, change, base, head, state, landed FROM landed_reviews ORDER BY id").all();
 
 /**
  * The commits in base..commit with something to review that no landed review row covers (BR-2462). A row covers its whole
@@ -173,9 +175,12 @@ function skippedCommits(ws: Workspace): Result<Set<string>> {
 function heldByReview(ws: Workspace, root: string, types: Corpus["types"], commit: string, candidates: ReadonlyMap<string, string>): Result<Map<string, string>> {
   const held = new Map<string, string>();
   if (candidates.size === 0) return ok(held);
-  const rows = ws.db.db.query<{ change: string | null; base: string; head: string; state: string }, []>(
-    "SELECT change, base, head, state FROM landed_reviews WHERE id IN (SELECT MAX(id) FROM landed_reviews GROUP BY landed) AND state != 'done' ORDER BY id",
-  ).all();
+  // reason: the unfinished reviews and the rows that cover commits come from one read, so a row inserted in between cannot be
+  // missing from the first and counted as coverage by the second (#360, BR-2537)
+  const all = reviewRows(ws);
+  const latest = new Map<number, ReviewRow>();
+  for (const r of all) latest.set(r.landed, r);
+  const rows = [...latest.values()].filter((r) => r.state !== "done").sort((a, b) => a.id - b.id);
   for (const r of rows) {
     if (!git(root, "merge-base", "--is-ancestor", r.head, commit).ok) continue;
     const before = docsAt(root, types, r.base);
@@ -189,9 +194,9 @@ function heldByReview(ws: Workspace, root: string, types: Corpus["types"], commi
     }
   }
   // reason: a landing moves main before it inserts its review row, so a commit no row covers yet holds its documents too (#359, BR-2537)
-  const base = reviewBase(ws);
+  const base = reviewBase(ws, all);
   if (base === undefined) return ok(held);
-  const uncovered = uncoveredCommits(ws, base, commit, reviewRows(ws));
+  const uncovered = uncoveredCommits(ws, base, commit, all);
   if (!uncovered.ok) return uncovered;
   const unqueued = uncovered.value.length === 0 ? ok(new Set<string>()) : skippedCommits(ws);
   if (!unqueued.ok) return unqueued;
