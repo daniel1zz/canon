@@ -122,6 +122,8 @@ export interface Change extends Base {
   readonly ownerGateNone?: string;
   /** The kind the project declared that this change is (`kind`, BR-2697, D-179); its landing stays within the kind's paths (BR-2698). */
   readonly changeKind?: string;
+  /** The line this change lands on (`line`, BR-2716, D-207); without it the change lands on main. */
+  readonly line?: string;
 }
 
 /** A change's `advances` (BR-2517): references `<R-n|F-n>/S<k>`, or none with the reason. */

@@ -173,7 +173,7 @@ export async function verifyChange(ws: Workspace, opts: LandOptions, say: Say, v
   // reason: the wording-only records are judged after the landing, with the rule review, never in it (BR-2239, D-141)
   const review: ReviewNeeds = { docs: scope.reviewed, standing, wording: execution.wording, reviewer: below.value.review };
   // before_land: after canon check and the built-in steps, on the exact tree that becomes main (BR-2057).
-  const hookEnv = { CANON_BASE: base.value, CANON_HEAD: head.value, CANON_BRANCH: v.branch };
+  const hookEnv = { CANON_BASE: base.value, CANON_HEAD: head.value, CANON_BRANCH: v.branch, CANON_TARGET: ws.config.main };
   // reason: the rebased tree's config names the hooks, not the one read before the rebase: main may have dropped or renamed one (BR-2057)
   const failed = await runHooks({ db: ws.db, actor: ws.actor, event: "before_land", change: subject, cwd: wt, env: hookEnv, port: changePort(ws, subject) }, landing.hooks.before_land, say, true, landingGroups(v.running));
   forgetEnded(landingGroups(v.running));
@@ -310,7 +310,7 @@ export async function gateRecheck(ws: Workspace, say: Say, v: { wt: string; main
   if (!selected.ok) return selected;
   const checked = checkTree(ws, say, { ...v, base: v.main }, tree);
   if (!checked.ok) return checked;
-  const hookEnv = { CANON_BASE: v.main, CANON_HEAD: v.head, CANON_BRANCH: v.branch, CANON_HOOK_STAGE: "gate", CANON_LANE_BASE: v.laneBase };
+  const hookEnv = { CANON_BASE: v.main, CANON_HEAD: v.head, CANON_BRANCH: v.branch, CANON_HOOK_STAGE: "gate", CANON_LANE_BASE: v.laneBase, CANON_TARGET: ws.config.main };
   const failed = await runHooks({ db: ws.db, actor: ws.actor, event: "before_land", change: v.subject, cwd: v.wt, env: hookEnv, port: changePort(ws, v.subject) }, tree.landing.hooks.before_land, say, true, landingGroups(v.running));
   forgetEnded(landingGroups(v.running));
   if (failed) return { ok: false, reason: "hook", message: `before_land \`${failed.command}\` exited ${failed.exit} in the gate, on the tree rebased onto ${v.main.slice(0, 9)} (BR-2676)\n${failed.output}` };

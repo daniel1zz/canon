@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { lineRefusal } from "../../line/target.ts";
 import { join } from "node:path";
 import type { Workspace } from "../../workspace.ts";
 import type { LandOutcome } from "../outcome.ts";
@@ -39,6 +40,14 @@ export function contentRefusals(ws: Workspace, wt: string, main: string, subject
     const fork = git(wt, "merge-base", main, "HEAD");
     if (!fork.ok) return { error: `cannot find where this branch forked from ${main}: ${fork.error.message}` };
     const bounds = kindBoundary(ws, wt, main, subject, doc.changeKind, fork.value, "HEAD");
+    if (typeof bounds === "object") return bounds;
+    if (bounds !== undefined) out.push({ reason: "kind", message: bounds });
+  }
+  if (doc?.kind === "change" && doc.line !== undefined) {
+    // reason: like a kind, a line's paths bound what its changes may change, judged on main's declaration (BR-2716, D-207)
+    const fork = git(wt, "merge-base", main, "HEAD");
+    if (!fork.ok) return { error: `cannot find where this branch forked from ${main}: ${fork.error.message}` };
+    const bounds = lineRefusal(ws.primary, wt, ws.mainline ?? main, subject, doc.line, fork.value, "HEAD");
     if (typeof bounds === "object") return bounds;
     if (bounds !== undefined) out.push({ reason: "kind", message: bounds });
   }
@@ -93,8 +102,11 @@ export function kindBoundary(ws: Workspace, wt: string, main: string, subject: s
 export function ownKindRefusal(ws: Workspace, wt: string, main: string, subject: string | null, base: string, head: string): string | undefined | { error: string } {
   if (subject === null || isChore(subject)) return undefined;
   const doc = findDoc(readCorpus(wt, ws.config.types, ws.config).corpus, subject);
-  if (doc?.kind !== "change" || doc.changeKind === undefined) return undefined;
-  return kindBoundary(ws, wt, main, subject, doc.changeKind, base, head);
+  if (doc?.kind !== "change") return undefined;
+  const kind = doc.changeKind === undefined ? undefined : kindBoundary(ws, wt, main, subject, doc.changeKind, base, head);
+  if (kind !== undefined || doc.line === undefined) return kind;
+  // reason: a change on a line stays within the line's paths, judged again on the rebased tree (BR-2716, D-207)
+  return lineRefusal(ws.primary, wt, ws.mainline ?? main, subject, doc.line, base, head);
 }
 
 /** Whether main's `kinds` differ between two commits; an error when either cannot be read (BR-2698). */

@@ -12,6 +12,7 @@ import { sessionProcess } from "../claims/liveness.ts";
 import { runHooksSync } from "../hooks/hooks.ts";
 import { inFlight, noticeOverlaps } from "./overlap.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
+import { linesAt } from "../line/target.ts";
 import { openFindings } from "../../knowledge/review/findings/findings.ts";
 import { findingsOn, startLines } from "../reminders/related.ts";
 import { relatedLines, relatedStandings } from "../../knowledge/quality/related.ts";
@@ -217,6 +218,22 @@ export function startChore(ws: Workspace, target: { title: string } | { subject:
   return out;
 }
 
+/**
+ * The branch a new change's branch starts from (BR-2716): main, or the line `line` names; a line's branch that does not
+ * exist yet is made from main first (with --no-track, as BR-2132). The line is one main's canon/config.yaml declares.
+ */
+function startPoint(ws: Workspace, line: unknown): Result<string> {
+  if (typeof line !== "string") return ok(ws.config.main);
+  const lines = linesAt(ws.primary, ws.config.main);
+  if (!lines.ok) return lines;
+  const declared = lines.value.find((l) => l.name === line);
+  if (declared === undefined) return err("not_found", `line ${line} is not declared under \`lines\` in ${ws.config.main}'s canon/config.yaml (BR-2716)`);
+  if (git(ws.primary, "rev-parse", "--verify", "--quiet", `refs/heads/${declared.branch}`).ok) return ok(declared.branch);
+  const made = git(ws.primary, "branch", "--no-track", declared.branch, ws.config.main);
+  if (!made.ok && !git(ws.primary, "rev-parse", "--verify", "--quiet", `refs/heads/${declared.branch}`).ok) return err("io", `cannot make line ${line}'s branch ${declared.branch} from ${ws.config.main}: ${made.error.message}`);
+  return ok(declared.branch);
+}
+
 function startWorkspace(ws: Workspace, input: { subject: string; branch: string; path: string; existing: boolean; document?: { title: string; rules?: readonly string[]; links?: ChangeLinks; fields?: Readonly<Record<string, unknown>> } }, say: Say): Result<Started> {
   const { subject: changeId, branch, path, document: target } = input;
   const main = ws.config.main;
@@ -256,13 +273,20 @@ function startWorkspace(ws: Workspace, input: { subject: string; branch: string;
   let hasBranch = false;
   if (!existsSync(path)) {
     hasBranch = git(ws.primary, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).ok;
+    // reason: a new change on a line starts from the line's branch, made from main the first time (BR-2716, D-207)
+    const from = hasBranch ? ok(main) : startPoint(ws, target?.fields?.["line"]);
+    if (!from.ok) {
+      releaseClaim(ws.db, changeId, ws.actor);
+      ws.db.event(ws.actor, "start.refuse", changeId, { reason: "line", error: from.error.message });
+      return from;
+    }
     // reason: BR-2132 — branch from the local main, never a remote-tracking ref, and with --no-track: either way git
     // would write upstream config (branch.autoSetupMerge=always tracks a local start point too, issue #27) and lock .git/config.
     // reason: BR-2223 — addDeclaredWorktree takes the worktree lock: concurrent adds read each other's half-made .git/worktrees/<id> (issue #32).
     // It checks out the way the project's `worktree` declares (BR-2702).
     // reason: a pooled worktree switched to the branch rewrites only the files that differ from main; an empty pool adds one as before (BR-2703)
-    const pooled = takeFromPool(ws, path, hasBranch ? [branch] : ["--no-track", "-b", branch, main], say);
-    const add = pooled ? ok(path) : addDeclaredWorktree(ws.primary, ws.config.worktree, path, hasBranch ? [path, branch] : ["--no-track", "-b", branch, path, main], { template: templateSpec(ws), say });
+    const pooled = takeFromPool(ws, path, hasBranch ? [branch] : ["--no-track", "-b", branch, from.value], say);
+    const add = pooled ? ok(path) : addDeclaredWorktree(ws.primary, ws.config.worktree, path, hasBranch ? [path, branch] : ["--no-track", "-b", branch, path, from.value], { template: templateSpec(ws), say });
     if (!add.ok) {
       releaseClaim(ws.db, changeId, ws.actor);
       ws.db.event(ws.actor, "start.refuse", changeId, { reason: "worktree", error: add.error.message });

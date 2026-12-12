@@ -52,6 +52,8 @@ import { unpushedNotice } from "../remote/remote.ts";
 import { briefSummary, overview } from "../overview/overview.ts";
 import { KIND_ARG, kindArg, LINK_ARGS, newLinks } from "../../knowledge/changes/commands.ts";
 import { readKinds } from "../land/kinds.ts";
+import { linesAt } from "../line/target.ts";
+import { lineArg } from "../line/args.ts";
 import { configAt } from "../delegation/delegate.ts";
 import { remindNew } from "../../knowledge/changes/duplicates.ts";
 import { statedArgs, statedFor, statedInput } from "../../knowledge/documents/stated.ts";
@@ -69,6 +71,7 @@ const startCmd = defineCommand({
     settles: { type: "string", description: "Open review finding numbers this change settles, comma separated (BR-2530)" },
     ...LINK_ARGS,
     ...KIND_ARG,
+    line: { type: "string", description: "The line the new change lands on, one declared under lines in main's canon/config.yaml; its worktree starts from the line's branch (BR-2716, D-207)" },
     ...statedArgs("change"),
     ...AS_ARG,
   },
@@ -85,11 +88,14 @@ const startCmd = defineCommand({
     // reason: main's kinds, which the new branch starts from and its landing is judged by; before an id is allocated (BR-2697, BR-2698)
     const mainKinds = args.kind === undefined ? undefined : must(readKinds(configAt(ws, ws.config.main)["kinds"]));
     const changeKind = mainKinds === undefined ? undefined : kindArg(args.kind, mainKinds, `${ws.config.main}'s canon/config.yaml`);
+    if (args.line !== undefined && (args.change || !args.title || fixMain)) fail({ code: "invalid", message: "--line goes with --title for a new change; an existing change keeps the line its file has (BR-2716)" });
+    // reason: main's lines, which declare where the new branch starts and what its landing may change; before an id is allocated (BR-2716)
+    const changeLine = args.line === undefined ? undefined : lineArg(args.line, must(linesAt(ws.primary, ws.config.main)), `${ws.config.main}'s canon/config.yaml`);
     // reason: checked on main, which the new branch starts from, before an id is allocated (BR-2562)
     const links = linked ? newLinks(ws, args as Record<string, unknown>, must(mainCorpus(ws))) : undefined;
     // reason: checked on main, before an id is allocated or a branch made (BR-2620)
     const fields = !args.change && !fixMain ? must(statedFor(must(mainCorpus(ws)), "change", args as Record<string, unknown>)) : undefined;
-    const target = typeof args.change === "string" && args.change ? { change: args.change } : { title: String(args.title), rules: list(args.rules), ...(links ? { links } : {}), ...(fields ? { fields: changeKind !== undefined ? { ...fields, kind: changeKind } : fields } : {}) };
+    const target = typeof args.change === "string" && args.change ? { change: args.change } : { title: String(args.title), rules: list(args.rules), ...(links ? { links } : {}), ...(fields ? { fields: { ...fields, ...(changeKind !== undefined ? { kind: changeKind } : {}), ...(changeLine !== undefined ? { line: changeLine.name } : {}) } } : {}) };
     const settles = list(args.settles).map((v) => v.replace(/^#/, ""));
     if (settles.some((v) => !/^[1-9]\d*$/.test(v))) fail({ code: "invalid", message: `--settles takes review finding numbers, comma separated (got ${String(args.settles)})` });
     if (fixMain && settles.length > 0) fail({ code: "invalid", message: "--fix-main opens its own change; give no --settles with it" });

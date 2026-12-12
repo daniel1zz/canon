@@ -173,7 +173,7 @@ export function afterLand(ws: Workspace, say: Say, l: { entry: number; subject: 
   // The acceptance after landing, never waited for (BR-2544, BR-2668).
   queueAcceptance(ws, say, { ...l, criticality: l.criticality });
   if (ws.config.hooks.after_land.length === 0) return;
-  const env = { CANON_BASE: l.base, CANON_HEAD: l.head, CANON_BRANCH: l.branch };
+  const env = { CANON_BASE: l.base, CANON_HEAD: l.head, CANON_BRANCH: l.branch, CANON_TARGET: ws.config.main };
   const ctx: HookContext = { db: ws.db, actor: ws.actor, event: "after_land", change: l.subject, cwd: ws.primary, env, port: changePort(ws, l.subject) };
   const commands = backgroundCommands(ctx, ws.config.hooks.after_land, say);
   if (commands.length === 0) return;

@@ -93,7 +93,7 @@ export function ws(cwd: string, actor = "agent:a"): Workspace {
 }
 
 /** Starts a change and fills its required sections, as an agent must before landing (BR-2035, BR-2091). */
-export function startNew(root: string, title: string, actor = "agent:a"): Started {
+export function startNew(root: string, title: string, actor = "agent:a", fields: Readonly<Record<string, unknown>> = {}): Started {
   // reason: worker fixtures use the real owner→delegate→worker workflow; workers cannot allocate new work (BR-2498).
   if (isWorker(actor)) {
     const owner = actor.split(":").slice(0, 2).join(":");
@@ -103,7 +103,7 @@ export function startNew(root: string, title: string, actor = "agent:a"): Starte
     return claimed.value;
   }
   // reason: a session states these when it creates a change (BR-2620, BR-2623); the landing refuses a new change without them (BR-2624)
-  const r = start(ws(root, actor), { title, fields: { owner_gate: "none: test fixture", advances: "none: test fixture" } }, quiet);
+  const r = start(ws(root, actor), { title, fields: { owner_gate: "none: test fixture", advances: "none: test fixture", ...fields } }, quiet);
   if (!r.ok) throw new Error(r.error.message);
   const dir = join(r.value.worktree, "canon/changes");
   const file = readdirSync(dir).find((f) => f.startsWith(`${r.value.change}-`) || f === `${r.value.change}.md`)!;

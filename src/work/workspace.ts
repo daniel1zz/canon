@@ -1,4 +1,6 @@
 import { effectiveAgentSession } from "./agent-session.ts";
+import { onLine } from "./line/target.ts";
+import type { Line } from "./line/config.ts";
 import { userInfo, tmpdir } from "node:os";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,6 +23,13 @@ export interface Workspace {
   readonly db: CoordDb;
   readonly config: Config;
   readonly actor: string;
+  /**
+   * The line a change in this worktree lands on (BR-2716, D-207): `config.main` is then the line's branch, and `mainline`
+   * the project's main. `undeclaredLine` is a line the change file names that canon/config.yaml does not declare.
+   */
+  readonly line?: Line;
+  readonly mainline?: string;
+  readonly undeclaredLine?: string;
 }
 
 /** What `--as` may be: a Claude Code agent id or any other plain name (BR-2023). */
@@ -94,7 +103,9 @@ export function openWorkspace(cwd: string, as?: string, env: Record<string, stri
   // lost it; one query when nothing is parked (BR-2710, D-197)
   const revived = reviveDispatcher(db.value, primary);
   if (revived.error) process.stderr.write(`canon: note: ${revived.error}; the parked landings wait until a canon command starts it\n`);
-  return ok({ root: root.value, primary, db: db.value, config: config.value, actor: actor.value });
+  // reason: a change on a line lands on the line's branch, so the line takes main's place for everything this worktree does (BR-2716, D-207)
+  const on = onLine(config.value, root.value);
+  return ok({ root: root.value, primary, db: db.value, config: on.config, actor: actor.value, ...(on.line ? { line: on.line, mainline: on.mainline } : {}), ...(on.undeclared ? { undeclaredLine: on.undeclared } : {}) });
 }
 
 export function readWorkConfig(root: string): Result<Config> {

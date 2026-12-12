@@ -224,7 +224,9 @@ export function changeOnBranch(ws: Workspace, id: string, ref: BranchRef): Resul
   // reason: a change's kind is read on its branch too, so its overlap and its group show before it reaches main (BR-2608, BR-2572, BR-2697)
   const kind = meta["kind"];
   if (kind !== undefined && (typeof kind !== "string" || kind.trim() === "")) return ok({ unreadable: `${where}: \`kind\` must be the name of a kind declared under \`kinds\` in canon/config.yaml (BR-2697)` });
-  return ok({ change: { kind: "change", id, title: meta["title"], path: path.value, body, status: status as ChangeStatus, rules, passes: {}, ...links, ...(gate.gate !== undefined ? { ownerGate: gate.gate } : {}), ...(gate.none !== undefined ? { ownerGateNone: gate.none } : {}), ...(kind !== undefined ? { changeKind: kind } : {}) } });
+  const line = meta["line"];
+  if (line !== undefined && (typeof line !== "string" || line.trim() === "")) return ok({ unreadable: `${where}: \`line\` must be the name of a line declared under \`lines\` in canon/config.yaml (BR-2716)` });
+  return ok({ change: { kind: "change", id, title: meta["title"], path: path.value, body, status: status as ChangeStatus, rules, passes: {}, ...links, ...(gate.gate !== undefined ? { ownerGate: gate.gate } : {}), ...(gate.none !== undefined ? { ownerGateNone: gate.none } : {}), ...(kind !== undefined ? { changeKind: kind } : {}), ...(line !== undefined ? { line } : {}) } });
 }
 
 function changeType(ws: Workspace) {
