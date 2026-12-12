@@ -16,7 +16,7 @@ import { standingInstructions } from "../../kernel/agent.ts";
 import { reviewSettingsOn } from "../../work/land/checks/review-scope.ts";
 import { corpusOf } from "../../work/session/session.ts";
 import { holds, outcomes } from "../../work/reminders/handled.ts";
-import { BUDGET_DECLINE, budgetQuestion } from "./budget.ts";
+import { BUDGET_DECLINE, budgetQuestion, budgetSkipped } from "./budget.ts";
 import { reviewedBy, reviewedKeys } from "../links/reviewed.ts";
 
 /**
@@ -142,20 +142,28 @@ interface ReviewerRow {
  * its `review.fail` records, when the owner answered it so; undefined for a review that failed for any other reason.
  */
 export function declinedReview(db: CoordDb, landed: number): number | undefined {
-  const row = db.db
-    .query<{ question: number | null; answer: string | null }, [number]>(
-      "SELECT q.id AS question, q.answer FROM events e LEFT JOIN questions q ON q.id = json_extract(e.detail, '$.question') WHERE e.kind = 'review.fail' AND json_extract(e.detail, '$.landed') = ? ORDER BY e.id DESC LIMIT 1",
-    )
-    .get(landed);
+  const row = latestFail(db, landed);
   return row?.question != null && row.answer === BUDGET_DECLINE ? row.question : undefined;
 }
+
+/** Whether a landing's latest review was not run because it was over its budget with `review_over_budget: skip` (BR-2490). */
+export function skippedReview(db: CoordDb, landed: number): boolean {
+  return latestFail(db, landed)?.skipped === 1;
+}
+
+const latestFail = (db: CoordDb, landed: number) =>
+  db.db
+    .query<{ question: number | null; answer: string | null; skipped: number | null }, [number]>(
+      "SELECT q.id AS question, q.answer, json_extract(e.detail, '$.skipped') AS skipped FROM events e LEFT JOIN questions q ON q.id = json_extract(e.detail, '$.question') WHERE e.kind = 'review.fail' AND json_extract(e.detail, '$.landed') = ? ORDER BY e.id DESC LIMIT 1",
+    )
+    .get(landed);
 
 /** Only the newest attempt for a landing can still need action; one the owner declined over its budget needs none (BR-2490, BR-2527). */
 export function failedLandedReviews(db: CoordDb) {
   return db.db.query<{ change: string | null; head: string; landed: number; log: string; queued_at: string; finished_at: string | null }, []>(
     `SELECT change, head, landed, log, queued_at, finished_at FROM landed_reviews
      WHERE id IN (SELECT MAX(id) FROM landed_reviews GROUP BY landed) AND state = 'failed' ORDER BY id`,
-  ).all().filter((r) => declinedReview(db, r.landed) === undefined);
+  ).all().filter((r) => declinedReview(db, r.landed) === undefined && !skippedReview(db, r.landed));
 }
 
 /** The agenda key of a failed landed review (BR-2527). */
@@ -359,7 +367,7 @@ export async function runLandedReviews(ws: Workspace, say: Say, guide: string | 
     } else {
       const question = budgetQuestion(r.error);
       // reason: the budget question is recorded, so an owner's 不运行本次评审 is read from its answer, never from the message (BR-2490, #370)
-      ws.db.event(ws.actor, "review.fail", job.change, { landed: job.landed, commit: job.head, message: r.error.message.slice(0, 2000), ...(question !== undefined ? { question } : {}) });
+      ws.db.event(ws.actor, "review.fail", job.change, { landed: job.landed, commit: job.head, message: r.error.message.slice(0, 2000), ...(question !== undefined ? { question } : {}), ...(budgetSkipped(r.error) ? { skipped: true } : {}) });
       finish(ws.db, job.id, "failed");
       line(`review: could not run: ${r.error.message}`);
     }
@@ -397,7 +405,7 @@ export async function runLandedReviews(ws: Workspace, say: Say, guide: string | 
  * The landed review `canon work after-land` reports (BR-2166): by job id, else the one of queue entry `entry`, else the
  * latest of `change` (or of all); with its log's lines, and the budget question the owner declined it on (BR-2490).
  */
-export function landedReview(db: CoordDb, by: { id?: number; entry?: number; change?: string }): (Job & { lines: string[]; declined?: number }) | undefined {
+export function landedReview(db: CoordDb, by: { id?: number; entry?: number; change?: string }): (Job & { lines: string[]; declined?: number; skipped?: true }) | undefined {
   const job =
     by.id !== undefined
       ? db.db.query<Job, [number]>(`SELECT ${COLS} FROM landed_reviews WHERE id = ?`).get(by.id)
@@ -407,7 +415,8 @@ export function landedReview(db: CoordDb, by: { id?: number; entry?: number; cha
   if (!job) return undefined;
   const lines = existsSync(job.log) ? readFileSync(job.log, "utf8").trimEnd().split("\n").filter((l) => l !== "") : [];
   const declined = job.state === "failed" ? declinedReview(db, job.landed) : undefined;
-  return { ...job, lines, ...(declined !== undefined ? { declined } : {}) };
+  const skipped = job.state === "failed" && skippedReview(db, job.landed);
+  return { ...job, lines, ...(declined !== undefined ? { declined } : {}), ...(skipped ? { skipped: true as const } : {}) };
 }
 
 /** The job as it is now, by id. */

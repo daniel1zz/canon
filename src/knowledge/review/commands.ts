@@ -25,6 +25,10 @@ const review = defineCommand({
       case "budget":
         console.error(`canon: ${out.message}`);
         process.exit(EXIT.refused);
+      case "budget-skipped":
+        // reason: skipping over budget is the project's standing choice, not a refusal (BR-2490, D-204)
+        say(out.message);
+        return;
       case "unconfigured":
         console.error(`canon: review: not configured: ${out.needs.join(", ")} need a review and canon/config.yaml on main sets no \`review\`; set \`review\` (or \`review: none\` to turn it off) in a change of its own first`);
         process.exit(EXIT.usage);

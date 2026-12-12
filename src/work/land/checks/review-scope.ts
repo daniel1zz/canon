@@ -215,6 +215,8 @@ export interface ReviewSettings {
   readonly landedReviewParallel: number;
   readonly reviewMaxCalls: number;
   readonly reviewMaxTotalPromptBytes: number;
+  /** What a review over its budget does (BR-2490). */
+  readonly reviewOverBudget: "skip" | "ask";
   readonly instructions: readonly string[];
 }
 
@@ -249,7 +251,9 @@ export function reviewSettingsOn(wt: string, rev: string): Result<ReviewSettings
   if (!reviewMaxCalls.ok) return reviewMaxCalls;
   const reviewMaxTotalPromptBytes = field(reviewKeys.reviewMaxTotalPromptBytes);
   if (!reviewMaxTotalPromptBytes.ok) return reviewMaxTotalPromptBytes;
-  return ok({ review: review.value, reviewPreview: reviewPreview.value, reviewTimeoutMs: reviewTimeoutMs.value, reviewMaxPromptBytes: reviewMaxPromptBytes.value, reviewParallel: reviewParallel.value, landedReviewParallel: landedReviewParallel.value, reviewMaxCalls: reviewMaxCalls.value, reviewMaxTotalPromptBytes: reviewMaxTotalPromptBytes.value, instructions: instructions.value });
+  const reviewOverBudget = field(reviewKeys.reviewOverBudget);
+  if (!reviewOverBudget.ok) return reviewOverBudget;
+  return ok({ review: review.value, reviewPreview: reviewPreview.value, reviewTimeoutMs: reviewTimeoutMs.value, reviewMaxPromptBytes: reviewMaxPromptBytes.value, reviewParallel: reviewParallel.value, landedReviewParallel: landedReviewParallel.value, reviewMaxCalls: reviewMaxCalls.value, reviewMaxTotalPromptBytes: reviewMaxTotalPromptBytes.value, reviewOverBudget: reviewOverBudget.value, instructions: instructions.value });
 }
 
 /** Whether two `<rev>:<path>` objects are the same blob, i.e. the same bytes. */

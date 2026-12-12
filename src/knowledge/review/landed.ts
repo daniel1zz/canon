@@ -174,11 +174,11 @@ async function reviewIn(ws: Workspace, job: LandedJob, say: Say, guide: string |
     if (!prompt.ok) return prompt;
     duplicate = prompt.value;
   }
-  const budget = reviewBudget(ws.db, ws.actor, { kind: "land", subject: change ?? head, reviewer: job.reviewer ?? base, command: reviewer, maxCalls: s.reviewMaxCalls, maxBytes: s.reviewMaxTotalPromptBytes, prompts: [...rulePrompts, ...(duplicate !== undefined ? [duplicate] : [])] });
+  const budget = reviewBudget(ws.db, ws.actor, { kind: "land", subject: change ?? head, reviewer: job.reviewer ?? base, command: reviewer, maxCalls: s.reviewMaxCalls, maxBytes: s.reviewMaxTotalPromptBytes, overBudget: s.reviewOverBudget, prompts: [...rulePrompts, ...(duplicate !== undefined ? [duplicate] : [])] });
   if (!budget.ok) return budget;
   // reason: the question goes with the refusal, so the failed review is linked to the owner's answer (BR-2490, #370)
   if (!budget.value.allowed) {
-    const refusal: BudgetRefusal = { code: "refused", message: budget.value.message, question: budget.value.question };
+    const refusal: BudgetRefusal = "skipped" in budget.value ? { code: "refused", message: budget.value.message, skipped: true } : { code: "refused", message: budget.value.message, question: budget.value.question };
     return { ok: false, error: refusal };
   }
   if (wording.length > 0) {

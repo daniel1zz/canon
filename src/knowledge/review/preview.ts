@@ -28,7 +28,7 @@ export type PreviewOutcome =
   | { readonly kind: "nothing"; readonly behind: number; readonly main: string }
   | { readonly kind: "disabled"; readonly main: string }
   | { readonly kind: "unconfigured"; readonly needs: readonly string[]; readonly main: string }
-  | { readonly kind: "usage" | "failed" | "budget"; readonly message: string };
+  | { readonly kind: "usage" | "failed" | "budget" | "budget-skipped"; readonly message: string };
 
 /**
  * The tree of everything in `root` as it is now: committed, uncommitted and untracked files, made with a scratch index so
@@ -140,9 +140,9 @@ export async function previewReview(ws: Workspace, guide: string | undefined): P
     if (!prompt.ok) return { kind: "failed", message: prompt.error.message };
     duplicate = prompt.value;
   }
-  const budget = reviewBudget(ws.db, ws.actor, { kind: "preview", subject, reviewer: main.value, command: onMain.review, maxCalls: onMain.reviewMaxCalls, maxBytes: onMain.reviewMaxTotalPromptBytes, prompts: [...(plannedRule && !plannedRule.earlier ? plannedRule.prompts : []), ...(duplicate !== undefined ? [duplicate] : [])] });
+  const budget = reviewBudget(ws.db, ws.actor, { kind: "preview", subject, reviewer: main.value, command: onMain.review, maxCalls: onMain.reviewMaxCalls, maxBytes: onMain.reviewMaxTotalPromptBytes, overBudget: onMain.reviewOverBudget, prompts: [...(plannedRule && !plannedRule.earlier ? plannedRule.prompts : []), ...(duplicate !== undefined ? [duplicate] : [])] });
   if (!budget.ok) return { kind: "failed", message: budget.error.message };
-  if (!budget.value.allowed) return { kind: "budget", message: budget.value.message };
+  if (!budget.value.allowed) return { kind: "skipped" in budget.value ? "budget-skipped" : "budget", message: budget.value.message };
   // reason: a paid picker must not run before the complete review plan passes its budget (BR-2490).
   const related = await pickRelated();
 

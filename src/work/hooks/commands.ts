@@ -31,7 +31,7 @@ const afterLand = defineCommand({
     }
     const st = afterLandState(r);
     const subject = r.batch?.change ?? r.review?.change ?? r.acceptance?.change ?? null;
-    if (args.json) json({ ...(r.batch ?? { change: subject, commands: [] }), subject, workKind: subject === null ? null : isChore(subject) ? "chore" : "change", state: st, landedReview: r.review ? { state: r.review.state, log: r.review.log, lines: r.review.lines, ...(r.review.declined !== undefined ? { declined: r.review.declined } : {}) } : null, acceptance: r.acceptance ? { state: r.acceptance.state, log: r.acceptance.log, items: r.acceptance.items, lines: r.acceptance.lines } : null });
+    if (args.json) json({ ...(r.batch ?? { change: subject, commands: [] }), subject, workKind: subject === null ? null : isChore(subject) ? "chore" : "change", state: st, landedReview: r.review ? { state: r.review.state, log: r.review.log, lines: r.review.lines, ...(r.review.declined !== undefined ? { declined: r.review.declined } : {}), ...(r.review.skipped ? { skipped: true } : {}) } : null, acceptance: r.acceptance ? { state: r.acceptance.state, log: r.acceptance.log, items: r.acceptance.items, lines: r.acceptance.lines } : null });
     else {
       say(renderAfterLandAll(r));
       if (args.wait && st === "running") say(`still running after ${timeoutMs / 60_000} min; run canon work after-land --wait again`);

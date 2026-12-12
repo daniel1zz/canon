@@ -10,18 +10,21 @@ interface ReviewPlan {
   readonly command: string;
   readonly maxCalls: number;
   readonly maxBytes: number;
+  /** `skip`: over budget runs nothing and asks nobody; `ask`: asks the owner (BR-2490). */
+  readonly overBudget: "skip" | "ask";
   readonly prompts: readonly string[];
 }
 
-type Permission = { readonly allowed: true } | { readonly allowed: false; readonly message: string; readonly question: number };
+type Permission = { readonly allowed: true } | { readonly allowed: false; readonly message: string; readonly question: number } | { readonly allowed: false; readonly message: string; readonly skipped: true };
 const APPROVE = "同意本次评审";
 /** The option by which the owner declines a review over budget (BR-2490). */
 export const BUDGET_DECLINE = "不运行本次评审";
 
-/** A review refused for its budget, with the question that asks the owner (BR-2490). */
-export interface BudgetRefusal extends CanonError {
-  readonly question: number;
-}
+/** A review refused for its budget, with the question that asks the owner, or skipped by `review_over_budget: skip` (BR-2490). */
+export type BudgetRefusal = CanonError & ({ readonly question: number } | { readonly skipped: true });
+
+/** Whether a review error is a review skipped over its budget by `review_over_budget: skip` (BR-2490). */
+export const budgetSkipped = (e: CanonError): boolean => "skipped" in e && e.skipped === true;
 
 /** The budget question a review error was refused on; undefined for any other error (BR-2490). */
 export const budgetQuestion = (e: CanonError): number | undefined => ("question" in e && typeof e.question === "number" ? e.question : undefined);
@@ -37,6 +40,10 @@ export function reviewBudget(db: CoordDb, actor: string, plan: ReviewPlan): Resu
   }
   const hash = digest.digest("hex");
   const detail = { hash, review: plan.kind, reviewer: plan.reviewer, calls, bytes, maxCalls: plan.maxCalls, maxBytes: plan.maxBytes };
+  if (plan.overBudget === "skip") {
+    db.event(actor, "review.budget.skip", plan.subject, detail);
+    return ok({ allowed: false, skipped: true, message: `review budget: ${plan.kind} review of ${plan.subject} plans ${calls} call(s) and ${bytes} prompt bytes, over review_max_calls=${plan.maxCalls} or review_max_total_prompt_kb=${plan.maxBytes / 1024}; review_over_budget is skip, so no reviewer was run and nobody is asked (BR-2490). Set review_over_budget: ask, or raise the limits, to have it run.` });
+  }
   const question = `${plan.kind} 评审 ${plan.subject} 计划调用 ${calls} 次、总提示 ${bytes} 字节（${Math.ceil(bytes / 1024)} KB），超过本次预算。review_max_calls=${plan.maxCalls}，review_max_total_prompt_kb=${plan.maxBytes / 1024}。计划指纹 ${hash}。是否同意本次评审？`;
   try {
     // reason: checking the answer, consuming it or creating the next question shares one write lock (BR-2490).

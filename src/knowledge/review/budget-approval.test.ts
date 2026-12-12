@@ -23,7 +23,8 @@ function fixture(extra = "review_max_calls: 1\n", duplicate = true) {
   const fail = root + "-review-fail";
   const script = root + "-review.sh";
   writeFileSync(script, `cat > /dev/null\necho "$CANON_REVIEW_KIND" >> ${quote(runs)}\n[ ! -e ${quote(fail)} ] || exit 3\necho '{"findings":[]}'\n`);
-  const config = (settings: string) => `floor: 'true'\ntests: []\nreview: ${JSON.stringify(`sh ${quote(script)}`)}\n${settings}`;
+  // reason: these cases test asking the owner, which is review_over_budget: ask; skip is the default (BR-2490, D-204)
+  const config = (settings: string) => `floor: 'true'\ntests: []\nreview: ${JSON.stringify(`sh ${quote(script)}`)}\n${settings}${settings.includes("review_over_budget") ? "" : "review_over_budget: ask\n"}`;
   writeFileSync(join(root, "canon/config.yaml"), config(extra));
   mkdirSync(join(root, "canon/rules/billing"), { recursive: true });
   mkdirSync(join(root, "src/billing"), { recursive: true });
@@ -112,7 +113,7 @@ test("BR-2490 BR-2021: a literal short assent is stored verbatim and grants one 
 
 test("BR-2490: UTF-8 totals and call counts allow equality and stop at one byte or call over", () => {
   const w = ws(project());
-  const plan = { kind: "preview" as const, subject: "C-1", reviewer: "commit", command: "review", maxCalls: 2, maxBytes: 7, prompts: ["中", "文a"] };
+  const plan = { kind: "preview" as const, subject: "C-1", reviewer: "commit", command: "review", maxCalls: 2, maxBytes: 7, overBudget: "ask" as const, prompts: ["中", "文a"] };
   const allowed = reviewBudget(w.db, w.actor, plan);
   expect(allowed.ok && allowed.value.allowed).toBe(true);
   for (const over of [{ ...plan, maxBytes: 6 }, { ...plan, maxCalls: 1 }]) {
@@ -252,4 +253,25 @@ test("BR-2490 BR-2527 BR-2655 BR-2441 BR-2166 BR-2449: a post-land review the ow
   t.answer(t.questions()[1]!.id, APPROVE);
   expect(listed()).toEqual({ due: 1, stop: true, status: true });
   expect(cli(t.root, "work", "after-land", t.change).code).toBe(1);
+});
+
+test("BR-2490: with the default review_over_budget skip, an over-budget preview runs nothing, asks nobody and exits 0; an over-budget review after landing is not run, asks nobody, is no failure on the agenda, and after-land says why and exits 0", async () => {
+  const t = fixture("review_max_calls: 1\nreview_over_budget: skip\n");
+  const preview = cli(t.worktree, "work", "review");
+  expect(preview.code).toBe(0);
+  expect(preview.out + preview.err).toContain("review_over_budget is skip, so no reviewer was run and nobody is asked");
+  sh(t.worktree, "add", "-A");
+  sh(t.worktree, "commit", "-qm", "reviewed changes");
+  expect((await land(ws(t.worktree), FAST, quiet)).kind).toBe("landed");
+  expect((await runLandedReviews(ws(t.root), quiet, undefined)).ok).toBe(true);
+  expect(t.seen()).toEqual([]);
+  expect(t.questions()).toEqual([]);
+  const due = dueItems(ws(t.root, "agent:budget"));
+  if (!due.ok) throw new Error(due.error.message);
+  expect(due.value.filter((i) => i.kind === "review-failed")).toEqual([]);
+  const report = cli(t.root, "work", "after-land", t.change);
+  expect(report.code).toBe(0);
+  expect(report.out + report.err).toContain("not run: over its budget, and review_over_budget is skip");
+  const plain = project();
+  expect(cli(plain, "config").out).toContain('review_over_budget = "skip" (default)');
 });

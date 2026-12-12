@@ -114,7 +114,7 @@ export const reviewKeys = {
   }),
   reviewMaxCalls: configKey<number>({
     key: "review_max_calls",
-    doc: "The most reviewer invocations one preview or post-land review may plan without one owner approval (BR-2490, D-123), counting rule and duplicate prompts together after reuse. A larger plan asks the owner before any call.",
+    doc: "The most reviewer invocations one preview or post-land review may plan without one owner approval (BR-2490, D-123), counting rule and duplicate prompts together after reuse. A larger plan runs no reviewer: `review_over_budget` says whether the owner is asked.",
     // reason: the owner set 6 on 2026-11-15 ("6次就很多了"); more calls ask first (BR-2490, D-123)
     default: 6,
     schema: { type: "integer", minimum: 1, default: 6 },
@@ -128,10 +128,24 @@ export const reviewKeys = {
   }),
   reviewMaxTotalPromptBytes: configKey<number>({
     key: "review_max_total_prompt_kb",
-    doc: "The most total UTF-8 prompt KB (1024 bytes) one preview or post-land review may plan without one owner approval (BR-2490, D-123). Counts actual rule and duplicate prompts together, without rounding each prompt; a larger plan runs no reviewer until approved.",
+    doc: "The most total UTF-8 prompt KB (1024 bytes) one preview or post-land review may plan without one owner approval (BR-2490, D-123). Counts actual rule and duplicate prompts together, without rounding each prompt; a larger plan runs no reviewer: `review_over_budget` says whether the owner is asked.",
     default: 4096 * 1024,
     schema: positiveNumber(4096),
     read: (v) => typeof v === "number" && v > 0 && Number.isFinite(v * 1024) ? ok(v * 1024) : err("invalid", "`review_max_total_prompt_kb` must be a positive finite number of KB whose byte budget is finite"),
+    flow: {
+      steps: ["preview.review", "after.review"],
+      role: TUNABLE,
+    },
+    listed: 71,
+    checked: 51,
+  }),
+  reviewOverBudget: configKey<"skip" | "ask">({
+    key: "review_over_budget",
+    doc: "What a preview or post-land review whose plan is over `review_max_calls` or `review_max_total_prompt_kb` does (BR-2490): `skip` runs no reviewer and asks nobody, the review counting as not run by the owner's choice; `ask` asks the owner each time, as D-123 had it.",
+    // reason: the owner always answered 不运行本次评审 and asked for that to be the default (#399, D-204)
+    default: "skip",
+    schema: { enum: ["skip", "ask"], default: "skip" },
+    read: (v) => (v === "skip" || v === "ask" ? ok(v) : err("invalid", "`review_over_budget` must be `skip` or `ask`")),
     flow: {
       steps: ["preview.review", "after.review"],
       role: TUNABLE,
