@@ -4,6 +4,7 @@ import { checkPolicyOf } from "../../knowledge/check/config-keys.ts";
 import { configAt } from "../delegation/delegate.ts";
 import { failedOnBranch } from "./checks/tested.ts";
 import { contentRefusals, refusalsMessage } from "./finish/preflight.ts";
+import { allHeld, waitForHeldIds } from "./checks/held-ids.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Say, Workspace } from "../workspace.ts";
@@ -196,7 +197,8 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
     // reason: canon check runs again now; what it found then may be gone (a test report written since), and then the landing queues;
     // a check that cannot run here queues too, and the landing's own check in its turn reports why (BR-2388)
     const now = checkNow(ws, wt, main);
-    if (now.ok && now.findings.length > 0) {
+    // reason: references only another change's branch has are waited for below, not refused again here (BR-2714)
+    if (now.ok && now.findings.length > 0 && !allHeld(ws, subject, now.findings)) {
       const message = `canon check: ${now.findings.length} finding(s)`;
       ws.db.event(ws.actor, "land.refuse", subject, { reason: "check", message, diff: ownDiffId(wt, main), tree, main: tip.ok ? tip.value : null, repeat_of: repeat.event, ...findingDetail(now.findings) });
       return { kind: "refused", reason: "check", message: `nothing changed since the landing refused at ${repeat.at} (event ${repeat.event}), and canon check still finds what it found: refused before queueing; fix the findings, then land again\n${message}`, findings: now.findings };
@@ -205,8 +207,17 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
 
   const laneConfig = laneConfigOf(configAt(ws, main), wt);
   if (!laneConfig.ok) return early("bad-config", `canon/config.yaml on ${main}: ${laneConfig.error.message}`);
-  const documents = checkDocumentsBeforeQueue(ws);
+  let documents = checkDocumentsBeforeQueue(ws);
   if (!documents.ok) return early("environment", documents.message);
+  // reason: a reference to an id only another change's branch has so far waits for that change, outside the queue, instead of being refused (BR-2714, D-206)
+  if (documents.findings.length > 0) {
+    const held = await waitForHeldIds(ws, say, subject, documents.findings, opts.timeoutMs, () => checkDocumentsBeforeQueue(ws));
+    if (held.kind === "refused" || held.kind === "timeout") return early("check", held.message);
+    if (held.kind === "waited") {
+      documents = checkDocumentsBeforeQueue(ws);
+      if (!documents.ok) return early("environment", documents.message);
+    }
+  }
   if (documents.findings.length > 0) {
     const message = `canon check: ${documents.findings.length} document finding(s)`;
     ws.db.event(ws.actor, "land.refuse", subject, { reason: "check", message, diff: ownDiffId(wt, main), tree, main: tip.ok ? tip.value : null, ...findingDetail(documents.findings) });
