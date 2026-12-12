@@ -9,7 +9,7 @@ import { land } from "./land.ts";
 import { CONTENT_REASONS } from "./repeat.ts";
 import { LAND_MARKER } from "./finish/finish.ts";
 import { ensureGuard } from "../../install/githook.ts";
-import { FAST, project, quiet, sh, startNew, waitFor, ws } from "../testkit.ts";
+import { FAST, lessonsRefuse, project, quiet, sh, startNew, waitFor, ws } from "../testkit.ts";
 import { recordFailure } from "../watch/redmain.ts";
 import { spawnGit } from "../../kernel/git-launch.ts";
 
@@ -199,6 +199,7 @@ describe("work land", () => {
 
   test("BR-2388 BR-2634: on the same content and main, a --finish landing that BR-2634 refuses ends there, before the repeated check", async () => {
     const root = project();
+    lessonsRefuse(root);
     const s = startNew(root, "Bad ref");
     writeFileSync(join(s.worktree, "canon/changes/C-1-bad-ref.md"), "---\nid: C-1\ntitle: Bad ref\nowner_gate: \"none: t\"\nadvances: \"none: t\"\n---\n## 为什么\n\nSee D-99.\n\n## 要改什么\n\nX.\n\n## 任务\n\n- [ ] X\n");
     sh(s.worktree, "commit", "-qam", "dangling");
