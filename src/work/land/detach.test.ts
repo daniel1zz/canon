@@ -281,6 +281,26 @@ describe("two canon work land at once (#172)", () => {
   }, TIMED);
 });
 
+describe("a signal while the landing is being started (#402)", () => {
+  test("BR-2391: a SIGTERM that comes after canon work land started but before it follows the landing detaches it with exit 75, not a kill", async () => {
+    const root = project();
+    const dir = join(root, ".git", "run-402");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "out"), "");
+    writeFileSync(join(dir, "err"), "");
+    const script = join(root, ".git", "signal-402.ts");
+    // reason: the signal arrives before follow installs its handlers, as it did under load when the landing's process was looked up first (#402)
+    writeFileSync(
+      script,
+      `import { follow, holdDetachSignals } from ${JSON.stringify(join(import.meta.dir, "detach.ts"))};\nholdDetachSignals();\nprocess.kill(process.pid, "SIGTERM");\nawait Bun.sleep(200);\nprocess.exit(await follow({ root: ${JSON.stringify(root)} } as never, ${JSON.stringify(dir)}, { over: true }, null));\n`,
+    );
+    const p = Bun.spawn(["bun", script], { cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+    const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+    expect(code).toBe(75);
+    expect(err).toContain("detached (SIGTERM)");
+  }, 30_000);
+});
+
 describe("canon work land --stop (D-80)", () => {
   test("BR-2393: --stop ends the running landing, which gives its turn up as killed; exit 0", async () => {
     const h = heldProject();

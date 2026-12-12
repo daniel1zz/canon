@@ -235,6 +235,17 @@ export const isParkedRun = (ws: Workspace, dir: string): boolean => parkedRun(ws
  * when it is gone (BR-2710). A landing whose process ended without writing its exit code (killed where no handler runs)
  * returns 75 with what to do next. A SIGINT, SIGTERM or SIGHUP to the follower only detaches it (BR-2391).
  */
+/** The signals that only detach a follower (BR-2391). */
+const DETACH_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+/** Signals that came before `follow` took over: they detach it the moment it does, instead of killing the process (#402, BR-2391). */
+const held: NodeJS.Signals[] = [];
+const holdSignal = (signal: NodeJS.Signals) => void held.push(signal);
+
+/** From now on a detaching signal is held until `follow` takes over, so one that comes while the landing is being started never kills (#402, BR-2391). */
+export function holdDetachSignals(): void {
+  for (const s of DETACH_SIGNALS) process.on(s, holdSignal);
+}
+
 export async function follow(ws: Workspace, dir: string, lander: Lander, pid: number | null, job: BackgroundJob = LANDING): Promise<number> {
   let following = lander;
   let shown = pid;
@@ -246,8 +257,11 @@ export async function follow(ws: Workspace, dir: string, lander: Lander, pid: nu
     writeSync(2, `canon: detached (${signal}); the ${job.noun} goes on in the background${shown !== null ? ` (process ${shown})` : ""}. Follow it again: ${job.again} (in ${ws.root}); stop it: ${job.stop}\n`);
     process.exit(EXIT.timeout);
   };
-  const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
-  for (const s of signals) process.on(s, detach);
+  for (const s of DETACH_SIGNALS) {
+    process.on(s, detach);
+    process.off(s, holdSignal);
+  }
+  if (held.length > 0) detach(held[0]!);
   // reason: the process the run's pid file names now, when it is another live one than the one followed (BR-2704, D-197)
   const switched = (): boolean => {
     const next = runProcess(dir);
@@ -295,7 +309,7 @@ export async function follow(ws: Workspace, dir: string, lander: Lander, pid: nu
       await Bun.sleep(parked ? PARKED_POLL_MS : POLL_MS);
     }
   } finally {
-    for (const s of signals) process.off(s, detach);
+    for (const s of DETACH_SIGNALS) process.off(s, detach);
   }
 }
 
@@ -305,6 +319,8 @@ export async function follow(ws: Workspace, dir: string, lander: Lander, pid: nu
  * and follows it. Returns the exit code.
  */
 export async function landInBackground(ws: Workspace, args: readonly string[]): Promise<number> {
+  // reason: the handlers follow installs come after the landing is spawned and its process looked up; a signal in between must detach too (#402, BR-2391)
+  holdDetachSignals();
   type Decision =
     | { readonly starting: { ts: string; dir: string } }
     | { readonly running: { ts: string; dir: string }; readonly proc: Proc }
