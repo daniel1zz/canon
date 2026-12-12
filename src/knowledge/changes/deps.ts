@@ -10,7 +10,7 @@ import { isCriterionRef } from "./links.ts";
  */
 
 /** Why a dependency is not satisfied (BR-2564): a change's, or a success criterion's state other than met (BR-2504). */
-export type WaitState = "open" | "on-branch" | "dropped" | "not-found" | Exclude<CriterionState, "met">;
+export type WaitState = "open" | "on-branch" | "not-on-target" | "dropped" | "not-found" | Exclude<CriterionState, "met">;
 
 export interface Waiting {
   /** The change named in `depends_on`. */
@@ -18,6 +18,8 @@ export interface Waiting {
   readonly state: WaitState;
   /** The last change `done_by` led to, when the dependency was dropped and handed on (BR-2564). */
   readonly via?: string;
+  /** For a change done elsewhere but not yet in the branch the dependent lands on: that branch (BR-2719, D-207). */
+  readonly target?: string;
   /** For a success criterion that exists: its text (BR-2564). */
   readonly text?: string;
 }
@@ -68,6 +70,7 @@ export function waitingText(w: Waiting): string {
   if (w.via !== undefined) return `${w.id} (done by ${w.via})`;
   if (w.state === "dropped") return `${w.id} (dropped without done_by)`;
   if (w.state === "not-found") return `${w.id} (not found)`;
+  if (w.state === "not-on-target") return `${w.id} (not in ${w.target} yet)`;
   return w.id;
 }
 
@@ -77,7 +80,7 @@ export function waitingMark(ws: readonly Waiting[]): string | undefined {
 }
 
 /** The `--json` form of what a change waits for (BR-2564). */
-export const waitingJson = (ws: readonly Waiting[]) => ws.map((w) => ({ id: w.id, state: w.state, ...(w.via !== undefined ? { done_by: w.via } : {}), ...(w.text !== undefined ? { text: w.text } : {}) }));
+export const waitingJson = (ws: readonly Waiting[]) => ws.map((w) => ({ id: w.id, state: w.state, ...(w.via !== undefined ? { done_by: w.via } : {}), ...(w.target !== undefined ? { target: w.target } : {}), ...(w.text !== undefined ? { text: w.text } : {}) }));
 
 /**
  * The cycle through `start` in the graph `edges` (change id → the ids it depends on), as the path from `start` back to

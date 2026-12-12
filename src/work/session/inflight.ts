@@ -96,6 +96,29 @@ export function listedChanges(ws: Workspace, corpus: Corpus, backlog: readonly B
       }
     }
   }
+  // reason: a change on a line depends on what its line's branch has, read lazily from the branch's tip (BR-2719, D-207)
+  const tips = new Map<string, BranchRef>();
+  for (const line of lines.value) {
+    const commit = git(ws.primary, "rev-parse", "--verify", "-q", `refs/heads/${line.branch}^{commit}`);
+    if (commit.ok) tips.set(line.name, { branch: line.branch, commit: commit.value });
+  }
+  const onTip = new Map<string, Map<string, Change>>();
+  const docsOnLine = (name: string, ids: readonly string[]): Result<Map<string, Change>> => {
+    const docs = onTip.get(name) ?? new Map<string, Change>();
+    onTip.set(name, docs);
+    const ref = tips.get(name)!;
+    const todo = [...ids];
+    for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
+      if (docs.has(id)) continue;
+      const read = changeOnBranch(ws, id, ref);
+      if (!read.ok) return read;
+      if (!read.value || "unreadable" in read.value) continue;
+      docs.set(id, read.value.change);
+      // reason: a dropped dependency counts as the change that did its work, so that one is read too (BR-2564)
+      if (read.value.change.doneBy !== undefined) todo.push(read.value.change.doneBy);
+    }
+    return ok(docs);
+  };
   const offMain = (c: Change) => found.has(c.id) && c.status === "done";
   const all = [...local, ...[...found.values()].map((f) => f.change)].filter((c) => keep(c) || offMain(c));
   const hs = new Map(handoffs(ws.db).map((h) => [h.subject, h]));
@@ -105,13 +128,32 @@ export function listedChanges(ws: Workspace, corpus: Corpus, backlog: readonly B
   const landed = new Map(main.docs.filter((d): d is Change => d.kind === "change" && onMain.value.has(d.id)).map((c) => [c.id, c]));
   const criteria = criteriaByDoc(main);
   const elsewhere = new Set([...local.map((c) => c.id), ...branches.value.keys()].filter((id) => !landed.has(id)));
+  // reason: a dependency counts only once it is in the branch the dependent lands on (BR-2719, D-207): a change on a line
+  // is judged on its line's branch, and one done only on main or another line waits for it to get there
+  const doneSomewhere = (id: string) => landed.get(id)?.status === "done" || onLine.has(id);
+  const waits = (change: Change): Result<Waiting[]> => {
+    const line = change.line !== undefined ? tips.get(change.line) : undefined;
+    if (line !== undefined && line.branch !== ws.config.main) {
+      const docs = docsOnLine(change.line!, (change.dependsOn ?? []).filter((d) => !d.includes("/")));
+      if (!docs.ok) return docs;
+      return ok(waitingFor(change, docs.value, elsewhere, criteria).map((w) => (w.state !== "dropped" && doneSomewhere(w.id) ? { id: w.id, state: "not-on-target" as const, target: line.branch } : w)));
+    }
+    return ok(waitingFor(change, landed, elsewhere, criteria).map((w) => (w.state === "not-found" && onLine.has(w.id) ? { id: w.id, state: "not-on-target" as const, target: ws.config.main } : w)));
+  };
+  const waiting = new Map<string, Waiting[]>();
+  for (const c of all) {
+    if (c.status !== "open") continue;
+    const w = waits(c);
+    if (!w.ok) return w;
+    waiting.set(c.id, w.value);
+  }
   return ok({
     listed: inBacklogOrder(all, backlog, started).map((change) => ({
       change,
       onBranch: found.get(change.id)?.onBranch ?? [],
       handoff: hs.get(change.id),
       claimed: held.has(change.id),
-      waiting: change.status === "open" ? waitingFor(change, landed, elsewhere, criteria) : [],
+      waiting: waiting.get(change.id) ?? [],
       ...(onLine.has(change.id) ? { onLine: onLine.get(change.id)! } : {}),
     })),
     unreadable,
