@@ -226,7 +226,7 @@ test("BR-2490 BR-2527 BR-2655 BR-2441 BR-2166 BR-2449: a post-land review the ow
     if (!due.ok) throw new Error(due.error.message);
     // reason: each look at the stop check starts fresh, so an earlier stop it let go does not hide the item (BR-2655)
     t.db.query("DELETE FROM dispatch_state").run();
-    const stopped = checkDispatch(ws(t.root, "agent:budget"), "agent:budget", "agent:budget", t.root);
+    const stopped = checkDispatch(ws(t.root, "agent:budget"), "agent:budget", "agent:budget");
     if (!stopped.ok) throw new Error(stopped.error.message);
     return {
       due: due.value.filter((i) => i.kind === "review-failed").length,

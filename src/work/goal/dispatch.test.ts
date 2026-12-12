@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { project, sh, ws } from "../testkit.ts";
 
@@ -22,11 +22,8 @@ function canon(cwd: string, session: string | null, args: string[], opts: { stdi
 
 type Out = { decision?: string; reason?: string; systemMessage?: string };
 /** The Stop hook as the host runs it for `session`, in `cwd`. */
-const stop = (root: string, cwd = root, session = SESSION, opts: { actor?: string; machine?: string; transcript?: string } = {}) =>
-  JSON.parse(canon(root, null, ["goal", "check", "--hook"], { ...opts, stdin: JSON.stringify({ session_id: session, hook_event_name: "Stop", stop_hook_active: false, cwd, ...(opts.transcript ? { transcript_path: opts.transcript } : {}) }) }).out) as Out;
-
-/** One line of a Claude Code transcript: the session's (or a sidechain's) assistant message calling a tool. */
-const call = (sidechain = false) => `${JSON.stringify({ isSidechain: sidechain, message: { role: "assistant", content: [{ type: "tool_use", id: "t", name: "Bash", input: {} }] } })}\n`;
+const stop = (root: string, cwd = root, session = SESSION, opts: { actor?: string; machine?: string } = {}) =>
+  JSON.parse(canon(root, null, ["goal", "check", "--hook"], { ...opts, stdin: JSON.stringify({ session_id: session, hook_event_name: "Stop", stop_hook_active: false, cwd }) }).out) as Out;
 
 /** A project with one change that can start now, and a second worktree to stop in. */
 function setup(): { root: string; wt: string } {
@@ -50,7 +47,7 @@ function addChange(root: string, n: number): void {
 const holds = (root: string) => ws(root).db.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'dispatch.hold'").get()!.n;
 
 describe("dispatch check at a stop", () => {
-  test("BR-2655: a change that can start holds the stop; progress holds it again; stopping with nothing done lets those items go and they hold no more; a new item holds again; another session moving main is not progress", () => {
+  test("BR-2655: a change that can start holds the stop once; the same list holds no more, whatever the session did meanwhile; a new item holds again, listing all; another session moving main changes nothing", () => {
     const { root, wt } = setup();
     const first = stop(root, wt);
     expect(first.decision).toBe("block");
@@ -60,14 +57,16 @@ describe("dispatch check at a stop", () => {
     expect(lines.at(-1)).toBe("Waiting for the owner's answer or for running work: stop again. The owner asked to pause: canon goal dispatch off.");
     expect(holds(root)).toBe(1);
     ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, ?, 'claim', NULL, '{}')").run(new Date().toISOString(), `agent:${SESSION.slice(0, 8)}`);
-    expect(stop(root, wt).decision).toBe("block");
+    writeFileSync(join(wt, "work.txt"), "x\n");
     expect(stop(root, wt)).toEqual({});
     expect(stop(root, wt)).toEqual({});
-    expect(holds(root)).toBe(2);
+    expect(holds(root)).toBe(1);
     addChange(root, 6);
     const again = stop(root, wt);
     expect(again.decision).toBe("block");
     expect(again.reason).toContain(`ready:${C(6)}`);
+    expect(again.reason).toContain(`ready:${C(5)}`);
+    expect(stop(root, wt)).toEqual({});
     writeFileSync(join(root, "other.txt"), "x\n");
     sh(root, "add", "-A");
     sh(root, "commit", "-qm", "another session landed");
@@ -127,23 +126,7 @@ describe("dispatch check at a stop", () => {
     expect(held.reason).not.toContain(`ready:${C(5)}`);
   });
 
-  test("BR-2655: with a transcript, only the session's own tool calls count as progress; its subagents' and background events and a sidechain's calls do not", () => {
-    const { root, wt } = setup();
-    const transcript = join(root, "..", `${SESSION}.jsonl`);
-    writeFileSync(transcript, call());
-    expect(stop(root, wt, SESSION, { transcript }).decision).toBe("block");
-    ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, ?, 'land.ok', NULL, '{}')").run(new Date().toISOString(), `agent:${SESSION.slice(0, 8)}`);
-    ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, ?, 'claim', NULL, '{}')").run(new Date().toISOString(), `agent:${SESSION.slice(0, 8)}:helper`);
-    appendFileSync(transcript, call(true));
-    expect(stop(root, wt, SESSION, { transcript })).toEqual({});
-    addChange(root, 7);
-    expect(stop(root, wt, SESSION, { transcript }).decision).toBe("block");
-    appendFileSync(transcript, call());
-    expect(stop(root, wt, SESSION, { transcript }).decision).toBe("block");
-    expect(stop(root, wt, SESSION, { transcript })).toEqual({});
-  });
-
-  test("BR-2655 BR-2692 BR-2693: this session's unresolved owner messages hold the stop once with canon owner resolve; stopping again with nothing done lets it go; another session's messages, a worker's stop or an empty inbox never hold", () => {
+  test("BR-2655 BR-2692 BR-2693: this session's unresolved owner messages hold the stop once with canon owner resolve; stopping again lets it go; another session's messages, a worker's stop or an empty inbox never hold", () => {
     const root = project();
     expect(stop(root)).toEqual({});
     const add = ws(root).db.db.query("INSERT INTO owner_messages(at, session, text) VALUES (?, ?, ?)");
@@ -158,7 +141,7 @@ describe("dispatch check at a stop", () => {
     expect(first.reason).not.toContain("#1");
     expect(stop(root)).toEqual({});
     expect(stop(root)).toEqual({});
-    // resolving is progress, and nothing is left to hold the stop
+    // nothing is left to hold the stop
     expect(canon(root, null, ["owner", "resolve", "2", "3", "--to", "none: chat"], { actor: `agent:${SESSION.slice(0, 8)}` }).code).toBe(0);
     expect(stop(root)).toEqual({});
   });

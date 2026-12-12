@@ -58,7 +58,7 @@ test("C-802 BR-2607 BR-2572 BR-2604 BR-2684 BR-2505: with R-13 in progress, the 
   expect(due.out).toContain("  ready:C-3 ");
   expect(due.out).not.toContain("C-2");
 
-  const hold = must(checkDispatch(w, w.actor, w.actor, root, { slots: NONE(), read: CALM }));
+  const hold = must(checkDispatch(w, w.actor, w.actor, { slots: NONE(), read: CALM }));
   expect(hold?.reason).toContain("ready:C-1 ");
   expect(hold?.reason).not.toContain("C-2");
 

@@ -602,7 +602,7 @@ test("BR-2684 BR-2527 BR-2655: a stalled tip with recent attempts groups distinc
   const lines = agendaLines(due(now + 10_001));
   expect(lines[0]).toContain("[critical] landing-stalled");
   expect(lines[0]).toContain("check/rule-untested: 2 (C-1, C-2)");
-  expect(must(checkDispatch(w, w.actor, w.actor, root, { now: now + 10_001, slots: NONE(), read: CALM }))?.reason).toContain(lines[0]!);
+  expect(must(checkDispatch(w, w.actor, w.actor, { now: now + 10_001, slots: NONE(), read: CALM }))?.reason).toContain(lines[0]!);
   w.db.db.query("DELETE FROM events WHERE kind='land.refuse'").run();
   w.db.db.query("INSERT INTO queue(worktree,subject,state,enqueued_at,heartbeat) VALUES ('/w','C-3','waiting',?,?)").run(new Date(at + 10_000).toISOString(), new Date(now).toISOString());
   expect(agendaLines(due(now + 10_001))[0]).toContain("waiting: 1 (C-3)");

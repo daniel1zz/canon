@@ -1,7 +1,4 @@
 import { alertLine } from "../reminders/alerts.ts";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { git } from "../../kernel/git.ts";
 import type { Result } from "../../kernel/result.ts";
 import { ok } from "../../kernel/result.ts";
 import { isWorker } from "../delegation/worker.ts";
@@ -35,44 +32,11 @@ export function setDispatch(ws: Workspace, actor: string, to: "on" | "off" | und
 }
 
 /**
- * What the session itself has done, as one string: equal means no progress (BR-2655). With the host's transcript, the
- * count of tool calls the session made in it; without one (a host that gives none), its own latest event. Either way
- * plus its worktree's HEAD and status.
- */
-function ownMarker(ws: Workspace, actor: string, cwd: string, transcript: string | undefined): string {
-  const out = (r: Result<string>) => (r.ok ? r.value.trim() : "?");
-  // reason: subagents and the session's background commands (a landing, a test run) write events while the session only waits; its own tool calls are what it did (BR-2655)
-  const calls = toolCalls(transcript);
-  const own = calls !== undefined ? `calls:${calls}` : `event:${ws.db.db.query<{ id: number | null }, [string]>("SELECT max(id) AS id FROM events WHERE actor = ? AND kind != 'dispatch.hold'").get(actor)?.id ?? 0}`;
-  // reason: main is left out on purpose: another session's landing moves it, and that is not this session's progress (BR-2655)
-  return [own, out(git(cwd, "rev-parse", "HEAD")), createHash("sha256").update(out(git(cwd, "status", "--porcelain"))).digest("hex")].join(" ");
-}
-
-/** The tool calls the session made in its own transcript (JSON lines; subagents write their own files), or undefined when it cannot be read. */
-export function toolCalls(transcript: string | undefined): number | undefined {
-  if (!transcript || !existsSync(transcript)) return undefined;
-  let n = 0;
-  try {
-    for (const line of readFileSync(transcript, "utf8").split("\n")) {
-      if (!line.includes('"tool_use"')) continue;
-      try {
-        const e = JSON.parse(line) as { isSidechain?: boolean; message?: { role?: string; content?: unknown } };
-        if (e.isSidechain || e.message?.role !== "assistant" || !Array.isArray(e.message.content)) continue;
-        n += e.message.content.filter((c: { type?: string }) => c?.type === "tool_use").length;
-      } catch { /* a line being written */ }
-    }
-  } catch {
-    return undefined;
-  }
-  return n;
-}
-
-/**
  * The dispatch check (BR-2655): a block with what this session can do now, or undefined to let it stop.
  * `hookActor` is the hook process's own identity (a worker launcher sets it), `actor` the session the host named,
  * `session` the host's session id, which the owner inbox records its messages under (BR-2692).
  */
-export function checkDispatch(ws: Workspace, hookActor: string, actor: string, cwd: string, opts: AgendaOptions & { transcript?: string; session?: string } = {}): Result<{ decision: "block"; reason: string } | undefined> {
+export function checkDispatch(ws: Workspace, hookActor: string, actor: string, opts: AgendaOptions & { session?: string } = {}): Result<{ decision: "block"; reason: string } | undefined> {
   if (isWorker(hookActor) || isWorker(actor) || dispatchOff(ws, actor)) return ok(undefined);
   const now = opts.now ?? Date.now();
   const a = agenda({ ...ws, actor }, { ...opts, now });
@@ -85,23 +49,18 @@ export function checkDispatch(ws: Workspace, hookActor: string, actor: string, c
   const own = opts.session ? unresolvedOf(ws.db, opts.session) : [];
   const inbox = own.length > 0 ? [{ keys: own.map((m) => `owner-message:${m.id}`), text: `owner messages from this session not resolved: ${own.map((m) => `#${m.id}`).join(", ")} → ${RESOLVE_HINT}` }] : [];
   const lines = [...alerts, ...inbox, ...ready.map((r) => ({ keys: [`ready:${r.id}`], text: readyLine(r) })), ...judge.map((g) => ({ keys: g.map((it) => it.key), text: entryLine(g, now) }))];
-  const row = ws.db.db.query<{ marker: string | null; left: string | null }, [string]>("SELECT marker, left FROM dispatch_state WHERE actor = ?").get(actor);
+  const row = ws.db.db.query<{ left: string | null }, [string]>("SELECT left FROM dispatch_state WHERE actor = ?").get(actor);
   const keys = lines.flatMap((l) => l.keys);
-  // reason: a key the session already let go and that is still listed is not news; one that left the agenda and came back is (BR-2655)
-  const left = new Set((row?.left ? (JSON.parse(row.left) as string[]) : []).filter((k) => keys.includes(k)));
-  if (lines.length === 0 || keys.every((k) => left.has(k))) {
-    if (row) ws.db.db.query("UPDATE dispatch_state SET marker = NULL, left = ? WHERE actor = ?").run(JSON.stringify([...left]), actor);
-    return ok(undefined);
-  }
-  const marker = ownMarker(ws, actor, cwd, opts.transcript);
-  if (row?.marker === marker) {
-    // reason: stopping again with nothing done is the session's answer for every key listed now (waiting on the owner or running work): they are not held again until something new appears (BR-2655)
-    ws.db.db.query("UPDATE dispatch_state SET marker = NULL, left = ? WHERE actor = ?").run(JSON.stringify(keys), actor);
+  // reason: a key the session was already told of and that is still listed is not news; one that left the agenda and came back is (BR-2655)
+  const told = new Set((row?.left ? (JSON.parse(row.left) as string[]) : []).filter((k) => keys.includes(k)));
+  if (lines.length === 0 || keys.every((k) => told.has(k))) {
+    if (row) ws.db.db.query("UPDATE dispatch_state SET marker = NULL, left = ? WHERE actor = ?").run(JSON.stringify([...told]), actor);
     return ok(undefined);
   }
   const shown = lines.slice(0, SHOWN);
   ws.db.event(actor, "dispatch.hold", null, { items: shown.flatMap((l) => l.keys) });
-  ws.db.db.query("INSERT INTO dispatch_state(actor, off, marker) VALUES (?, 0, ?) ON CONFLICT(actor) DO UPDATE SET marker = excluded.marker").run(actor, marker);
+  // reason: each thing is held once: the same list again, whatever the session did meanwhile, is not news (#399, BR-2655, D-203)
+  ws.db.db.query("INSERT INTO dispatch_state(actor, off, marker, left) VALUES (?, 0, NULL, ?) ON CONFLICT(actor) DO UPDATE SET marker = NULL, left = excluded.left").run(actor, JSON.stringify(keys));
   const reason = [
     "Dispatch (canon work due): before stopping, act on what you can do now, or stop again to leave it:",
     ...shown.map((l) => `- ${l.text}`),
