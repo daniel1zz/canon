@@ -72,9 +72,12 @@ describe("exit codes", () => {
     const change = canon(wt, "change", "new", "--owner-gate", "none: test", "--advances", "none: test", "--title", "Template check").out.trim(); // after the C-1 assertions above
     expect(readFileSync(join(wt, change), "utf8")).toContain("## 陷阱和假设");
     const template = readFileSync(join(wt, change), "utf8");
-    expect(template.indexOf("## 教训")).toBeGreaterThan(template.indexOf("## 陷阱和假设")); // BR-2037: lessons before the tasks
+    expect(template).not.toContain("## 教训"); // BR-2037, D-202: lessons are off by default, so the template has none
     expect(template).not.toContain("## 任务"); // BR-2037, D-108: no tasks section
-    expect(template).toContain("本变更为自己的功能或修复写的规则、测试和检查不是教训"); // BR-2037, D-78
+    writeFileSync(join(wt, "canon/config.yaml"), `${readFileSync(join(wt, "canon/config.yaml"), "utf8")}policies:\n  checks:\n    lessons: refuse\n`);
+    const strict = readFileSync(join(wt, canon(wt, "change", "new", "--owner-gate", "none: test", "--advances", "none: test", "--title", "Strict lessons").out.trim()), "utf8");
+    expect(strict.indexOf("## 教训")).toBeGreaterThan(strict.indexOf("## 陷阱和假设")); // BR-2037: lessons after the traps
+    expect(strict).toContain("本变更为自己的功能或修复写的规则、测试和检查不是教训"); // BR-2037, D-78
     expect(canon(wt, "rule", "domain", "shipping", "--code", "src/shipping").code).toBe(0);
     expect(readFileSync(join(wt, "canon/rules/shipping/README.md"), "utf8")).toContain("## 业务"); // BR-2037, BR-2430: the domain README template lists businesses too
   });
