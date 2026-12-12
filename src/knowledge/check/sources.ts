@@ -107,10 +107,11 @@ const loose = (s: string): string => s.replace(/`/g, "").replace(/\s+/g, "");
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
-/** The visible text of an HTML page: scripts, styles and tags dropped, entities decoded. */
+/** The visible text of an HTML page: scripts, styles and tags dropped, entities decoded; text inside `<noscript>` kept. */
 export function pageText(html: string): string {
   return html
-    .replace(/<(script|style|noscript)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    // reason: a server-rendered page such as a Flarum forum puts its posts inside <noscript>, so only its tags go, not its text (#396, BR-2111)
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, e: string) => {
       if (e[0] === "#") {

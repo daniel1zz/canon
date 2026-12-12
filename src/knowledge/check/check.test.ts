@@ -512,6 +512,19 @@ describe("source verification", () => {
       server.stop(true);
     }
   });
+
+  test("BR-2111: text a server renders inside <noscript>, as a Flarum forum renders its posts, holds the quote; a script inside it still does not", async () => {
+    const page =
+      "<html><body><div id=\"app\"></div><noscript id=\"flarum-content\"><div class=\"Post\"><p>We&#039;ve considered it but currently have other big features in the pipeline</p><script>var s = 'script in noscript';</script></div></noscript></body></html>";
+    const server = Bun.serve({ port: 0, fetch: () => new Response(page, { headers: { "content-type": "text/html; charset=utf-8" } }) });
+    try {
+      const at = (quote: string) => ({ target: `http://localhost:${server.port}/d/13789`, quote, line: "" });
+      const got = await verify(repo({}), [at("We've considered it but currently have other big features in the pipeline"), at("script in noscript")]);
+      expect(got.map((m) => m.replace(/localhost:\d+/, "host"))).toEqual(["http://host/d/13789 does not contain “script in noscript”"]);
+    } finally {
+      server.stop(true);
+    }
+  });
 });
 
 describe("id allocation", () => {
