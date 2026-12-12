@@ -1,4 +1,5 @@
 import { failedLandedReviews, reviewFailedKey } from "../../knowledge/review/landed-queue.ts";
+import { waitingSyncs } from "../line/sync.ts";
 import { openFindings, type OpenFinding } from "../../knowledge/review/findings/findings.ts";
 import { overturned, questions } from "../humans/questions.ts";
 import type { ChangeState } from "../../knowledge/changes/state.ts";
@@ -171,6 +172,8 @@ export function mainItems(ws: Workspace, now: number, states: readonly ChangeSta
   // reason: a reverted change waits on its branch until someone fixes and lands it again (BR-2536)
   for (const r of revertedChanges(ws)) items.push(item(`reverted:${r.subject}`, "reverted", r.since, `reverted from main after the background floor failed${r.files.length > 0 ? ` (${r.files.join(", ")})` : " before the tests"}; its work is replayed on change/${r.subject}`, `canon work start ${r.subject}, fix the failure, land again`, "canon work start <n>, fix the failure, land again", "judge", 0));
   items.push(...failedReviews(ws));
+  // reason: a sync of main into a line that conflicted or failed waits for a session in its worktree (BR-2720, D-207)
+  for (const w of waitingSyncs(ws)) items.push(item(`line-sync:${w.line}`, "line-sync", w.since, w.summary, `resolve or fix it in ${w.dir}, commit, then canon line sync ${w.line} --continue`, "resolve in its worktree, commit, then canon line sync <line> --continue", "judge", 0));
   // reason: a rule the acceptance after landing found failing is a reminder to fix it, never a refusal (BR-2544, D-141)
   for (const a of failedAcceptances(ws, corpus)) {
     const what = a.failed.map((f) => `${f.id} (${clip(f.saw, 60)})`).join("; ");

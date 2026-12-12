@@ -1,4 +1,6 @@
 import { batchesTogether, landingPolicyOf } from "./config-keys.ts";
+import { needSync, startDailySyncs, syncLine } from "../line/sync.ts";
+import { changeMetaOfWorktree } from "../line/target.ts";
 import { redMainPause, treeFacts } from "./red-main-pause.ts";
 import { checkPolicyOf } from "../../knowledge/check/config-keys.ts";
 import { configAt } from "../delegation/delegate.ts";
@@ -89,6 +91,19 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
   const main = ws.config.main;
   const identity = choreIn(ws);
   if (!identity.ok) return { kind: "refused", reason: identity.error.code === "conflict" ? "claimed" : "environment", message: identity.error.message };
+  // reason: a change on a line that depends on what main has done and its line has not syncs main into the line first (BR-2720, BR-2719)
+  if (ws.line !== undefined && ws.mainline !== undefined) {
+    const deps = changeMetaOfWorktree(wt)?.["depends_on"];
+    const need = Array.isArray(deps) ? needSync(ws, ws.mainline, ws.line, deps.filter((d): d is string => typeof d === "string")) : [];
+    if (need.length > 0) {
+      say(`sync: ${need.join(", ")} landed on ${ws.mainline} and ${need.length === 1 ? "is" : "are"} not in ${main} yet; syncing ${ws.mainline} into ${main} first`);
+      const synced = await syncLine(ws, ws.mainline, ws.line, say, { why: `${need.join(", ")} depended on` });
+      if (synced.kind !== "synced" && synced.kind !== "up-to-date") {
+        const why = synced.kind === "conflict" ? `it conflicts in ${synced.files.join(", ")} (resolve in ${synced.dir}, then canon line sync ${ws.line.name} --continue)` : synced.kind === "failed" ? `the merged tree fails ${synced.stage} (log: ${synced.log}; fix in ${synced.dir}, then canon line sync ${ws.line.name} --continue)` : synced.kind === "pending" ? `a sync waits in ${synced.dir} (canon line sync ${ws.line.name} --continue)` : synced.kind === "error" ? synced.message : synced.kind;
+        return { kind: "refused", reason: "check", message: `this change depends on ${need.join(", ")}, which ${main} gets only by syncing ${ws.mainline} into it, and the sync did not finish: ${why} (BR-2720)` };
+      }
+    }
+  }
   const initial = claimOfWorktree(ws.db, wt);
   if ((identity.value && initial && initial.subject !== identity.value) || (isChore(initial?.subject) && initial?.subject !== identity.value)) {
     return { kind: "refused", reason: "claimed", message: "worktree and claim identity disagree; resume the matching chore before landing" };
@@ -862,6 +877,8 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   if (subject !== null) say(`post-land commands and the rule review run in the background: canon work after-land --wait ${subject} reports them; do not poll the log`);
   // The background floor starts on the main this landing made, before after_land (BR-2218, BR-2219).
   if (floorDeferred) ensureWatcher(ws, say);
+  // reason: a landing on main is when main moves, so it is when a line's daily sync can come due (BR-2720)
+  startDailySyncs(ws, say);
   afterLand(ws, say, { entry, subject, base: onto, head: landedSha, branch: t.branch, landed, review: steps.review, criticality: critical.criticality });
   return finishLanding(ws, opts, say, { entry, subject, sha: landedSha });
 }

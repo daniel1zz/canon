@@ -13,17 +13,22 @@ import { canonDoc, matchesPatterns } from "../land/lanes-config.ts";
  * writes one; undefined otherwise. Read from the worktree, so a line written on the branch counts before it lands.
  */
 export function lineOfWorktree(root: string): string | undefined {
+  const line = changeMetaOfWorktree(root)?.["line"];
+  return typeof line === "string" && line.trim() !== "" ? line.trim() : undefined;
+}
+
+/** The front matter of the change file of worktree `root` when it is on a change branch, undefined otherwise. */
+export function changeMetaOfWorktree(root: string): Record<string, unknown> | undefined {
   const branch = git(root, "symbolic-ref", "--quiet", "--short", "HEAD");
   if (!branch.ok || !branch.value.startsWith("change/")) return undefined;
-  const id = branch.value.slice("change/".length);
+  const id = branch.value.slice("change/".length).match(/^[A-Z]+-\d+/)?.[0];
+  if (id === undefined) return undefined;
   const dir = join(root, "canon/changes");
   if (!existsSync(dir)) return undefined;
   const file = readdirSync(dir).find((f) => f === `${id}.md` || f.startsWith(`${id}-`));
   if (file === undefined) return undefined;
   const doc = parseDocFile(readFileSync(join(dir, file), "utf8"), file);
-  if (!doc.ok) return undefined;
-  const line = (doc.value.meta as Record<string, unknown>)["line"];
-  return typeof line === "string" && line.trim() !== "" ? line.trim() : undefined;
+  return doc.ok ? (doc.value.meta as Record<string, unknown>) : undefined;
 }
 
 /**
