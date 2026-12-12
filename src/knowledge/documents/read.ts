@@ -288,7 +288,12 @@ export function readCorpus(root: string, types: readonly DocType[] = BUILTIN_TYP
           problems.push({ path, message: `\`merged_into\` is one other release id, only on a dropped release (BR-2512)` });
           continue;
         }
-        docs.push({ kind: "release", ...common, status: p.status as ReleaseStatus, ...(shipped ? { shippedAt: shippedAt as string } : {}), features: features as string[], ...(mergedInto !== undefined ? { mergedInto: mergedInto as string } : {}) });
+        const lines = p.meta["lines"] ?? [];
+        if (!Array.isArray(lines) || lines.some((l) => typeof l !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(l))) {
+          problems.push({ path, message: "`lines` is a list of the names of lines declared under `lines` in canon/config.yaml, such as [doomsday] (BR-2723)" });
+          continue;
+        }
+        docs.push({ kind: "release", ...common, status: p.status as ReleaseStatus, ...(shipped ? { shippedAt: shippedAt as string } : {}), features: features as string[], ...(mergedInto !== undefined ? { mergedInto: mergedInto as string } : {}), lines: lines as string[] });
       } else if (type.name === "feature") {
         docs.push({ kind: "feature", ...common, status: p.status as FeatureStatus });
       } else if (type.name === "quality") {

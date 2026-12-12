@@ -12,6 +12,8 @@ import { releasesListing } from "./features.ts";
 import { refuseOnGuardedMain } from "../documents/guarded.ts";
 import { shipRelease } from "./ship.ts";
 import { migrated, migrationSteps } from "./migrate.ts";
+import { releaseLineText, releaseLines } from "../../work/line/progress.ts";
+import { changeStates } from "../changes/state.ts";
 import { detailLines, featureStatuses, releaseStatuses, statusJson, summaryLine, type Workload } from "./status.ts";
 import { changeGraph, graphInputs, memberOf, workload } from "../changes/graph.ts";
 import type { Corpus } from "../documents/model.ts";
@@ -60,9 +62,12 @@ const release = defineCommand({
         const one = target === undefined ? undefined : all.find((s) => s.release.id === target)!;
         // reason: the linked changes are workload beside the status, never part of done (BR-2328, BR-2568)
         const work = workloadOf(ws, corpus);
-        if (args.json) return json(one ? statusJson(one, true, work(one.release)) : all.map((s) => statusJson(s, false, work(s.release))));
+        // reason: a release made partly on lines says, per line, what is unfinished there and whether it reached main (BR-2723, D-207)
+        const lines = one && one.release.lines.length > 0 ? releaseLines(ws, one.release, must(changeStates(ws, { corpus })).states) : [];
+        if (args.json) return json(one ? { ...statusJson(one, true, work(one.release)), lines: lines.map((l) => ({ line: l.line, declared: l.declared, unfinished: l.unfinished.map((c) => ({ id: c.id, on_line: c.onLine })), ahead: l.ahead })) } : all.map((s) => statusJson(s, false, work(s.release))));
         if (one) {
           for (const l of detailLines(one, work(one.release))) say(l);
+          for (const l of lines) say(releaseLineText(l, ws.mainline ?? ws.config.main, ws.config.lines.find((d) => d.name === l.line)?.branch));
           // reason: the standards not proven are for the owner to weigh when saying yes, never a ship condition (BR-2593, D-145)
           const q = releaseLineOf(ws, corpus);
           if (q) say(q);

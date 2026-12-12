@@ -19,6 +19,7 @@ import { laneConfigOf } from "../land/lanes.ts";
 import { inboxView, messageHead, RESOLVE_HINT, type InboxView } from "../humans/inbox.ts";
 import { sessionActor } from "../../kernel/agent.ts";
 import { byKind, readKinds } from "../land/kinds.ts";
+import { byTarget, targetHead, targetLine, unfinished } from "../line/progress.ts";
 
 /**
  * The agenda (BR-2527, D-151): the one place that works out what the main agent should hear about. Three groups (what can
@@ -63,6 +64,39 @@ export interface Agenda {
   readonly startable: readonly string[];
   /** The change states it was worked out from (BR-2571); empty for a worker. */
   readonly states: readonly ChangeState[];
+  /** With lines declared, the unfinished changes by target, main first (BR-2723); undefined without lines or for a worker. */
+  readonly targets?: readonly TargetView[] | undefined;
+}
+
+/** One target's unfinished changes (BR-2723): `line` undefined for main; `onLine` for a change landed on the line, not on main yet. */
+export interface TargetView {
+  readonly line: string | undefined;
+  readonly head: string;
+  readonly changes: readonly { readonly id: string; readonly onLine: boolean }[];
+}
+
+/** How many change ids a target's line names before "…" (BR-2723). */
+const TARGET_SHOWN = 10;
+
+/** The unfinished changes by target when lines are declared (BR-2723, D-207): main, then every declared line even when it has none. */
+export function targetViews(ws: Workspace, states: readonly ChangeState[]): TargetView[] | undefined {
+  const declared = ws.config.lines.map((l) => l.name);
+  if (declared.length === 0) return undefined;
+  return byTarget(states.filter((s) => s.change !== undefined && unfinished(s)), targetLine, declared, true).map((g) => ({
+    line: g.line,
+    head: targetHead(g.line, ws.mainline ?? ws.config.main, declared),
+    changes: g.items.map((s) => ({ id: s.id, onLine: s.onLine !== undefined })),
+  }));
+}
+
+/** The agenda's "by target" block (BR-2723): one line per target, its unfinished changes, those landed on the line marked. */
+export function targetLines(views: readonly TargetView[] | undefined): string[] {
+  if (!views) return [];
+  return ["by target:", ...views.map((v) => {
+    const ids = v.changes.slice(0, TARGET_SHOWN).map((c) => (c.onLine ? `${c.id} (on the line, not on main yet)` : c.id));
+    const more = v.changes.length > TARGET_SHOWN ? `, … ${v.changes.length - TARGET_SHOWN} more (canon change list)` : "";
+    return `  ${v.head} ${v.changes.length === 0 ? "nothing unfinished" : `${v.changes.length} unfinished: ${ids.join(", ")}${more}`}`;
+  })];
 }
 
 export interface AgendaOptions {
@@ -164,6 +198,7 @@ export function agenda(ws: Workspace, opts: AgendaOptions = {}): Result<Agenda> 
     landing,
     startable: states.filter(canStart).map((s) => s.id),
     states,
+    targets: targetViews(ws, states),
   });
 }
 
@@ -256,6 +291,8 @@ export function agendaLines(a: Agenda, now: number = Date.now()): string[] {
     if (items.length === 0) continue;
     out.push(`${name}: ${items.length}`, ...folded(items).map((g) => `  ${entryLine(g, now)}`));
   }
+  // reason: with lines, what is left is read per target, so a line's unfinished work is not missed (BR-2723, D-207)
+  out.push(...targetLines(a.targets));
   if (a.inbox) out.push(...inboxLines(a.inbox, now));
   const heavy = heavyLine(a.heavy, now);
   if (heavy) out.push(heavy);
@@ -320,6 +357,7 @@ export function agendaJson(a: Agenda): Record<string, unknown> {
     ...(a.inbox ? { inbox: { count: a.inbox.count, oldest: a.inbox.oldest.map((m) => ({ id: m.id, at: m.at, session: m.session, text: m.text })) } } : {}),
     heavy: { running: a.heavy.running, waiting: a.heavy.waiting, load_waiting: a.heavy.loadWaiting },
     ...(a.landing ? { landing: { lanes: a.landing.lanes, gate: a.landing.gate } } : {}),
+    ...(a.targets ? { targets: a.targets.map((t) => ({ line: t.line ?? null, changes: t.changes.map((c) => ({ id: c.id, on_line: c.onLine })) })) } : {}),
   };
 }
 

@@ -152,6 +152,8 @@ export interface Release extends Base {
   readonly features: readonly string[];
   /** For a dropped release: the release it went into (`merged_into`, BR-2511). */
   readonly mergedInto?: string;
+  /** The lines the release contains (`lines`, BR-2723, D-207), as written; empty when it lists none. */
+  readonly lines: readonly string[];
 }
 
 /** A feature: a part of a release with its own goal and success criteria (`canon/features/F-n.md`, D-130). */

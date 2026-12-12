@@ -13,6 +13,7 @@ import { technicalLayerWord, technicalNameAdvice } from "./domain-names.ts";
 import { contractLines } from "../domains/business.ts";
 import { domainLines } from "../domains/list.ts";
 import { byKind } from "../../work/land/kinds.ts";
+import { byTarget, targetHead, targetLine } from "../../work/line/progress.ts";
 import { createDoc, createDomain, setField, setMeta } from "./write.ts";
 import { statedArgs, statedFields, statedInput } from "./stated.ts";
 import { refuseOnGuardedMain } from "./guarded.ts";
@@ -115,6 +116,7 @@ function listCommand(kind: Kind, describe: string) {
               ...r,
               on_branch: s.onBranch,
               on_line: s.onLine ?? null,
+              line: targetLine(s) ?? null,
               handoff: handoff ? { next: handoff.next, reason: handoff.reason ?? "unrecorded", on: handoff.on, actor: handoff.actor, updated_at: handoff.updated_at } : null,
               claimed: s.flags.claimed,
               waiting_for: waitingJson(s.waiting),
@@ -127,14 +129,21 @@ function listCommand(kind: Kind, describe: string) {
         } else {
           // reason: grouped by kind only when this checkout declares kinds; without kind last and unnamed, so a project without kinds lists as before (BR-2572, BR-2696)
           const grouped = Object.keys(ws.config.kinds).length > 0;
-          for (const g of byKind(listed, (s) => (grouped ? s.change?.changeKind : undefined))) {
-            const pad = g.kind === undefined ? "" : "  ";
-            if (g.kind !== undefined) say(`kind ${g.kind}:`);
-            for (const s of g.items) {
-              const marks = marksOf(s, true);
-              // reason: every open change says its tier, and who set it when one is set (BR-2603); it is a column of its own, so the parentheses still start with the state (BR-2572)
-              const tier = (isClosed(s) ? "" : tierLabel(s.priority)).padEnd(TIER_WIDTH);
-              say(`${pad}${s.id.padEnd(8)} ${(s.change?.status ?? "").padEnd(10)} ${tier}  ${s.change?.title ?? "(no file)"}  (${marks.join("; ")})`);
+          // reason: grouped by target, main first and then each line, only when this checkout declares lines, so a project without lines lists as before (BR-2723, D-207)
+          const declared = ws.config.lines.map((l) => l.name);
+          const targets = declared.length > 0 ? byTarget(listed, targetLine, declared) : [{ line: undefined, items: listed }];
+          for (const t of targets) {
+            const outer = declared.length > 0 ? "  " : "";
+            if (declared.length > 0) say(targetHead(t.line, ws.mainline ?? ws.config.main, declared));
+            for (const g of byKind(t.items, (s) => (grouped ? s.change?.changeKind : undefined))) {
+              const pad = outer + (g.kind === undefined ? "" : "  ");
+              if (g.kind !== undefined) say(`${outer}kind ${g.kind}:`);
+              for (const s of g.items) {
+                const marks = marksOf(s, true);
+                // reason: every open change says its tier, and who set it when one is set (BR-2603); it is a column of its own, so the parentheses still start with the state (BR-2572)
+                const tier = (isClosed(s) ? "" : tierLabel(s.priority)).padEnd(TIER_WIDTH);
+                say(`${pad}${s.id.padEnd(8)} ${(s.change?.status ?? "").padEnd(10)} ${tier}  ${s.change?.title ?? "(no file)"}  (${marks.join("; ")})`);
+              }
             }
           }
           if (listed.length === 0 && unreadable.length === 0) say("(no changes)");
