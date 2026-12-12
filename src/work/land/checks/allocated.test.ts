@@ -75,6 +75,29 @@ describe("a landing that adds an id allocated to another change's worktree is re
     expect(refused.map((e) => (JSON.parse(e.detail) as { reason: string }).reason)).toEqual(["check"]);
   }, TIMED);
 
+  test("BR-2362: an id allocated in another change's worktree passes when this branch's file is byte-identical to the one committed there; a different text is still refused", async () => {
+    const root = project();
+    const other = startNew(root, "Holder");
+    allocateIn(other.worktree, "BR", 501);
+    withDomain(other.worktree);
+    write(other.worktree, `canon/rules/shop/${rid(501)}.md`, rule(501));
+    commit(other.worktree);
+    const differs = startNew(root, "Edited copy");
+    withDomain(differs.worktree);
+    write(differs.worktree, `canon/rules/shop/${rid(501)}.md`, rule(501, "Another text."));
+    commit(differs.worktree);
+    const refused = await canonIn(differs.worktree, "work", "land");
+    expect(refused.code).toBe(1);
+    expect(refused.err + refused.out).toContain(`${rid(501)} (canon/rules/shop/${rid(501)}.md) was allocated in`);
+    const same = startNew(root, "Same copy");
+    withDomain(same.worktree);
+    write(same.worktree, `canon/rules/shop/${rid(501)}.md`, rule(501));
+    commit(same.worktree);
+    const landed = await canonIn(same.worktree, "work", "land");
+    expect(landed.err + landed.out).not.toContain("allocated");
+    expect(landed.code).toBe(0);
+  }, TIMED);
+
   test("BR-2362: a hand-written decision id allocated in another change's worktree exits 1 and says to use canon decision new", async () => {
     const root = project();
     const other = startNew(root, "Holder");

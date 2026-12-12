@@ -40,8 +40,27 @@ export function landingAllocations(i: { readonly db: CoordDb; readonly primary: 
     const held = i.db.db.query<{ worktree: string | null }, [string]>("SELECT worktree FROM events WHERE kind = 'id.allocate' AND subject = ?").all(d.id).flatMap((r) => (r.worktree ? [real(r.worktree)] : []));
     if (held.length === 0 || held.some((w) => w === mine || w === home)) continue;
     const holder = held[0]!;
+    // reason: a byte-identical copy of the holder's committed file adds no second document under that id: both branches carry the same one (#399, BR-2362)
+    const ours = git(i.wt, "rev-parse", "--verify", "--quiet", `${i.head}:${d.path}`);
+    if (ours.ok && ours.value !== "" && holderBlobs(i.primary, holder, d.path).includes(ours.value)) continue;
     const change = /^C-\d+$/.test(basename(holder)) ? ` (${basename(holder)})` : "";
     problems.push(`${d.id} (${d.path}) was allocated in ${holder}${change}, not in this change's worktree: renumber it with \`canon ${d.kind} new\`${d.kind === "rule" ? " --domain <domain>" : ""} (BR-2362)`);
   }
   return problems.length === 0 ? { ok: true } : { ok: false, reason: "check", message: `ids allocated to another change:\n${problems.map((p) => `  - ${p}`).join("\n")}` };
+}
+
+/**
+ * The blob ids `path` has where its id was allocated (BR-2362): in the holder worktree's HEAD and, for a change worktree,
+ * on its branch `change/C-n` (the worktree may be gone). Empty when neither has the file.
+ */
+function holderBlobs(primary: string, holder: string, path: string): string[] {
+  const blobs: string[] = [];
+  const inTree = git(holder, "rev-parse", "--verify", "--quiet", `HEAD:${path}`);
+  if (inTree.ok && inTree.value !== "") blobs.push(inTree.value);
+  const name = basename(holder);
+  if (/^C-\d+$/.test(name)) {
+    const onBranch = git(primary, "rev-parse", "--verify", "--quiet", `refs/heads/change/${name}:${path}`);
+    if (onBranch.ok && onBranch.value !== "") blobs.push(onBranch.value);
+  }
+  return blobs;
 }
