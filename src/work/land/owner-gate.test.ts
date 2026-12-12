@@ -83,6 +83,17 @@ test("BR-2616: land --finish waits for the owner's latest approve answer; the re
   expect(await finish(f.worktree)).toMatchObject({ kind: "landed", finished: true });
 });
 
+test("BR-2616: an approval the owner gave in conversation and the session relayed counts with no question-tool record; a relay the tool's record contradicts does not", async () => {
+  const f = gated();
+  answered(f.root, `approve ${f.change}: 设计稿?`, "批准", { by: "agent:s1", relayed: "批准", witness: "differs" });
+  const differs = await finish(f.worktree);
+  expect(differs.kind === "refused" && differs.message).toContain("not the owner's own answer");
+  for (const witness of ["unasked", "no-record"]) {
+    answered(f.root, `approve ${f.change}: 设计稿?`, "批准", { by: "agent:s1", relayed: "可以", witness });
+  }
+  expect(await finish(f.worktree)).toMatchObject({ kind: "landed", finished: true });
+});
+
 test("BR-2616: an approval the owner revokes while the landing waits in the queue refuses it at its turn, main unchanged; one not revoked lands", async () => {
   for (const revoke of [true, false]) {
     const f = gated();

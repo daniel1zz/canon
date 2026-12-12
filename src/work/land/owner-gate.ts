@@ -1,4 +1,12 @@
 import { isOwnersAnswer } from "../../knowledge/releases/gate.ts";
+
+/**
+ * Whether an answer is the owner's for an owner gate (BR-2616): as BR-2331 has it, or relayed with no question-tool record
+ * that contradicts it, since the owner may approve in conversation without the question tool (#399, D-205). A relay whose
+ * words differ from the tool's record of that question is not the owner's.
+ */
+const isOwnersGateAnswer = (r: { readonly answered_by: string | null; readonly relayed: string | null; readonly witness: string | null }): boolean =>
+  isOwnersAnswer(r) || (r.relayed !== null && r.witness !== "differs");
 import type { CoordDb } from "../db.ts";
 import { isWorker } from "../delegation/worker.ts";
 
@@ -52,7 +60,7 @@ function direct(rows: readonly QRow[], id: string, gate: string): { latest?: QRo
 /** Whether the owner's latest answer about exactly `gate` approves it. */
 const approvesText = (rows: readonly QRow[], id: string, gate: string): boolean => {
   const l = direct(rows, id, gate).latest;
-  return l !== undefined && isYes(l) && isOwnersAnswer(l);
+  return l !== undefined && isYes(l) && isOwnersGateAnswer(l);
 };
 
 /** The latest keep the main session recorded for `id` and the text `gate` (BR-2626). */
@@ -70,7 +78,7 @@ export function approvalOf(db: CoordDb, id: string, gate: string): Approval {
   const { latest, pending } = direct(all, id, gate);
   const waiting = pending !== undefined ? { pending } : {};
   if (latest) {
-    const owners = isOwnersAnswer(latest);
+    const owners = isOwnersGateAnswer(latest);
     return { approved: isYes(latest) && owners, latest: { id: latest.id, answer: latest.answer!, owners, ...(latest.relayed !== null && APPROVE.test(said(latest.answer!)) && !APPROVE.test(said(latest.relayed)) ? { rejectedRelay: latest.relayed } : {}) }, ...waiting };
   }
   // reason: with no answer about this text, the main session may have judged that an earlier approval covers it; it holds
