@@ -218,7 +218,7 @@ describe("work land", () => {
     sh(s.worktree, "commit", "-qam", "dangling");
     const first = await land(ws(s.worktree), FAST, quiet);
     expect(first.kind === "refused" && first.reason).toBe("check");
-    recordFailure(ws(root).db, { sha: sh(root, "rev-parse", "main"), log: "/logs/watch.log", tail: "boom", green: null, files: ["t/x.test.ts"], reported: true });
+    recordFailure(ws(root).db, { sha: sh(root, "rev-parse", "main"), log: "/logs/watch.log", tail: "boom", green: null, files: ["t/x.test.ts"], reported: true, older: () => false });
     const paused = await land(ws(s.worktree), FAST, quiet);
     expect(paused.kind === "refused" && paused.reason).toBe("red-main");
     expect(paused.kind === "refused" && paused.message).not.toContain("nothing changed since");

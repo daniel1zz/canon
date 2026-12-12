@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { git } from "../../kernel/git.ts";
 import type { Say, Workspace } from "../workspace.ts";
-import { clearRedMain, fixLandedIn, recordFailure, redMain } from "./redmain.ts";
+import { clearRedMain, fixLandedIn, recordFailure, redMain, type RedMain } from "./redmain.ts";
 
 /** What the project's own background full run reports on main (BR-2713). */
 export interface FullRunReport {
@@ -68,16 +68,21 @@ export function fullRun(ws: Workspace, report: FullRunReport, say: Say): Result<
   const tail = text.split("\n").slice(-TAIL_LINES).join("\n");
   const files = (report.files ?? "").split(",").map((f) => f.trim()).filter((f) => f !== "");
   const fixLanded = fixLandedIn(ws, sha);
+  let named: boolean;
   try {
     // reason: the event and the record it implies are one transaction, as the floor's (BR-2220)
-    ws.db.db.transaction(() => {
+    named = ws.db.db.transaction(() => {
       ws.db.event(ws.actor, "floor.full-fail", null, { sha, log, files, last_pass: ancestors["lastPass"], culprit: ancestors["culprit"] });
-      recordFailure(ws.db, { sha, log, tail, green: ancestors["lastPass"] ?? null, fixLanded, files, reported: true, source: "full-run", culprit: ancestors["culprit"] ?? null });
+      return recordFailure(ws.db, { sha, log, tail, green: ancestors["lastPass"] ?? null, fixLanded, files, reported: true, source: "full-run", culprit: ancestors["culprit"] ?? null, older: (recorded) => contains(ws, recorded, sha) });
     }).immediate();
   } catch (e) {
     return err("io", `cannot record that main's full run failed on ${short(sha)}: ${(e as Error).message}`);
   }
   const r = redMain(ws.db);
+  if (!named && r) {
+    say(`full run: ${main} ${short(sha)} failed, but it is older than the recorded failing commit ${short(r.sha)}: the record keeps ${short(r.sha)} (BR-2713)`);
+    return ok(undefined);
+  }
   const fixing = r?.change ? `being fixed in ${r.change}` : "recorded for a fix change (canon work start --fix-main)";
   say(`full run: ${main} ${short(sha)} failed; ${fixing}`);
   return ok(undefined);
@@ -86,15 +91,17 @@ export function fullRun(ws: Workspace, report: FullRunReport, say: Say): Result<
 type PassOutcome = "cleared" | "floor-left" | "older" | "none";
 
 function recordPass(ws: Workspace, sha: string, say: Say): Result<void> {
-  const r = redMain(ws.db);
-  // reason: a run of a commit older than the failing one finishing late says nothing about the failure (BR-2713)
-  const judged: PassOutcome = !r || !r.sources.includes("full-run") ? "none" : contains(ws, sha, r.sha) ? "cleared" : "older";
+  let judgedOn: RedMain | undefined;
   let outcome: PassOutcome;
   try {
-    outcome = ws.db.db.transaction((): PassOutcome => {
+    // reason: the record is judged inside the transaction that changes it, so a failure recorded in between is not cleared unseen (#398)
+    [outcome, judgedOn] = ws.db.db.transaction((): [PassOutcome, RedMain | undefined] => {
+      const r = redMain(ws.db);
+      // reason: a run of a commit older than the failing one finishing late says nothing about the failure (BR-2713)
+      const judged: PassOutcome = !r || !r.sources.includes("full-run") ? "none" : contains(ws, sha, r.sha) ? "cleared" : "older";
       const o: PassOutcome = judged === "cleared" && !clearRedMain(ws.db, "full-run") ? "floor-left" : judged;
       ws.db.event(ws.actor, "floor.full-pass", null, { sha, outcome: o });
-      return o;
+      return [o, r];
     }).immediate();
   } catch (e) {
     return err("io", `cannot record that main's full run passed on ${short(sha)}: ${(e as Error).message}`);
@@ -102,7 +109,7 @@ function recordPass(ws: Workspace, sha: string, say: Say): Result<void> {
   const main = ws.config.main;
   const said: Record<PassOutcome, string> = {
     none: "no full-run failure is recorded, nothing changed",
-    older: `but it does not contain the failing commit ${r ? short(r.sha) : ""}: the failure stays recorded (BR-2713)`,
+    older: `but it does not contain the failing commit ${judgedOn ? short(judgedOn.sha) : ""}: the failure stays recorded (BR-2713)`,
     "floor-left": "main's background floor still fails, so the failing-main record stays (BR-2222)",
     cleared: "main is no longer recorded as failing",
   };

@@ -29,7 +29,7 @@ function work(root: string, title: string) {
 }
 function red(root: string, change: string | null = null) {
   const w = ws(root);
-  recordFailure(w.db, { sha: "9564c3237".padEnd(40, "0"), log: "/logs/watch.log", tail: "boom", green: null, files: ["t/door.test.ts"], reported: true });
+  recordFailure(w.db, { sha: "9564c3237".padEnd(40, "0"), log: "/logs/watch.log", tail: "boom", green: null, files: ["t/door.test.ts"], reported: true, older: () => false });
   if (change) w.db.db.query("UPDATE red_main SET change = ? WHERE id = 1").run(change);
   w.db.close();
 }

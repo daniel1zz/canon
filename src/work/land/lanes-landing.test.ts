@@ -427,7 +427,7 @@ describe("only the affected lanes pause while main is failing (BR-2677)", () => 
   /** Main fails its background floor with `files` failing (none: before the tests); `fix` is the fix change on the record. */
   function red(root: string, files: string[], fix?: string) {
     const db = ws(root).db;
-    recordFailure(db, { sha: "9564c3237".padEnd(40, "0"), log: "/logs/watch.log", tail: "boom", green: null, files, reported: true });
+    recordFailure(db, { sha: "9564c3237".padEnd(40, "0"), log: "/logs/watch.log", tail: "boom", green: null, files, reported: true, older: () => false });
     if (fix !== undefined) db.db.query("UPDATE red_main SET change = ? WHERE id = 1").run(fix);
     // reason: a red main makes a landing's watcher test main at once (BR-2219), which would pass here and clear the record;
     // this process stands in as the live watcher, so none starts and the record stays as each case sets it

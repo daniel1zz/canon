@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { project, quiet, sh, ws } from "../testkit.ts";
 import { selfProcess } from "../claims/liveness.ts";
 import { pausedLanes, pausedLine } from "../land/red-main-pause.ts";
-import { fixTitle, redMain, redMainLandingLines, revertSettled } from "./redmain.ts";
+import { fixTitle, recordFailure, redMain, redMainLandingLines, revertSettled } from "./redmain.ts";
+import { fullRun } from "./full-run.ts";
 import { watch } from "./watch.ts";
 
 // reason: each case spawns the CLI, which under load takes seconds per run (C-111)
@@ -96,6 +97,46 @@ describe("canon floor full-run", () => {
     expect(old.code).toBe(0);
     expect(old.out + old.err).toContain(`does not contain the failing commit ${a.slice(0, 9)}`);
     expect(redMain(ws(root).db)?.sha).toBe(a);
+  });
+
+  test("BR-2713: a failure on an older commit reported after a newer one leaves the record on the newer commit and only adds its source", () => {
+    const { root, a, log } = history();
+    const b = commit(root, "c.txt", "c\n");
+    const newer = join(root, ".git", "newer.log");
+    writeFileSync(newer, "newer boom\n");
+    expect(fail(root, b, newer, "--files", "t/b.test.ts").code).toBe(0);
+    const late = fail(root, a, log, "--files", "t/a.test.ts");
+    expect(late.code).toBe(0);
+    expect(late.out + late.err).toContain(`older than the recorded failing commit ${b.slice(0, 9)}`);
+    expect(redMain(ws(root).db)).toMatchObject({ sha: b, first_sha: b, log: newer, files: ["t/b.test.ts"], sources: ["full-run"] });
+
+    const other = history();
+    const c = commit(other.root, "c.txt", "c\n");
+    recordFailure(ws(other.root).db, { sha: c, log: "/logs/watch.log", tail: "boom", green: null, files: ["t/x.test.ts"], reported: true, older: () => false });
+    expect(fail(other.root, other.a, other.log).code).toBe(0);
+    expect(redMain(ws(other.root).db)).toMatchObject({ sha: c, log: "/logs/watch.log", files: ["t/x.test.ts"], sources: ["floor", "full-run"] });
+  });
+
+  test("BR-2713: a pass judges the record inside its transaction, so a failure on a newer commit recorded before it starts stays", () => {
+    const { root, a, log } = history();
+    expect(fail(root, a, log).code).toBe(0);
+    const b = commit(root, "c.txt", "c\n");
+    const passing = ws(root);
+    const tx = passing.db.db.transaction.bind(passing.db.db);
+    // reason: forces the interleaving of #398: another full run records its failure on B between this pass reading the record and its transaction
+    passing.db.db.transaction = ((fn: Parameters<typeof tx>[0]) => {
+      const t = tx(fn);
+      return {
+        immediate: (...args: unknown[]) => {
+          expect(fullRun(ws(root), { result: "fail", commit: b, log, files: undefined, lastPass: undefined, culprit: undefined }, () => {}).ok).toBe(true);
+          return (t.immediate as (...a: unknown[]) => unknown)(...args);
+        },
+      };
+    }) as unknown as typeof tx;
+    const said: string[] = [];
+    expect(fullRun(passing, { result: "pass", commit: a, log: undefined, files: undefined, lastPass: undefined, culprit: undefined }, (l) => void said.push(l))).toMatchObject({ ok: true });
+    expect(redMain(ws(root).db)).toMatchObject({ sha: b, sources: ["full-run"] });
+    expect(said.join("\n")).toContain(`does not contain the failing commit ${b.slice(0, 9)}`);
   });
 
   test("BR-2713 BR-2222: with the floor and the full run both failing, each pass takes off only its own source", async () => {

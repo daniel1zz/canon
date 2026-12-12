@@ -71,11 +71,14 @@ export const fullRunOnly = (r: RedMain) => !r.sources.includes("floor");
  * Records a background failure (BR-2220): a new record when there is none; otherwise only its failing commit, log,
  * output tail and failing test files change (BR-2599), never when it began, the last passing commit or the fix change.
  * `reported` says whether the floor writes a report: only then does an empty `files` mean it failed before the tests.
+ * `older` says whether `sha` is an ancestor of the recorded failing commit other than it: such a report came late and
+ * only adds its source (BR-2713). Call it inside the transaction that writes the event, so the record it judges is the
+ * one it changes. Returns whether the record now names `sha`.
  */
 export function recordFailure(
   db: CoordDb,
-  f: { sha: string; log: string; tail: string; green: string | null; fixLanded?: boolean; files: readonly string[]; reported: boolean; source?: FailSource; culprit?: string | null },
-): void {
+  f: { sha: string; log: string; tail: string; green: string | null; fixLanded?: boolean; files: readonly string[]; reported: boolean; source?: FailSource; culprit?: string | null; older: (recorded: string) => boolean },
+): boolean {
   const now = new Date().toISOString();
   const source = f.source ?? "floor";
   const files = [...new Set(f.files)].sort();
@@ -84,6 +87,11 @@ export function recordFailure(
   if (f.fixLanded) db.db.query("UPDATE red_main SET change = NULL, fix_pid = NULL, fix_start = NULL WHERE id = 1").run();
   const before = redMain(db);
   const sources = JSON.stringify(SOURCES.filter((s) => s === source || (before?.sources.includes(s) ?? false)));
+  // reason: a run of an older commit finishing after a newer failure was recorded must not move the record back to it (#397, BR-2713)
+  if (before && before.sha !== f.sha && f.older(before.sha)) {
+    db.db.query("UPDATE red_main SET sources = ?, updated_at = ? WHERE id = 1").run(sources, now);
+    return false;
+  }
   // reason: only the full run bisects, so a floor failure leaves the landing it found as it is (BR-2713)
   const culprit = source === "full-run" ? (f.culprit ?? null) : (before?.culprit ?? null);
   db.db
@@ -91,6 +99,7 @@ export function recordFailure(
       "INSERT INTO red_main(id, sha, first_sha, log, tail, since, green, updated_at, files, files_unknown, sources, culprit) VALUES (1, ?1, ?1, ?2, ?3, ?4, ?5, ?4, ?6, ?7, ?8, ?9) ON CONFLICT(id) DO UPDATE SET sha = excluded.sha, log = excluded.log, tail = excluded.tail, updated_at = excluded.updated_at, files = excluded.files, files_unknown = excluded.files_unknown, sources = excluded.sources, culprit = excluded.culprit",
     )
     .run(f.sha, f.log, f.tail, now, f.green, JSON.stringify(files), unknown, sources, culprit);
+  return true;
 }
 
 /**
