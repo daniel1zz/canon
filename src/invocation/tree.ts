@@ -34,6 +34,7 @@ import { reminderCommands } from "../work/reminders/commands.ts";
 import { remoteCommands } from "../work/remote/commands.ts";
 import { overviewCommands } from "../work/overview/commands.ts";
 import { goalCommands } from "../work/goal/commands.ts";
+import { lineCommands } from "../work/line/commands.ts";
 
 /**
  * Only assembles: every domain defines its commands in commands.ts in its own directory, with their place in --help,
@@ -77,5 +78,6 @@ export const main = defineCommand({
     issueCommands,
     overviewCommands,
     goalCommands,
+    lineCommands,
   ]),
 });

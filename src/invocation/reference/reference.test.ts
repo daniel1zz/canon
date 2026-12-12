@@ -264,6 +264,17 @@ describe("the config schema", () => {
     { config: { types: { spec: { prefix: "SP", dir: "specs", items: { 选项: { format: "{text}", slots: { text: "colour" } } } } } }, ok: false },
     { config: { types: { spec: { prefix: "SP", dir: "specs", items: { 选项: { format: "{text}(?: → {dest})", slots: { text: "text", dest: "text" } } } } } }, ok: false, wider: true },
     { config: { types: { change: { items: { 教训: { format: "{text}", slots: { text: "text" } } } } } }, ok: false, wider: true },
+    // BR-2715: lines, each with a name and paths, an optional branch and sync
+    { config: { lines: [{ name: "doomsday", paths: ["game/packs/doomsday/"], branch: "world/doomsday", sync: "manual" }] }, ok: true },
+    { config: { lines: null }, ok: true },
+    { config: { lines: { doomsday: { paths: ["a/"] } } }, ok: false },
+    { config: { lines: [{ name: "d" }] }, ok: false },
+    { config: { lines: [{ name: "d", paths: [] }] }, ok: false },
+    { config: { lines: [{ name: "d", paths: ["a/"], lane: "x" }] }, ok: false },
+    { config: { lines: [{ name: "d", paths: ["a/"], sync: "weekly" }] }, ok: false },
+    { config: { lines: [{ name: "D", paths: ["a/"] }] }, ok: false, wider: true },
+    { config: { lines: [{ name: "d", paths: ["canon/rules/"] }] }, ok: false, wider: true },
+    { config: { lines: [{ name: "d", paths: ["a/"], branch: "change/x" }] }, ok: false, wider: true },
     // BR-2546: `none` is a string the schema takes and canon checks as a regular expression
     { config: { types: { spec: { prefix: "SP", dir: "specs", items: { 教训: { format: "{text}", slots: { text: "text" }, none: "^无$" } } } } }, ok: true },
     { config: { types: { spec: { prefix: "SP", dir: "specs", items: { 教训: { format: "{text}", slots: { text: "text" }, none: "^无(" } } } } }, ok: false, wider: true },

@@ -22,6 +22,7 @@ import { remoteKeys } from "../work/remote/config-keys.ts";
 import { hookKeys } from "../work/hooks/config-keys.ts";
 import { POLICIES, rawAt, type ConfigKey, type FieldsOf, type KeySet } from "./key.ts";
 import { reminderKeys } from "../work/reminders/config-keys.ts";
+import { lineKeys } from "../work/line/config-keys.ts";
 
 /**
  * `canon/config.yaml`: the project facts canon cannot infer and every extension point (D-2, D-3).
@@ -31,7 +32,7 @@ import { reminderKeys } from "../work/reminders/config-keys.ts";
  * Every key is declared (name, type, default, validation, doc) by the domain that uses it, in `config-keys.ts` in that
  * domain's directory; this file only composes them, so it changes when a domain is added, not when a key is (C-135).
  */
-const DOMAINS = [hookKeys, checkKeys, documentKeys, reviewKeys, claimKeys, landKeys, sessionKeys, delegationKeys, statsKeys, verifyKeys, watchKeys, remoteKeys, linksKeys, queryKeys, qualityKeys, acceptKeys, reminderKeys] as const;
+const DOMAINS = [hookKeys, checkKeys, documentKeys, reviewKeys, claimKeys, landKeys, sessionKeys, delegationKeys, statsKeys, verifyKeys, watchKeys, remoteKeys, linksKeys, queryKeys, qualityKeys, acceptKeys, reminderKeys, lineKeys] as const;
 
 type Sections = typeof DOMAINS[number];
 type UnionToIntersection<U> = (U extends unknown ? (x: U) => void : never) extends (x: infer I) => void ? I : never;
