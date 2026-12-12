@@ -16,6 +16,8 @@ import { FAST, boundedLoop, project, quiet, sh, startNew, waitFor, ws, landingPr
 // reason: these tests wait out real time on purpose (sleeps, leases, stale times) or drive a spawned `canon work land`;
 // under load that alone came within 0.4 s of the 5 s default (C-111), so they get room, not the rest of the file.
 const TIMED = 30_000;
+/** How long the slow-setup case may wait for each of its preconditions under load (#362). */
+const SLOW_SETUP_MS = 150_000;
 const CLI = join(import.meta.dir, "../../../invocation/main.ts");
 const until = async (what: () => boolean, tries = 400) => {
   for (let i = 0; i < tries && !what(); i++) await Bun.sleep(25);
@@ -441,10 +443,11 @@ describe("batched landings", () => {
     const b = startNew(root, "B");
     commitFile(b.worktree, "b.txt", "b\n");
     const beat = () => Date.parse(ws(root).db.db.query<{ heartbeat: string }, [string]>("SELECT heartbeat FROM queue WHERE worktree = ? ORDER BY id DESC LIMIT 1").get(a.worktree)!.heartbeat);
+    // reason: both waits are preconditions, not what the test measures; on a loaded machine reaching the setup alone took over 30 s (#362), so they may use the test's whole time
     const released = (async () => {
-      await waitFor("the setup in the batch worktree to start", () => existsSync(`${hold}.started`), 30_000);
+      await waitFor("the setup in the batch worktree to start", () => existsSync(`${hold}.started`), SLOW_SETUP_MS);
       const first = beat();
-      await waitFor("a leader heartbeat more than the stale time after the first, while the setup still holds", () => beat() > first + 1200, 30_000);
+      await waitFor("a leader heartbeat more than the stale time after the first, while the setup still holds", () => beat() > first + 1200, SLOW_SETUP_MS);
       writeFileSync(`${hold}.release`, "");
     })();
     const { out } = await landTogether(root, [a.worktree, b.worktree]);
@@ -452,7 +455,7 @@ describe("batched landings", () => {
     expect(out.map((o) => o.kind)).toEqual(["landed", "landed"]);
     expect(floorRuns()).toBe(1);
     expect(landOks(root)[1]!["batched_by"]).toBeNumber();
-  }, TIMED);
+  }, 2 * SLOW_SETUP_MS);
 
   test("BR-2018 BR-2099: a locked member whose lander is gone gets its close commit taken back when main does not move; a live one keeps it", () => {
     const { root } = batchProject();
