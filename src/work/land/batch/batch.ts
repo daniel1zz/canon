@@ -1,5 +1,4 @@
 import { crossTests } from "../checks/cross-tests.ts";
-import { lineOfWorktree } from "../../line/target.ts";
 import { runLandingTests, tail } from "../checks/merged-tests.ts";
 import { testFilesFor } from "../../../knowledge/check/tests.ts";
 import { redMainPause, treeFacts } from "../red-main-pause.ts";
@@ -136,8 +135,6 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
     const clean = isClean(c.worktree);
     // reason: a group member that does not meet BR-2172's conditions is passed over and waits for its own turn; the next member is still looked at (BR-2695)
     if (!head.ok || !branch.ok || !clean.ok || !clean.value || changesConfig(c.worktree, head.value)) { if (agent) continue; break; }
-    // reason: a batch moves one branch, so a landing on another target (main or another line) is not taken (BR-2716, D-207)
-    if (lineOfWorktree(c.worktree) !== ws.line?.name) { if (agent) continue; break; }
     if (!joinBatch(ws.db, t.entry, c.id, head.value)) { if (agent) continue; break; }
     members.push({ id: c.id, subject: c.subject, worktree: c.worktree, branch: branch.value, joined: head.value });
   }

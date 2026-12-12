@@ -328,7 +328,7 @@ async function landOnce(ws: Workspace, opts: LandOptions, say: Say): Promise<Lan
       say(occupancyLine(occupied.value));
       lanes = laneNames(laneConfig.value, occupied.value);
     }
-    const entered = enter(ws.db, wt, subject, ws.actor, lander, scopedNow, lanes);
+    const entered = enter(ws.db, wt, subject, ws.actor, lander, scopedNow, lanes, ws.line ? ws.config.main : undefined);
     h.entry = entered.id;
     const entry = entered.id;
     // reason: recorded under the queue entry, so a leader batching this landing finds it too (BR-2543)

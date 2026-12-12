@@ -39,6 +39,8 @@ export interface QueueEntry {
   readonly heartbeat: string;
   /** The run directory while the entry is parked with the landing dispatcher (D-197); only where it is read. */
   readonly parked?: string | null;
+  /** The line branch the landing moves (BR-2718); null for main. Only where it is read. */
+  readonly target?: string | null;
 }
 
 /** `lander` is the landing process itself, so a waiter can see at once that it died (D-11). */
@@ -61,11 +63,13 @@ export interface Entered {
  * ahead of every entry queued after it (BR-2177, BR-2368, D-29, D-75);
  * otherwise it gets a new entry at the tail. Looked up and taken in one transaction, so it is taken at most once.
  */
-export function enter(db: CoordDb, worktree: string, subject: string | null, actor: string, lander?: Proc, scoped = false, lanes?: readonly string[]): Entered {
+export function enter(db: CoordDb, worktree: string, subject: string | null, actor: string, lander?: Proc, scoped = false, lanes?: readonly string[], target?: string): Entered {
   // reason: the lanes the landing occupies ride on queue.enter so the split can be checked before lanes run in parallel (BR-2673)
   const onLanes = lanes === undefined ? {} : { lanes: [...lanes] };
   // reason: kept on the row too, so who may start alongside whom is read in tryTurn's transaction (BR-2674)
   const laneCol = lanes === undefined ? null : JSON.stringify([...lanes]);
+  // reason: a landing on a line queues behind landings on the same line only (BR-2718, D-207)
+  const onTarget = target === undefined ? {} : { target };
   const tx = db.db.transaction((): Entered => {
     const t = iso(now());
     // reason: the landing's epoch is read from the claim once, here, and never again: a worker that accepts a new design
@@ -79,21 +83,21 @@ export function enter(db: CoordDb, worktree: string, subject: string | null, act
     if (kept) {
       // reason: the row keeps its id, and queue order is id order, so it is back where it was (BR-2177); it is a fresh attempt otherwise (solo, batch reset).
       db.db
-        .query("UPDATE queue SET state = 'waiting', result = NULL, heartbeat = ?, pid = ?, pid_start = ?, solo = ?, batch = NULL, head = NULL, keep_until = NULL, scoped = ?, actor = ?, epoch = ?, lanes = ?, gate_at = NULL, parked = NULL WHERE id = ? AND state IN ('failed','abandoned')")
-        .run(t, lander?.pid ?? null, lander?.start ?? null, scoped ? 1 : 0, scoped ? 1 : null, actor, epoch, laneCol, kept.id);
+        .query("UPDATE queue SET state = 'waiting', result = NULL, heartbeat = ?, pid = ?, pid_start = ?, solo = ?, batch = NULL, head = NULL, keep_until = NULL, scoped = ?, actor = ?, epoch = ?, lanes = ?, gate_at = NULL, parked = NULL, target = ? WHERE id = ? AND state IN ('failed','abandoned')")
+        .run(t, lander?.pid ?? null, lander?.start ?? null, scoped ? 1 : 0, scoped ? 1 : null, actor, epoch, laneCol, target ?? null, kept.id);
       // The heartbeat of a failed entry is the time it was refused (finishEntry), of an abandoned one the last time its lander beat, so this is how long the stop took to resolve.
       const resolveMs = Date.parse(t) - Date.parse(kept.heartbeat);
       // reason: the row's result says why the place was kept: `conflict: ...`, `timeout`, `killed` (BR-2368) or an abandoned entry's `lander process gone` / `no heartbeat` (BR-2380); stats count them apart (BR-2155).
       const after = kept.result === "timeout" || kept.result === "killed" ? kept.result : ABANDONED_RESULTS.includes(kept.result ?? "") ? "abandoned" : "conflict";
-      db.event(actor, "queue.enter", subject, { worktree, kept_place: kept.id, resolve_ms: resolveMs, kept_after: after, ...onLanes });
+      db.event(actor, "queue.enter", subject, { worktree, kept_place: kept.id, resolve_ms: resolveMs, kept_after: after, ...onLanes, ...onTarget });
       return { id: kept.id, kept: { resolveMs, after } };
     }
     const r = db.db
       // reason: solo = 0 says this lander understands batches; an older canon leaves it NULL and is never batched (BR-2172).
       // reason: a scoped entry is solo, so no batch takes it as a member: its floor is not the batch's (BR-2399, BR-2172)
-      .query("INSERT INTO queue(worktree, subject, state, enqueued_at, heartbeat, pid, pid_start, solo, scoped, actor, epoch, lanes) VALUES (?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(worktree, subject, t, t, lander?.pid ?? null, lander?.start ?? null, scoped ? 1 : 0, scoped ? 1 : null, actor, epoch, laneCol);
-    db.event(actor, "queue.enter", subject, { worktree, ...(scoped ? { scoped: true } : {}), ...onLanes });
+      .query("INSERT INTO queue(worktree, subject, state, enqueued_at, heartbeat, pid, pid_start, solo, scoped, actor, epoch, lanes, target) VALUES (?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(worktree, subject, t, t, lander?.pid ?? null, lander?.start ?? null, scoped ? 1 : 0, scoped ? 1 : null, actor, epoch, laneCol, target ?? null);
+    db.event(actor, "queue.enter", subject, { worktree, ...(scoped ? { scoped: true } : {}), ...onLanes, ...onTarget });
     return { id: Number(r.lastInsertRowid) };
   });
   return tx.immediate();
@@ -300,8 +304,9 @@ export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, 
     }
     db.db.query("UPDATE queue SET heartbeat = ? WHERE id = ?").run(iso(now()), entryId);
     // reason: a landing that is under way is never interrupted, even by an entry ahead of it in order that took its kept place back (BR-2178).
-    const me = db.db.query<{ id: number; subject: string | null; lanes: string | null }, [number]>("SELECT id, subject, lanes FROM queue WHERE id = ?").get(entryId)!;
-    const others = db.db.query<{ id: number; subject: string | null; state: string; lanes: string | null }, [number]>("SELECT id, subject, state, lanes FROM queue WHERE id != ? AND state IN ('waiting','landing')").all(entryId);
+    const me = db.db.query<{ id: number; subject: string | null; lanes: string | null; target: string | null }, [number]>("SELECT id, subject, lanes, target FROM queue WHERE id = ?").get(entryId)!;
+    // reason: each target (main, each line) has a queue of its own; a landing on another branch never holds this one back (BR-2718, D-207)
+    const others = db.db.query<{ id: number; subject: string | null; state: string; lanes: string | null }, [number, string | null]>("SELECT id, subject, state, lanes FROM queue WHERE id != ? AND state IN ('waiting','landing') AND target IS ?").all(entryId, me.target);
     // reason: priority only reorders who goes next; a landing under way is never interrupted (BR-2232, BR-2178).
     const before = others.filter((o) => o.state === "landing" || landsBefore(o, me, priority));
     const mine = laneList(me.lanes);
@@ -631,7 +636,7 @@ export function keptUntil(db: CoordDb, entryId: number): string | null {
 }
 
 export function activeQueue(db: CoordDb): QueueEntry[] {
-  return db.db.query<QueueEntry, []>("SELECT id, worktree, subject, state, enqueued_at, heartbeat, parked FROM queue WHERE state IN ('waiting','landing') ORDER BY id").all();
+  return db.db.query<QueueEntry, []>("SELECT id, worktree, subject, state, enqueued_at, heartbeat, parked, target FROM queue WHERE state IN ('waiting','landing') ORDER BY id").all();
 }
 
 // ---- batches (D-26): the lander holding the turn tests the entries right behind it together ----
@@ -650,10 +655,11 @@ export interface BatchCandidate {
  */
 export function batchCandidates(db: CoordDb, leader: number, max: number, staleMs = QUEUE_STALE_MS, priority: Priority = NO_PRIORITY, lanes?: readonly string[], group?: ReadonlySet<string>): BatchCandidate[] {
   const rows = db.db
-    .query<{ id: number; worktree: string; subject: string | null; state: string; batch: number | null; solo: number | null; heartbeat: string; pid: number | null; pid_start: string | null; lanes: string | null }, [number]>(
-      "SELECT id, worktree, subject, state, batch, solo, heartbeat, pid, pid_start, lanes FROM queue WHERE id != ? AND state IN ('waiting','landing') ORDER BY id",
+    .query<{ id: number; worktree: string; subject: string | null; state: string; batch: number | null; solo: number | null; heartbeat: string; pid: number | null; pid_start: string | null; lanes: string | null }, [number, number]>(
+      // reason: a batch moves one branch, so only entries of the leader's target are members (BR-2718, D-207)
+      "SELECT id, worktree, subject, state, batch, solo, heartbeat, pid, pid_start, lanes FROM queue WHERE id != ? AND state IN ('waiting','landing') AND target IS (SELECT target FROM queue WHERE id = ?) ORDER BY id",
     )
-    .all(leader)
+    .all(leader, leader)
     // reason: members are taken in landing order, priorities included, so none is tested ahead of one that lands before it (BR-2232).
     .sort((a, b) => (landsBefore(a, b, priority) ? -1 : landsBefore(b, a, priority) ? 1 : 0));
   const fresh = iso(new Date(now().getTime() - staleMs));

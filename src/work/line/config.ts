@@ -27,6 +27,9 @@ const BRANCH = /^(?![-/])(?!.*\/\/)(?!.*\.\.)(?!.*(?:^|\/)\.)(?!.*\.lock(?:\/|$)
 export function readLines(v: unknown, ctx: KeyContext): Result<Line[]> {
   if (v === null || v === undefined) return ok([]);
   if (!Array.isArray(v)) return err("invalid", "`lines` must be a list of entries with `name`, `paths` and optional `branch` and `sync`, e.g. lines: [{name: doomsday, paths: [game/data/packs/doomsday/]}]");
+  // reason: a line's landings are tested before its branch moves; the background floor, its failure record, revert and fix
+  // change are main's alone, so a line under floor_timing: after would have none of them (BR-2715, D-207)
+  if (v.length > 0 && ctx.raw["floor_timing"] === "after") return err("invalid", "`lines` needs `floor_timing: before`: with `after` nothing would test a line's landings (BR-2715)");
   const main = typeof ctx.raw["main"] === "string" && ctx.raw["main"] !== "" ? (ctx.raw["main"] as string) : "main";
   const out: Line[] = [];
   for (const [i, e] of v.entries()) {

@@ -359,6 +359,8 @@ const ADDED_COLUMNS: readonly (readonly [string, string])[] = [
   ["queue", "gate_at TEXT"],
   // The run directory of a waiting landing parked with the landing dispatcher, null while its own process holds it (D-197, BR-2707).
   ["queue", "parked TEXT"],
+  // The line branch a landing moves (BR-2718, D-207); null for main. Entries of different targets never wait for each other.
+  ["queue", "target TEXT"],
 ];
 
 /**

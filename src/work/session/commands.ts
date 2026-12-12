@@ -191,7 +191,7 @@ const status = defineCommand({
     // Every row is listed; one that no longer binds is marked, judged as `canon work start` judges it (BR-2192, BR-2100).
     for (const c of data.claims) say(`  ${c.subject.padEnd(8)} ${c.actor}  ${c.holder}  until ${c.expires_at}${STALE[c.state]}`);
     say("Landing queue:");
-    for (const q of data.queue) say(`  #${q.id} ${q.state.padEnd(8)} ${q.subject ?? "-"}  ${q.worktree}${q.lander_gone ? "  (lander process gone)" : ""}${q.parked ? "  (parked with the landing dispatcher)" : ""}`);
+    for (const q of data.queue) say(`  #${q.id} ${q.state.padEnd(8)} ${q.subject ?? "-"}  ${q.worktree}${q.lander_gone ? "  (lander process gone)" : ""}${q.parked ? "  (parked with the landing dispatcher)" : ""}${q.target ? `  (onto ${q.target}, its own queue)` : ""}`);
     // Refused for a conflict, keeping its place while its lander resolves it; the entries behind it land meanwhile (BR-2177).
     for (const q of data.resolving) say(`  #${q.id} resolving ${q.subject ?? "-"}  ${q.worktree}  keeps its place until ${q.keep_until}`);
     // Landings with no recorded result: still running, or killed where no signal handler could run (BR-2308, D-58).
