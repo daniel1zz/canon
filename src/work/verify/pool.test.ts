@@ -106,16 +106,17 @@ describe("canon work test pool", () => {
     for (let i = 1; i < started.length; i++) expect(started[i]! - started[i - 1]!).toBeGreaterThanOrEqual(25); // a window is 30 ms here
   });
 
-  test("BR-2302: a window that began at the last start is judged only once it is a full window long", async () => {
-    // a ends at 100 ms and b starts at once (none was running), which restarts the window; the timer looks at 300 ms
-    // and finds it 200 ms long, so c starts at the 600 ms look, not at 300 ms
+  test("BR-2302: a window that began at the last start is judged once it is a full window long, on the first look then, not a tick later", async () => {
+    // a ends at 100 ms and b starts at once (none was running), which opens a window; its look comes a whole window later,
+    // at 400 ms, and starts c: not at 300 ms (a window 200 ms long), and not at 600 ms (one look skipped, #363)
     const startedAt = new Map<string, number>();
     const t0 = performance.now();
     const m = machine(800);
     const { p } = pool({ files: ["a", "b", "c"], cap: 2, tickMs: 300, readCpu: m.read, first: m.read(), run: (f) => (startedAt.set(f, performance.now() - t0), done(f === "a" ? 100 : 1000)) });
     await p.done;
     expect(startedAt.get("b")!).toBeLessThan(160);
-    expect(startedAt.get("c")!).toBeGreaterThan(450);
+    expect(startedAt.get("c")! - startedAt.get("b")!).toBeGreaterThanOrEqual(290);
+    expect(startedAt.get("c")!).toBeLessThan(550);
   });
 
   test("BR-2304: a file that ended by a signal while stopping is neither ended nor a failure, and stays counted as running", async () => {

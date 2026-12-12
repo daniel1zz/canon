@@ -99,6 +99,9 @@ export interface Pool {
   ended(): readonly FileResult[];
 }
 
+/** How early a timer may fire and still count as the window's own tick (#363). */
+const TIMER_SLACK_MS = 5;
+
 /** Runs `files` in order, the first at once and another only by the rule of BR-2302. */
 export function startPool(o: PoolOptions): Pool {
   const cap = o.cap > 1 && !o.first ? 1 : o.cap;
@@ -113,6 +116,19 @@ export function startPool(o: PoolOptions): Pool {
   let timer: ReturnType<typeof setInterval> | undefined;
   let finish: (r: PoolResult) => void = () => {};
 
+  /**
+   * Opens a window now: its counters, its start time and the look at its end. The timer restarts from this moment, so the
+   * first look after it comes one whole window later, never a moment short of one, which would skip a tick (#363, BR-2302).
+   */
+  const openWindow = (counters: CpuSample | undefined) => {
+    windowStart = counters;
+    windowAt = performance.now();
+    if (cap > 1 && !o.stopping()) {
+      if (timer) clearInterval(timer);
+      timer = setInterval(decide, o.tickMs);
+    }
+  };
+
   const start = () => {
     const file = o.files[next++]!;
     const rec = { overlapped: running.size > 0 };
@@ -120,8 +136,7 @@ export function startPool(o: PoolOptions): Pool {
     running.set(file, rec);
     peak = Math.max(peak, running.size);
     // reason: a file just started must show in the next window before another one is judged (BR-2302)
-    windowStart = cap > 1 ? o.readCpu() : undefined;
-    windowAt = performance.now();
+    openWindow(cap > 1 ? o.readCpu() : undefined);
     void o.run(file).then(async (out) => {
       // reason: whatever its exit code (a tool that traps SIGTERM and exits 1), a file that ends after the stop signal was running when it came (BR-2304)
       let stopped = o.stopping();
@@ -152,7 +167,8 @@ export function startPool(o: PoolOptions): Pool {
     }
     if (running.size === 0) return start(); // reason: a run always has one file going, however busy the machine (BR-2302)
     if (cap <= 1 || running.size >= cap) return;
-    if (performance.now() - windowAt < o.tickMs) return;
+    // reason: a timer may fire a moment early; a look that comes on the window's own tick ends it (#363, BR-2302)
+    if (performance.now() - windowAt < o.tickMs - TIMER_SLACK_MS) return;
     const now = o.readCpu();
     const kind = windowStart && now ? judgeWindow(windowStart, now) : "stalled";
     // reason: a window with no advancing counter says nothing about the machine; say so once, never assume idle or busy (BR-2302)
@@ -160,18 +176,14 @@ export function startPool(o: PoolOptions): Pool {
       if (stalledWindows++ === 0) o.say("CPU time counters did not advance in a 2 s window; no extra file is started in such windows");
       cpu = "stalled";
     }
-    windowStart = now;
-    windowAt = performance.now();
     if (kind === "idle") start();
+    else openWindow(now);
   };
 
   const done = new Promise<PoolResult>((resolve) => {
     finish = resolve;
   });
   if (o.files.length === 0) finish({ results, peak, cpu, stalledWindows });
-  else {
-    if (cap > 1) timer = setInterval(decide, o.tickMs);
-    decide();
-  }
+  else decide();
   return { done, running: () => running.size, ended: () => results };
 }
