@@ -68,13 +68,14 @@ describe("lessons when a change closes", () => {
 describe("the claim during a landing", () => {
   test("BR-2108: queue entry refreshes a lease spent in preflight and keeps renewing through a longer wait", async () => {
     const root = project();
-    writeFileSync(join(root, "canon/config.yaml"), "floor: \"true\"\ntests: []\nclaim_lease_hours: 0.0003\n"); // about 1 s
+    // reason: renewals come every third of the lease; about 6 s leaves 4 s for a loaded machine's event loop to fall behind, where about 1 s left under a second (#364)
+    writeFileSync(join(root, "canon/config.yaml"), "floor: \"true\"\ntests: []\nclaim_lease_hours: 0.0017\n"); // about 6 s
     sh(root, "commit", "-qam", "tiny lease");
     const s = startNew(root, "Long wait");
     const other = ws(root, "agent:b");
     const ahead = enqueue(other.db, "/elsewhere", "C-99", "agent:b");
     expect(tryTurn(other.db, ahead).mine).toBe(true);
-    const landing = land(ws(s.worktree), { finish: true, timeoutMs: 20_000 }, quiet);
+    const landing = land(ws(s.worktree), { finish: true, timeoutMs: 40_000 }, quiet);
     const expires = () => other.db.db.query<{ expires_at: string }, [string]>("SELECT expires_at FROM claims WHERE subject = ?").get(s.change)?.expires_at;
     await waitFor("the landing to wait in the queue", () => other.db.db.query("SELECT 1 FROM queue WHERE worktree = ? AND state = 'waiting'").get(s.worktree) !== null);
     const lease = Date.parse(expires()!); // the lease the landing waits under runs out at this time
@@ -83,7 +84,7 @@ describe("the claim during a landing", () => {
     expect(Date.parse(expires()!)).toBeGreaterThan(lease); // it was renewed meanwhile, not just still unexpired
     finishEntry(other.db, ahead, "landed", "x");
     expect((await landing).kind).toBe("landed");
-  }, TIMED);
+  }, 60_000);
 
   test("BR-2018: a refused --finish landing takes its close commit back, so the change stays open", async () => {
     const root = project();
