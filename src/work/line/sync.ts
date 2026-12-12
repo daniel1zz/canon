@@ -1,6 +1,6 @@
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { git } from "../../kernel/git.ts";
+import { addWorktree, git, removeWorktree } from "../../kernel/git.ts";
 import { selfProcess } from "../claims/liveness.ts";
 import { logFile } from "../hooks/hooks.ts";
 import { runFloor } from "../land/checks/floor.ts";
@@ -92,7 +92,7 @@ export async function syncLine(ws: Workspace, main: string, line: Line, say: Say
     };
     if (!opts.continue) {
       mkdirSync(dirname(dir), { recursive: true });
-      const add = git(ws.primary, "worktree", "add", "--detach", dir, from);
+      const add = addWorktree(ws.primary, "--detach", dir, from);
       if (!add.ok) return { kind: "error", message: `cannot make the sync worktree ${dir}: ${add.error.message}` };
       say(`sync: merging ${main} ${mainTip.slice(0, 9)} into ${line.branch} ${from.slice(0, 9)}${opts.why ? ` (${opts.why})` : ""}`);
       const merged = git(dir, "merge", "--no-ff", "--no-edit", "-m", `canon: sync ${main} into ${line.branch}`, mainTip);
@@ -137,7 +137,7 @@ export async function syncLine(ws: Workspace, main: string, line: Line, say: Say
     }
     ws.db.event(ws.actor, "line.sync.ok", null, { line: line.name, branch: line.branch, from, to, main: mainTip });
     finishEntry(ws.db, entry, "landed", to);
-    git(ws.primary, "worktree", "remove", "--force", dir);
+    removeWorktree(ws.primary, "--force", dir);
     return { kind: "synced", from, to };
   } finally {
     clearInterval(keep);
