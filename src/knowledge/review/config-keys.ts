@@ -150,8 +150,8 @@ export const reviewKeys = {
       steps: ["preview.review", "after.review"],
       role: TUNABLE,
     },
-    listed: 71,
-    checked: 51,
+    listed: 73,
+    checked: 53,
   }),
   reviewCriteria: configKey<string | undefined>({
     key: CRITERIA_KEY,
