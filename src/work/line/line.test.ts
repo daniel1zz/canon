@@ -33,8 +33,8 @@ describe("lines in canon/config.yaml (D-207)", () => {
     ]);
     const j = canon(root, "line", "list", "--json");
     expect(JSON.parse(j.out)).toEqual([
-      { name: "doomsday", branch: "line/doomsday", paths: ["game/data/packs/doomsday/"], sync: "daily", tip: null },
-      { name: "wuxia", branch: "world/wuxia", paths: ["game/data/packs/wuxia/", "!game/data/packs/wuxia/docs/"], sync: "manual", tip },
+      { name: "doomsday", branch: "line/doomsday", paths: ["game/data/packs/doomsday/"], sync: "daily", domains: [], tip: null },
+      { name: "wuxia", branch: "world/wuxia", paths: ["game/data/packs/wuxia/", "!game/data/packs/wuxia/docs/"], sync: "manual", domains: [], tip },
     ]);
   });
 
