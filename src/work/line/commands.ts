@@ -34,6 +34,7 @@ const list = defineCommand({
     for (const l of lines) {
       console.log(`${l.name}  ${l.branch}  ${l.tip === null ? "(no branch yet)" : l.tip.slice(0, 8)}  sync: ${l.sync}`);
       console.log(`  paths: ${l.paths.join(", ")}`);
+      if (l.domains.length > 0) console.log(`  domains: ${l.domains.join(", ")}`);
     }
   },
 });

@@ -13,9 +13,18 @@ export interface Line {
   /** Path patterns as `kinds` writes them (BR-2696): a leading `!` excludes. */
   readonly paths: readonly string[];
   readonly sync: LineSync;
+  /** Rule domains the line owns, with their subdomains (BR-2722): their rules change only on the line. */
+  readonly domains: readonly string[];
 }
 
-const KEYS = ["name", "branch", "paths", "sync"];
+const KEYS = ["name", "branch", "paths", "sync", "domains"];
+/** A rule domain's name as `canon rule domain` takes it: lowercase segments joined by `/`. */
+const DOMAIN = /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*$/;
+
+/** Whether domain `d` is `owned` or one of its subdomains (BR-2722). */
+export function underDomain(d: string, owned: string): boolean {
+  return d === owned || d.startsWith(`${owned}/`);
+}
 const SYNCS: readonly LineSync[] = ["daily", "manual"];
 /**
  * A branch name a line may use: what `git check-ref-format --branch` accepts, kept to a portable subset (letters,
@@ -37,7 +46,7 @@ export function readLines(v: unknown, ctx: KeyContext): Result<Line[]> {
     if (e === null || typeof e !== "object" || Array.isArray(e)) return err("invalid", `${at} must be a mapping with \`name\`, \`paths\` and optional \`branch\` and \`sync\``);
     const entry = e as Record<string, unknown>;
     const extra = Object.keys(entry).filter((k) => !KEYS.includes(k));
-    if (extra.length > 0) return err("invalid", `${at} has unknown key ${extra.map((k) => `\`${k}\``).join(", ")}; a line takes \`name\`, \`paths\`, \`branch\` and \`sync\``);
+    if (extra.length > 0) return err("invalid", `${at} has unknown key ${extra.map((k) => `\`${k}\``).join(", ")}; a line takes \`name\`, \`paths\`, \`branch\`, \`sync\` and \`domains\``);
     const name = entry["name"];
     if (typeof name !== "string" || !LANE_NAME.test(name)) return err("invalid", `${at}: \`name\` must be lowercase letters, digits and -, such as doomsday`);
     const where = `\`lines\` entry ${name}`;
@@ -58,7 +67,15 @@ export function readLines(v: unknown, ctx: KeyContext): Result<Line[]> {
     if (taken) return err("invalid", `${where}: \`branch\` ${branch} is already line ${taken.name}'s`);
     const sync = entry["sync"] ?? "daily";
     if (typeof sync !== "string" || !SYNCS.includes(sync as LineSync)) return err("invalid", `${where}: \`sync\` must be daily or manual`);
-    out.push({ name, branch, paths: paths as string[], sync: sync as LineSync });
+    const domains = entry["domains"] ?? [];
+    if (!Array.isArray(domains)) return err("invalid", `${where}: \`domains\` must be a list of rule domains the line owns, such as [worlds/${name}]`);
+    for (const d of domains) {
+      if (typeof d !== "string" || !DOMAIN.test(d)) return err("invalid", `${where}: \`domains\` entry ${JSON.stringify(d)} is not a rule domain name, such as worlds/${name}`);
+      // reason: a domain owned by two lines could change on neither without leaving the other's bounds (BR-2722)
+      const clash = [...out.map((l) => ({ l: l.name, ds: l.domains })), { l: name, ds: domains.filter((x) => x !== d) as string[] }].flatMap(({ l, ds }) => ds.filter((o) => underDomain(d, o) || underDomain(o, d)).map((o) => `${o} (line ${l})`));
+      if (clash.length > 0) return err("invalid", `${where}: \`domains\` entry ${d} overlaps ${clash.join(", ")}; each domain belongs to one line at most (BR-2722)`);
+    }
+    out.push({ name, branch, paths: paths as string[], sync: sync as LineSync, domains: domains as string[] });
   }
   return ok(out);
 }

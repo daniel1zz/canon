@@ -57,7 +57,8 @@ function newDocCommand(kind: string, extra: Record<string, { type: "string"; des
           ...(typeof a["untested"] === "string" ? { untested: a["untested"] } : {}),
           ...(typeof a["supersedes"] === "string" ? { supersedes: a["supersedes"] } : {}),
           ...(kind === "change" ? { rules: list(a["rules"]), ...(links ? { links } : {}) } : {}),
-          fields: changeKind !== undefined ? { ...fields, kind: changeKind } : fields,
+          // reason: a decision made on a line belongs to it and changes only there (BR-2722, D-207)
+          fields: { ...fields, ...(changeKind !== undefined ? { kind: changeKind } : {}), ...(typeName === "decision" && ws.line ? { line: ws.line.name } : {}) },
         }, ws.config.templates, ws.config.checkPolicy.lessons),
       );
       say(path);

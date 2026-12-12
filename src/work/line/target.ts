@@ -5,7 +5,7 @@ import type { Config } from "../../invocation/config.ts";
 import { parseDocFile } from "../../knowledge/documents/docfile.ts";
 import { parse } from "yaml";
 import type { Result } from "../../kernel/result.ts";
-import { readLines, type Line } from "./config.ts";
+import { readLines, underDomain, type Line } from "./config.ts";
 import { canonDoc, matchesPatterns } from "../land/lanes-config.ts";
 
 /**
@@ -91,4 +91,56 @@ export function docOnLines(root: string, mainline: string, current: string, id: 
     return { ok: true, value: { line, path, text: text.value } };
   }
   return { ok: true, value: undefined };
+}
+
+/** The `line` a decision's text writes in its front matter, undefined when none or the text does not parse. */
+function decisionLine(text: string, file: string): string | undefined {
+  const doc = parseDocFile(text, file);
+  const line = doc.ok ? (doc.value.meta as Record<string, unknown>)["line"] : undefined;
+  return typeof line === "string" && line.trim() !== "" ? line.trim() : undefined;
+}
+
+/**
+ * The refusal for `subject`, a change on line `name` or (undefined) one landing on main, whose own changes `base..head`
+ * touch documents another target owns (BR-2722), or undefined when none does: the files under a rule domain a line's
+ * `domains` declares change only on that line, and a decision changes only on the line its `line:` names before and after
+ * (a new one on a line must name it). The declaration is the project main's (`mainline`), as for paths (BR-2716).
+ */
+export function ownedDocsRefusal(root: string, wt: string, mainline: string, subject: string, name: string | undefined, base: string, head: string): string | undefined | { error: string } {
+  const lines = linesAt(root, mainline);
+  if (!lines.ok) return { error: `canon/config.yaml on ${mainline}: ${lines.error.message}` };
+  if (lines.value.length === 0) return undefined;
+  const line = name === undefined ? undefined : lines.value.find((l) => l.name === name);
+  // reason: a change on an undeclared line is refused by lineRefusal, which says how to declare it (BR-2716)
+  if (name !== undefined && line === undefined) return undefined;
+  const diff = git(wt, "-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", base, head, "--", "canon/rules/", "canon/decisions/");
+  if (!diff.ok) return { error: `cannot list the documents ${subject} changes to check who owns them: ${diff.error.message}` };
+  const out: string[] = [];
+  for (const row of diff.value.split("\n").filter((r) => r !== "")) {
+    const [status, path] = row.split("\t") as [string, string];
+    if (path.startsWith("canon/rules/")) {
+      const domain = path.slice("canon/rules/".length).split("/").slice(0, -1).join("/");
+      const owner = lines.value.find((l) => l.domains.some((d) => underDomain(domain, d)));
+      if (owner?.name === name) continue;
+      out.push(`  ${path} (domain ${domain === "" ? "(top)" : domain}: ${owner ? `line ${owner.name}'s` : `${mainline}'s`})`);
+    } else if (path.startsWith("canon/decisions/") && path.endsWith(".md")) {
+      const read = (ref: string) => {
+        const t = git(wt, "show", `${ref}:${path}`);
+        return t.ok ? decisionLine(t.value, path) : undefined;
+      };
+      const before = status.startsWith("A") ? undefined : read(base);
+      const after = status.startsWith("D") ? undefined : read(head);
+      const mine = (v: string | undefined) => v === name;
+      const fine = name === undefined ? before === undefined && after === undefined : status.startsWith("A") ? mine(after) : status.startsWith("D") ? mine(before) : mine(before) && mine(after);
+      if (fine) continue;
+      const says = (v: string | undefined) => (v === undefined ? "no line:" : `line: ${v}`);
+      out.push(`  ${path} (${status.startsWith("A") ? `new, ${says(after)}` : status.startsWith("D") ? `deleted, had ${says(before)}` : `${says(before)} → ${says(after)}`})`);
+    }
+  }
+  if (out.length === 0) return undefined;
+  const lead =
+    name === undefined
+      ? `${subject} lands on ${mainline}, but it changes ${out.length} document(s) a line owns (BR-2722); change them in a change on that line (canon work start --line <name>):`
+      : `${subject} lands on line ${name}, but it changes ${out.length} document(s) the line does not own (BR-2722): a rule outside its domains (${line!.domains.length === 0 ? "it owns none" : line!.domains.join(", ")}) or a decision without line: ${name} changes on ${mainline} or the line that owns it, and reaches this line when main is synced into it; a decision new on this line writes line: ${name} itself:`;
+  return [lead, ...out].join("\n");
 }

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { lineRefusal } from "../../line/target.ts";
+import { lineRefusal, ownedDocsRefusal } from "../../line/target.ts";
 import { join } from "node:path";
 import type { Workspace } from "../../workspace.ts";
 import type { LandOutcome } from "../outcome.ts";
@@ -51,6 +51,14 @@ export function contentRefusals(ws: Workspace, wt: string, main: string, subject
     if (typeof bounds === "object") return bounds;
     if (bounds !== undefined) out.push({ reason: "kind", message: bounds });
   }
+  {
+    // reason: the rules of a line's domains and its decisions change only on that line, the rest only off it (BR-2722, D-207)
+    const fork = git(wt, "merge-base", main, "HEAD");
+    if (!fork.ok) return { error: `cannot find where this branch forked from ${main}: ${fork.error.message}` };
+    const owned = ownedDocsRefusal(ws.primary, wt, ws.mainline ?? main, subject, doc?.kind === "change" ? doc.line : undefined, fork.value, "HEAD");
+    if (typeof owned === "object") return owned;
+    if (owned !== undefined) out.push({ reason: "kind", message: owned });
+  }
   if (!finish) return { refusals: out, notes };
   if (!isChore(subject) && doc?.kind !== "change") {
     out.push({ reason: "check", message: `${subject}: its Change document is missing; this is not a chore` });
@@ -100,13 +108,16 @@ export function kindBoundary(ws: Workspace, wt: string, main: string, subject: s
  * without `kind` or one within its kind's paths over `base..head`.
  */
 export function ownKindRefusal(ws: Workspace, wt: string, main: string, subject: string | null, base: string, head: string): string | undefined | { error: string } {
-  if (subject === null || isChore(subject)) return undefined;
-  const doc = findDoc(readCorpus(wt, ws.config.types, ws.config).corpus, subject);
-  if (doc?.kind !== "change") return undefined;
-  const kind = doc.changeKind === undefined ? undefined : kindBoundary(ws, wt, main, subject, doc.changeKind, base, head);
-  if (kind !== undefined || doc.line === undefined) return kind;
+  if (subject === null) return undefined;
+  const doc = isChore(subject) ? undefined : findDoc(readCorpus(wt, ws.config.types, ws.config).corpus, subject);
+  const change = doc?.kind === "change" ? doc : undefined;
+  const kind = change?.changeKind === undefined ? undefined : kindBoundary(ws, wt, main, subject, change.changeKind, base, head);
+  if (kind !== undefined) return kind;
   // reason: a change on a line stays within the line's paths, judged again on the rebased tree (BR-2716, D-207)
-  return lineRefusal(ws.primary, wt, ws.mainline ?? main, subject, doc.line, base, head);
+  const bounds = change?.line === undefined ? undefined : lineRefusal(ws.primary, wt, ws.mainline ?? main, subject, change.line, base, head);
+  if (bounds !== undefined) return bounds;
+  // reason: and every landing, chores too, keeps to the documents its target owns, judged again after the rebase (BR-2722)
+  return ownedDocsRefusal(ws.primary, wt, ws.mainline ?? main, subject, change?.line, base, head);
 }
 
 /** Whether main's `kinds` differ between two commits; an error when either cannot be read (BR-2698). */
