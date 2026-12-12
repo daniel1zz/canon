@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readConfig } from "../../invocation/config.ts";
 import { land } from "./land.ts";
-import { FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
+import { FAST, lessonsRefuse, project, quiet, sh, startNew, ws } from "../testkit.ts";
 import { spawnGit } from "../../kernel/git-launch.ts";
 
 // reason: the landing cases make worktrees and land; a loaded machine takes longer than bun's 5 s default
@@ -144,6 +144,7 @@ describe("a change's kind at landing", () => {
 
   test("BR-2698: with --finish an unfilled ## 教训 and an out-of-bounds path are refused once, naming both (BR-2634)", async () => {
     const c = kindChange("  art: {paths: [art/]}\n", "art", { "src/a.ts": "a\n" });
+    lessonsRefuse(c.root);
     writeFileSync(c.file, readFileSync(c.file, "utf8").replace(/\n## 教训[\s\S]*$/, "\n"));
     sh(c.worktree, "commit", "-qam", "no lessons");
     const r = await land(ws(c.worktree), { ...FAST, finish: true }, quiet);

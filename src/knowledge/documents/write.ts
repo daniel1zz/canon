@@ -6,6 +6,7 @@ import { parseDocFile, renderDocFile } from "./docfile.ts";
 import { slugify, type Corpus, type Doc } from "./model.ts";
 import { CANON_DIR } from "./read.ts";
 import { domainReadme, templateFor } from "./templates.ts";
+import { CONFIGURABLE_CHECKS, type CheckAction } from "../check/policy.ts";
 import { RESERVED_FIELDS, typeNamed } from "./types.ts";
 import { shapeText } from "./fields.ts";
 import { statedProblem, valueOf } from "./stated.ts";
@@ -52,7 +53,7 @@ export function highestNumber(corpus: Corpus, prefix: string): number {
  * Creates a document of any type the corpus knows: allocates its id, lays out the file, writes the default
  * status, the declared extra fields (empty, to be filled: BR-2054) and the template body.
  */
-export function createDoc(root: string, corpus: Corpus, db: CoordDb, actor: string, input: NewDoc, templates: Readonly<Record<string, string>> = {}): Result<Doc["path"]> {
+export function createDoc(root: string, corpus: Corpus, db: CoordDb, actor: string, input: NewDoc, templates: Readonly<Record<string, string>> = {}, lessons: CheckAction = CONFIGURABLE_CHECKS.lessons): Result<Doc["path"]> {
   const title = input.title.trim();
   if (title === "") return err("invalid", "a title is required");
   const type = typeNamed(corpus.types, input.kind);
@@ -87,7 +88,7 @@ export function createDoc(root: string, corpus: Corpus, db: CoordDb, actor: stri
   const full = join(root, path);
   if (existsSync(full)) return err("conflict", `${path} already exists`);
   mkdirSync(dirname(full), { recursive: true });
-  writeFileSync(full, renderDocFile(meta, input.body ?? templateFor(type.name, templates, type.sections)));
+  writeFileSync(full, renderDocFile(meta, input.body ?? templateFor(type.name, templates, type.sections, lessons)));
   return ok(path);
 }
 

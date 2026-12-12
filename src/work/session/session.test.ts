@@ -10,7 +10,7 @@ import { writeSchemaFile } from "../../invocation/reference/reference.ts";
 import { land } from "../land/land.ts";
 import { addWorktree, git, listWorktreesLocked, withWorktreeLock } from "../../kernel/git.ts";
 
-import { hang, FAST, project, quiet, sh, startNew, ws } from "../testkit.ts";
+import { FAST, hang, lessonsRefuse, project, quiet, sh, startNew, ws } from "../testkit.ts";
 import { spawnGit } from "../../kernel/git-launch.ts";
 
 describe("work start", () => {
@@ -514,6 +514,7 @@ describe("same-file overlap", () => {
 
   test("BR-2062 BR-2161: a --finish landing refused for missing lessons prints no overlap notice", async () => {
     const root = project();
+    lessonsRefuse(root);
     const a = startNew(root, "A");
     const b = startNew(root, "B");
     commitFile(b.worktree, "shared.txt", "b\n");

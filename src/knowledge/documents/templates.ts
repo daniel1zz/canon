@@ -1,4 +1,5 @@
 import { withoutFences } from "./model.ts";
+import { CONFIGURABLE_CHECKS, type CheckAction } from "../check/policy.ts";
 
 /**
  * Built-in document templates. canon/ documents are written in Chinese (product.md, "语言"), so the
@@ -53,7 +54,7 @@ export function hasPlaceholderLine(markdown: string): boolean {
  * The initial body of a new document (BR-2037, BR-2055): the project's `canon/templates/<type>.md` when it
  * exists, otherwise the built-in template; a declared type without a template file starts empty.
  */
-export function templateFor(type: string, projectTemplates: Readonly<Record<string, string>> = {}, sections: readonly string[] = []): string {
+export function templateFor(type: string, projectTemplates: Readonly<Record<string, string>> = {}, sections: readonly string[] = [], lessons: CheckAction = CONFIGURABLE_CHECKS.lessons): string {
   const own = projectTemplates[type];
   if (own !== undefined) return own;
   switch (type) {
@@ -73,7 +74,8 @@ export function templateFor(type: string, projectTemplates: Readonly<Record<stri
     case "decision":
       return "## 背景\n\n<为什么需要做这个决定，有哪些事实和数据。>\n\n## 方案\n\n1. <[采用] 或 [否决]> <方案一>：<理由>\n   - 来源：<网址或仓库里的文件路径> “<原文摘录，至少 8 个字符>”\n2. <[采用] 或 [否决]> <方案二>：<理由>\n   - 来源：<网址或仓库里的文件路径> “<原文摘录，至少 8 个字符>”\n\n## 决定\n\n<决定了什么。具体行为写在规则里，这里只写规则编号，不重写它们的条件和结果。>\n\n## 后果\n\n<带来哪些变化、代价和后续工作。>\n";
     case "change":
-      return `## 为什么\n\n<要解决什么问题。>\n\n## 要改什么\n\n<具体改动，以及会新增或修改哪些规则。>\n\n## 陷阱和假设\n\n<新会话接手时最容易踩的坑，以及这个变更依赖的假设；没有就删掉这一节。>\n\n${LESSONS_SECTION}\n\n<每条一行：对流程或工具的认识 → 由哪条规则、检查或命令保证（编号），或“只靠文字：原因”，或“待负责人确认是否固化”。本变更为自己的功能或修复写的规则、测试和检查不是教训。没有就写“无”。>\n`;
+      // reason: with policies.checks.lessons off nothing asks for ## 教训, and its placeholder line would only be refused as unfilled (BR-2161, #399)
+      return `## 为什么\n\n<要解决什么问题。>\n\n## 要改什么\n\n<具体改动，以及会新增或修改哪些规则。>\n\n## 陷阱和假设\n\n<新会话接手时最容易踩的坑，以及这个变更依赖的假设；没有就删掉这一节。>\n${lessons === "off" ? "" : `\n${LESSONS_SECTION}\n\n<每条一行：对流程或工具的认识 → 由哪条规则、检查或命令保证（编号），或“只靠文字：原因”，或“待负责人确认是否固化”。本变更为自己的功能或修复写的规则、测试和检查不是教训。没有就写“无”。>\n`}`;
     case "release":
       return "## 目标\n\n<这个版本要达到什么结果，一两句话。>\n\n## 用户\n\n<谁用这个版本，用来做什么。>\n\n## 范围\n\n<这个版本交付什么；标着本版本的规则（release: 本编号）是它的行为部分，可以引用故事地图的行。>\n\n## 不做\n\n<这个版本明确不做什么；标着本版本的规则不许做这里排除的事。>\n\n## 成功标准\n\n<每条一个列表项，以编号开头：- S1 <能检验的结果>；验收方式等说明写在列表外。>\n\n## 故事地图切片\n\n<这个版本在故事地图上的那一片：线上方的行各变成一条标着本版本的规则。>\n";
     case "quality":

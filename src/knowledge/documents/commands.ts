@@ -58,7 +58,7 @@ function newDocCommand(kind: string, extra: Record<string, { type: "string"; des
           ...(typeof a["supersedes"] === "string" ? { supersedes: a["supersedes"] } : {}),
           ...(kind === "change" ? { rules: list(a["rules"]), ...(links ? { links } : {}) } : {}),
           fields: changeKind !== undefined ? { ...fields, kind: changeKind } : fields,
-        }, ws.config.templates),
+        }, ws.config.templates, ws.config.checkPolicy.lessons),
       );
       say(path);
       // reason: a new change is compared with the unfinished ones by title; a reminder only, after the file is made (BR-2656, D-171)

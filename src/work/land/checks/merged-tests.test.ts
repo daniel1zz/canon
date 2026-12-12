@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { project, sh, startNew, ws } from "../../testkit.ts";
+import { lessonsRefuse, project, sh, startNew, ws } from "../../testkit.ts";
 import { groupsOf, runLandingTests } from "./merged-tests.ts";
 
 // reason: these tests land changes through the spawned CLI, which waits out queue polls (C-111).
@@ -173,6 +173,7 @@ describe("the landing runs the related test files that have no report (BR-2542, 
 
   test("BR-2542 BR-2634: a --finish landing that BR-2634 refuses for lessons ends there; the related test file it would run is not run", async () => {
     const root = fixture(false);
+    lessonsRefuse(root);
     const a = await edit(root, "A", "# mark a", "end", false);
     const doc = join(a.worktree, "canon/changes", readdirSync(join(a.worktree, "canon/changes")).find((f) => f.startsWith(`${a.change}-`) || f === `${a.change}.md`)!);
     writeFileSync(doc, readFileSync(doc, "utf8").replace("## 教训\n\n无。\n", "## 教训\n\n<lessons>\n"));

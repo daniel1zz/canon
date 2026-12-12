@@ -1,5 +1,5 @@
 import { afterAll, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { openWorkspace, type Workspace } from "./workspace.ts";
@@ -262,4 +262,10 @@ export async function waitFor(what: string, ready: () => boolean, ms = 20_000): 
     if (Date.now() > end) throw new Error(`timed out after ${ms} ms waiting for ${what}`);
     await Bun.sleep(10);
   }
+}
+
+/** Main's policies.checks.lessons set to refuse, committed: for cases that test the refusal, which is off by default (BR-2161, BR-2641). */
+export function lessonsRefuse(root: string): void {
+  appendFileSync(join(root, "canon/config.yaml"), "policies:\n  checks:\n    lessons: refuse\n");
+  sh(root, "commit", "-qam", "lessons refuse");
 }

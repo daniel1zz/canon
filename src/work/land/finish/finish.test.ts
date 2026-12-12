@@ -8,7 +8,7 @@ import { readCorpus } from "../../../knowledge/documents/read.ts";
 import { land } from "../land.ts";
 import { reopen } from "./finish.ts";
 import { moveBranch } from "../../../kernel/git.ts";
-import { FAST, gapCommit, project, quiet, sh, startNew, waitFor, ws } from "../../testkit.ts";
+import { FAST, gapCommit, lessonsRefuse, project, quiet, sh, startNew, waitFor, ws } from "../../testkit.ts";
 
 // reason: these tests wait out real time on purpose (sleeps, leases, stale times) or drive a spawned `canon work land`;
 // under load that alone came within 0.4 s of the 5 s default (C-111), so they get room, not the rest of the file.
@@ -26,6 +26,7 @@ describe("lessons when a change closes", () => {
 
   test("BR-2161: --finish refuses an open change without a filled lessons section, before any close commit", async () => {
     const root = project();
+    lessonsRefuse(root);
     const s = startNew(root, "No lessons");
     setLessons(s.worktree, s.change, undefined);
     const out = await land(ws(s.worktree), { ...FAST, finish: true }, quiet);

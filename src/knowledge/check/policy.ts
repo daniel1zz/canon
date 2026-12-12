@@ -15,8 +15,11 @@ export const CONFIGURABLE_CHECKS = {
   "decision-rule-unlinked": "remind",
   "decision-revision-reason": "remind",
   "domain-no-decision": "remind",
-  // reason: a landing check, not canon check's: an unfilled ## 教训 when --finish closes a change (BR-2161); a duplicate one is always refused (BR-2596)
-  lessons: "refuse",
+  // reason: a landing check, not canon check's: an unfilled ## 教训 when --finish closes a change (BR-2161); a duplicate one is always refused (BR-2596).
+  // Off by default: the owner asked to drop process that does not keep main correct (#399)
+  lessons: "off",
+  // reason: a landing check, not canon check's: a decision's new sources fetched and matched against their quotes (BR-2111); a project may make it a note or turn it off (#399)
+  source: "refuse",
 } as const satisfies Readonly<Record<string, CheckAction>>;
 export type ConfigurableCheck = keyof typeof CONFIGURABLE_CHECKS;
 export type CheckPolicy = { readonly [K in ConfigurableCheck]: CheckAction };

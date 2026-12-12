@@ -290,7 +290,7 @@ function startWorkspace(ws: Workspace, input: { subject: string; branch: string;
 
   if (target !== undefined) {
     const corpus = readCorpus(path, ws.config.types, ws.config).corpus;
-    const made = createDoc(path, corpus, ws.db, ws.actor, { kind: "change", title: target.title, rules: target.rules ?? [], ...(target.links ? { links: target.links } : {}), ...(target.fields ? { fields: target.fields } : {}), id: changeId }, ws.config.templates);
+    const made = createDoc(path, corpus, ws.db, ws.actor, { kind: "change", title: target.title, rules: target.rules ?? [], ...(target.links ? { links: target.links } : {}), ...(target.fields ? { fields: target.fields } : {}), id: changeId }, ws.config.templates, ws.config.checkPolicy.lessons);
     const commit = (file: string): Result<unknown> => {
       const a = git(path, "add", file);
       return a.ok ? git(path, "commit", "-q", "-m", `canon: open ${changeId} ${target.title}`) : a;

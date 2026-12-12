@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { readCorpus } from "../documents/read.ts";
 import { CONFIGURABLE_CHECKS, check, checkNotes, type CheckPolicy } from "./check.ts";
 import { readConfig } from "../../invocation/config.ts";
-import { FAST, project, quiet, sh, startNew, ws } from "../../work/testkit.ts";
+import { FAST, lessonsRefuse, project, quiet, sh, startNew, ws } from "../../work/testkit.ts";
 import { land } from "../../work/land/land.ts";
 import { spawnGit } from "../../kernel/git-launch.ts";
 
@@ -101,9 +101,10 @@ test("BR-2641 BR-2161: with main's policies.checks.lessons set to remind, --fini
   const strict = project(); roots.push(strict);
   writeFileSync(join(strict, "canon/product.md"), "# Product\n\nShared work.\n");
   sh(strict, "add", "-A"); sh(strict, "commit", "-qm", "product");
+  lessonsRefuse(strict);
   const t = startNew(strict, "Relax lessons", "agent:s1");
   dropLessons(t.worktree);
-  appendFileSync(join(t.worktree, "canon/config.yaml"), "policies:\n  checks:\n    lessons: \"off\"\n");
+  writeFileSync(join(t.worktree, "canon/config.yaml"), readFileSync(join(t.worktree, "canon/config.yaml"), "utf8").replace("lessons: refuse", 'lessons: "off"'));
   sh(t.worktree, "add", "-A"); sh(t.worktree, "commit", "-qm", "off for me");
   expect(await land(ws(t.worktree, "agent:s1"), { ...FAST, finish: true }, quiet)).toMatchObject({ kind: "refused", reason: "lessons" });
 });

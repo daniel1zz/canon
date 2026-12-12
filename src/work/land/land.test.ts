@@ -310,6 +310,36 @@ describe("work land", () => {
     }
   });
 
+  test("BR-2111 BR-2641: with main's policies.checks.source remind a quote that does not hold is a note and lands; with off no page is fetched", async () => {
+    for (const action of ["remind", "off"] as const) {
+      const root = project();
+      writeFileSync(join(root, "canon/config.yaml"), `${readFileSync(join(root, "canon/config.yaml"), "utf8")}policies:\n  checks:\n    source: ${action}\n`);
+      sh(root, "commit", "-qam", `source ${action}`);
+      const s = startNew(root, `Source ${action}`);
+      mkdirSync(join(s.worktree, "canon/decisions"), { recursive: true });
+      writeFileSync(
+        join(s.worktree, "canon/decisions/D-1.md"),
+        `---\nid: D-1\ntitle: Pick\nstatus: accepted\namends: \"none: t\"\n---\n## 背景\n\nB.\n\n## 方案\n\n1. A：采用。\n   - 来源：https://ok.example/a “refunds are allowed within 60 days”\n2. B：否决。\n\n## 决定\n\nA.\n\n## 后果\n\nC.\n`,
+      );
+      sh(s.worktree, "add", "-A");
+      sh(s.worktree, "commit", "-qm", "decision");
+      const fetched: string[] = [];
+      const fetcher = async (url: string) => (fetched.push(url), { status: 200, text: "<p>refunds are allowed within 30 days</p>" });
+      const said: string[] = [];
+      expect((await land(ws(s.worktree), { ...FAST, fetcher }, (l) => said.push(l))).kind).toBe("landed");
+      const notes = said.filter((l) => l.startsWith("note: decision sources do not hold"));
+      if (action === "remind") {
+        expect(fetched).toEqual(["https://ok.example/a"]);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toContain("does not contain “refunds are allowed within 60 days”");
+        expect(notes[0]).toContain("policies.checks.source is remind");
+      } else {
+        expect(fetched).toEqual([]);
+        expect(notes).toEqual([]);
+      }
+    }
+  });
+
   test("BR-2111: a source already on main is not fetched again, and editing an old decision needs no new source", async () => {
     // sources are checked after canon check and before main moves; the rule review is no longer a landing step (BR-2014)
     const root = project();

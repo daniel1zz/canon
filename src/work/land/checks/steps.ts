@@ -151,8 +151,15 @@ export async function verifyChange(ws: Workspace, opts: LandOptions, say: Say, v
   if (scope.linksOnly.length > 0) say(`review: ${scope.linksOnly.length} file(s) only re-recorded references, not reviewed`);
   if (scope.sourcesOnly.length > 0) say(`review: ${scope.sourcesOnly.length} decision(s) only changed their 来源 lines, which the landing checks; not reviewed`);
   // Sources new to main are checked once, here, on the tree that becomes main (BR-2111).
-  const sourceFailures = await checkSources(wt, base.value, entries, read.corpus.docs, opts.fetcher ?? httpFetch, say, (decision, source) => ws.db.event(ws.actor, "source.unverified", v.subject, { decision, source }));
-  if (sourceFailures.length > 0) return refuse("source", `decision sources do not hold:\n${sourceFailures.map((f) => `  - ${f}`).join("\n")}`);
+  // reason: whether sources are checked, and whether a quote that does not hold refuses, is main's policies.checks.source, never the change's own (BR-2111, BR-2641)
+  const sourcePolicy = checkPolicyOf(configAt(ws, v.main), wt);
+  if (!sourcePolicy.ok) return refuse("environment", `canon/config.yaml on main: ${sourcePolicy.error.message}`);
+  if (sourcePolicy.value.source !== "off") {
+    const sourceFailures = await checkSources(wt, base.value, entries, read.corpus.docs, opts.fetcher ?? httpFetch, say, (decision, source) => ws.db.event(ws.actor, "source.unverified", v.subject, { decision, source }));
+    const message = `decision sources do not hold:\n${sourceFailures.map((f) => `  - ${f}`).join("\n")}`;
+    if (sourceFailures.length > 0 && sourcePolicy.value.source === "refuse") return refuse("source", message);
+    if (sourceFailures.length > 0) say(`note: ${message}\n(policies.checks.source is remind, so the landing goes on)`);
+  }
   // reason: how a landing is reviewed (the command, its limit, the standing instruction list) comes from main's already-landed
   // config, never from the change's own tree: a change that swaps the reviewer would otherwise review itself (BR-2074, #115)
   const trusted = reviewSettingsOn(wt, v.main);

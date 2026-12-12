@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FAST, project, quiet, sh, startNew, waitFor, ws } from "../../testkit.ts";
 import { land } from "../land.ts";
+import { start } from "../../session/session.ts";
 
 // reason: each case lands; a loaded machine took longer than bun's 5 s default
 setDefaultTimeout(60_000);
@@ -11,9 +12,16 @@ setDefaultTimeout(60_000);
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) { rmSync(root, { recursive: true, force: true }); rmSync(`${root}.worktrees`, { recursive: true, force: true }); } });
 
-/** A change agent:s1 holds, whose file gets `front` in its front matter and `body` in place of its sections, committed with one more file. */
-function change(front: string, body: string | null, extra: Record<string, string> = {}) {
+/**
+ * A change agent:s1 holds, whose file gets `front` in its front matter and `body` in place of its sections, committed with one more file.
+ * Main's policies.checks.lessons is `lessons` (refuse, which these cases test), or canon's default when null.
+ */
+function change(front: string, body: string | null, extra: Record<string, string> = {}, lessons: string | null = "refuse") {
   const root = project(); roots.push(root);
+  if (lessons !== null) {
+    writeFileSync(join(root, "canon/config.yaml"), `${readFileSync(join(root, "canon/config.yaml"), "utf8")}policies:\n  checks:\n    lessons: ${lessons}\n`);
+    sh(root, "commit", "-qam", `lessons ${lessons}`);
+  }
   const s = startNew(root, "Preflight", "agent:s1");
   const dir = join(s.worktree, "canon/changes");
   const path = join(dir, readdirSync(dir).find((p) => p.startsWith(`${s.change}-`) || p === `${s.change}.md`)!);
@@ -43,6 +51,20 @@ test("BR-2634: --finish with no lessons and no owner approval is refused once, n
   expect(ws(c.root).db.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'land.enqueue'").get()!.n).toBe(0);
 });
 
+test("BR-2161 BR-2641: by default lessons is off: --finish closes a change with no ## 教训, and a new change's template has none; with refuse on main it has one", async () => {
+  const c = change('owner_gate: "none: test"\n', SECTIONS, {}, null);
+  expect(await land(ws(c.worktree, "agent:s1"), { ...FAST, finish: true }, quiet)).toMatchObject({ kind: "landed" });
+  const template = (root: string) => {
+    // reason: the real start, not startNew, which writes its own body over the template
+    const r = start(ws(root, "agent:s2"), { title: "Template", fields: { owner_gate: "none: test", advances: "none: test" } }, quiet);
+    if (!r.ok) throw new Error(r.error.message);
+    const dir = join(r.value.worktree, "canon/changes");
+    return readFileSync(join(dir, readdirSync(dir).find((p) => p.startsWith(`${r.value.change}-`) || p === `${r.value.change}.md`)!), "utf8");
+  };
+  expect(template(c.root)).not.toContain("## 教训");
+  expect(template(change('owner_gate: "none: test"\n', SECTIONS).root)).toContain("## 教训");
+});
+
 test("BR-2634: with other refusals, what canon check finds on the branch before the rebase is added as a note", async () => {
   const c = change('owner_gate: "设计稿"\n', `${SECTIONS}\nSee [the missing one](../nowhere/N-999.md).\n`);
   const r = await land(ws(c.worktree, "agent:s1"), { ...FAST, finish: true }, quiet);
@@ -69,7 +91,7 @@ test("BR-2161: a waiting close with no lessons is refused if main tightens its p
   const c = change('owner_gate: "none: test"\n', SECTIONS);
   const cfg = join(c.root, "canon/config.yaml");
   const initial = readFileSync(cfg, "utf8");
-  writeFileSync(cfg, initial + "\npolicies:\n  checks:\n    lessons: remind\n");
+  writeFileSync(cfg, initial.replace("lessons: refuse", "lessons: remind"));
   sh(c.root, "commit", "-qam", "allow reminders");
   const other = ws(c.root, "agent:b");
   const ahead = enqueue(other.db, "/elsewhere", "C-99", "agent:b");
