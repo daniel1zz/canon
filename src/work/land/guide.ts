@@ -14,5 +14,7 @@ Changes start and land by tier, P0 first: canon priority set <C-n> <P1-P3> --rea
 
 With land_batch_max: agent, changes are tested together only as the main session groups them: canon work batch <C-n> <C-m>… (the agenda's batch item lists the queued changes in no group and the files they share); --clear takes them out; a change in no group lands alone. Workers group none.
 
-After it lands, the project's post-land commands run in the background: canon work after-land --wait <C-n> (your change: another landing may come after yours) waits for them and the rule review, prints each exit code and their review lines; use it instead of reading or polling the log.` },
+After it lands, the project's post-land commands run in the background: canon work after-land --wait <C-n> (your change: another landing may come after yours) waits for them and the rule review, prints each exit code and their review lines; use it instead of reading or polling the log.
+
+A change on a line (work start --line <name>, D-207) lands onto the line's branch in its own queue; the whole line goes into main only with canon line land <name>, after the owner approves the question it prints.` },
 ];
