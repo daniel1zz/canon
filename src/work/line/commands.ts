@@ -1,6 +1,7 @@
 import { defineCommand } from "citty";
 import { entry, EXIT, fail, json, say, workspace, type DomainCommands } from "../../invocation/command.ts";
 import { declaredLine, syncLine } from "./sync.ts";
+import { landLine } from "./land-line.ts";
 import { git } from "../../kernel/git.ts";
 import type { Workspace } from "../workspace.ts";
 import type { Line } from "./config.ts";
@@ -73,7 +74,23 @@ const sync = defineCommand({
   },
 });
 
+/** `canon line land` (BR-2721). */
+const landCmd = defineCommand({
+  meta: { description: "Land a whole line into main (D-207) once the owner approved it (canon human ask \"approve line-<name>: land line <name> into main?\"): in main's queue, sync main into the line, check that the line changes only its paths and canon's documents, and fast-forward main to the line's tip" },
+  args: { line: { type: "positional", required: true, description: "The line's name, as main's canon/config.yaml declares it" } },
+  async run({ args }) {
+    const ws = workspace();
+    const found = declaredLine(ws, String(args.line));
+    if ("message" in found) fail({ code: "not_found", message: found.message });
+    const out = await landLine(ws, found.main, found.line, say);
+    if (out.kind === "landed") return say(`line ${found.line.name} landed: ${found.main} moved ${out.from.slice(0, 9)} → ${out.to.slice(0, 9)}; ${found.line.branch} goes on from there`);
+    if (out.kind === "nothing") return say(`line ${found.line.name} has nothing ${found.main} lacks; ${found.main} stays at ${out.to.slice(0, 9)}`);
+    console.error(`canon: ${out.message}`);
+    process.exit(EXIT.refused);
+  },
+});
+
 export const lineCommands: DomainCommands = {
   groups: [{ name: "line", rank: 130, meta: { description: "Lines: long-lived branches other than main that own a set of paths (D-207)" } }],
-  commands: [entry("list", 10, list, "line"), entry("sync", 20, sync, "line")],
+  commands: [entry("list", 10, list, "line"), entry("sync", 20, sync, "line"), entry("land", 30, landCmd, "line")],
 };

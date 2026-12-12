@@ -22,7 +22,26 @@ export type SyncOutcome =
 
 /** How long a sync waits for its line's turn before giving up (BR-2720). */
 const TURN_WAIT_MS = 2 * 60 * 60 * 1000;
-const POLL_MS = 1000;
+export const POLL_MS = 1000;
+
+/**
+ * Waits for queue entry `entry`'s turn, beating its heartbeat (BR-2718): undefined once it has the turn, the reason when
+ * the entry was lost or `queue` did not give the turn within two hours (the entry is then given up).
+ */
+export async function waitForTurn(ws: Workspace, entry: number, queue: string): Promise<string | undefined> {
+  const deadline = Date.now() + TURN_WAIT_MS;
+  for (;;) {
+    const t = tryTurn(ws.db, entry, ws.config.landerStaleMs);
+    if (t.lost !== undefined) return `the queue entry is no longer active (${t.lost})`;
+    if (t.mine) return undefined;
+    if (Date.now() > deadline) {
+      finishEntry(ws.db, entry, "failed", "timeout");
+      return `${queue} did not give the turn within two hours`;
+    }
+    heartbeat(ws.db, entry);
+    await Bun.sleep(POLL_MS);
+  }
+}
 
 /** The worktree a sync of `line` merges in, beside canon's other worktrees; kept while a conflict or failure waits (BR-2720). */
 export const syncDir = (ws: Workspace, line: Line): string => `${ws.primary}.worktrees/sync-${line.name}`;
@@ -64,20 +83,9 @@ export async function syncLine(ws: Workspace, main: string, line: Line, say: Say
     if (git(ws.primary, "merge-base", "--is-ancestor", mainTip, lineTip).ok) return { kind: "up-to-date" };
   } else if (!existsSync(dir)) return { kind: "error", message: `no sync of line ${line.name} waits to be continued (${dir} does not exist)` };
 
-  const me = selfProcess();
-  const entry = enter(ws.db, dir, null, ws.actor, me, false, undefined, line.branch).id;
-  const deadline = Date.now() + TURN_WAIT_MS;
-  for (;;) {
-    const t = tryTurn(ws.db, entry, ws.config.landerStaleMs);
-    if (t.lost !== undefined) return { kind: "error", message: `the sync's queue entry is no longer active (${t.lost})` };
-    if (t.mine) break;
-    if (Date.now() > deadline) {
-      finishEntry(ws.db, entry, "failed", "timeout");
-      return { kind: "error", message: `line ${line.name}'s queue did not give the sync its turn within two hours` };
-    }
-    heartbeat(ws.db, entry);
-    await Bun.sleep(POLL_MS);
-  }
+  const entry = enter(ws.db, dir, null, ws.actor, selfProcess(), false, undefined, line.branch).id;
+  const turn = await waitForTurn(ws, entry, `line ${line.name}'s queue`);
+  if (turn !== undefined) return { kind: "error", message: turn };
   const keep = setInterval(() => heartbeat(ws.db, entry), POLL_MS * 5);
   try {
     const from = rev(ws.primary, ref)!;
