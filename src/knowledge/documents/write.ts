@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { parse } from "yaml";
+import { git } from "../../kernel/git.ts";
 import type { CoordDb } from "../../work/db.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { parseDocFile, renderDocFile } from "./docfile.ts";
@@ -50,6 +52,34 @@ export function highestNumber(corpus: Corpus, prefix: string): number {
 }
 
 /**
+ * The highest `prefix` number any document on a declared line's branch uses (BR-2717, D-207), 0 when there is none: a
+ * line's documents are not in this checkout, and the allocation counter alone would hand their numbers out again if the
+ * coordination database were lost. The lines are this checkout's canon/config.yaml `lines` (`branch`, else `line/<name>`).
+ */
+export function highestOnLines(root: string, prefix: string): number {
+  let raw: unknown;
+  try {
+    raw = (parse(readFileSync(join(root, "canon/config.yaml"), "utf8")) as Record<string, unknown> | null)?.["lines"];
+  } catch {
+    return 0;
+  }
+  if (!Array.isArray(raw)) return 0;
+  const id = new RegExp(`(?:^|/)${prefix}-(\\d+)(?:[-.]|$)`);
+  let max = 0;
+  for (const e of raw as Record<string, unknown>[]) {
+    const branch = typeof e?.["branch"] === "string" ? e["branch"] : typeof e?.["name"] === "string" ? `line/${e["name"]}` : undefined;
+    if (branch === undefined) continue;
+    const files = git(root, "ls-tree", "-r", "--name-only", `refs/heads/${branch}`, "--", `${CANON_DIR}/`);
+    if (!files.ok) continue;
+    for (const f of files.value.split("\n")) {
+      const m = f.match(id);
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+  }
+  return max;
+}
+
+/**
  * Creates a document of any type the corpus knows: allocates its id, lays out the file, writes the default
  * status, the declared extra fields (empty, to be filled: BR-2054) and the template body.
  */
@@ -68,12 +98,12 @@ export function createDoc(root: string, corpus: Corpus, db: CoordDb, actor: stri
     if (!corpus.domains.some((d) => d.name === input.domain)) {
       return err("not_found", `domain ${input.domain} does not exist; create it with \`canon rule domain ${input.domain}\``);
     }
-    const id = db.allocate(prefix, highestNumber(corpus, prefix), actor);
+    const id = db.allocate(prefix, Math.max(highestNumber(corpus, prefix), highestOnLines(root, prefix)), actor);
     path = join(CANON_DIR, type.dir, input.domain, `${id}.md`);
     meta = { id, title, status: type.defaultStatus, untested: input.untested, ...extra };
   } else {
     if (input.id !== undefined && !input.id.startsWith(`${prefix}-`)) return err("invalid", `${input.id} is not a ${type.name} id`);
-    const id = input.id ?? db.allocate(prefix, highestNumber(corpus, prefix), actor);
+    const id = input.id ?? db.allocate(prefix, Math.max(highestNumber(corpus, prefix), highestOnLines(root, prefix)), actor);
     const slug = slugify(title);
     path = join(CANON_DIR, type.dir, slug ? `${id}-${slug}.md` : `${id}.md`);
     meta =

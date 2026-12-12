@@ -1,5 +1,6 @@
 import { defineCommand } from "citty";
-import { corpusOf, entry, fail, json, say, workspace, type DomainCommands } from "../../invocation/command.ts";
+import { docOnLines } from "../../work/line/target.ts";
+import { corpusOf, entry, fail, json, must, say, workspace, type DomainCommands } from "../../invocation/command.ts";
 import { err, type CanonError } from "../../kernel/result.ts";
 import { openNotes, renderNote } from "../review/notes.ts";
 import { FINDINGS_HINT, openFindings, renderFinding } from "../review/findings/findings.ts";
@@ -20,7 +21,14 @@ const show = defineCommand({
     const ws = workspace();
     const { corpus } = corpusOf(ws);
     const doc = findDoc(corpus, args.id);
-    if (!doc) fail({ code: "not_found", message: `${args.id} does not exist` });
+    if (!doc) {
+      // reason: a document only a line's branch has is shown from there, marked with its line (BR-2717, D-207)
+      const elsewhere = must(docOnLines(ws.primary, ws.mainline ?? ws.config.main, ws.config.main, String(args.id)));
+      if (!elsewhere) fail({ code: "not_found", message: `${args.id} does not exist` });
+      if (args.json) return json({ id: String(args.id).toUpperCase(), path: elsewhere.path, line: elsewhere.line.name, raw: elsewhere.text });
+      process.stdout.write(`${elsewhere.path}  (line ${elsewhere.line.name})\n\n${elsewhere.text}`);
+      return;
+    }
     if (args.json) {
       // reason: `--json` is a machine shape: the raw front matter and body stay, so a reader sees the file as written (BR-2550)
       json({ id: doc.id, type: typeNameOf(doc), path: doc.path, front: frontMatterText(ws.root, doc), body: doc.body, items: itemsJson(doc, corpus.types) });

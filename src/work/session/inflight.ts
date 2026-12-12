@@ -1,4 +1,5 @@
 import { git } from "../../kernel/git.ts";
+import { linesAt } from "../line/target.ts";
 import { ok, type Result } from "../../kernel/result.ts";
 import { backlogAt, inBacklogOrder, type BacklogEntry } from "../../knowledge/documents/backlog.ts";
 import { parseDocFile } from "../../knowledge/documents/docfile.ts";
@@ -27,6 +28,8 @@ export interface ListedChange {
   readonly claimed: boolean;
   /** For an open change, its dependencies not satisfied on main's latest commit (BR-2564); empty otherwise. */
   readonly waiting: readonly Waiting[];
+  /** The line whose branch its file was read from, when neither main nor a change branch has it (BR-2717, D-207). */
+  readonly onLine?: string;
 }
 
 /** What the listing found: the changes, and the branch files it could not read, each said on its own (BR-2292). */
@@ -70,6 +73,29 @@ export function listedChanges(ws: Workspace, corpus: Corpus, backlog: readonly B
     // reason: every branch counts, with the file or without, as `canon work start` counts them (BR-2293, BR-2107)
     if (change) found.set(id, { change, onBranch: refs.map((r) => r.branch) });
   }
+  // reason: a change landed on a line has its file only on the line's branch once its change branch is gone; main's view
+  // reads each line's branch for the ids nothing else has (BR-2717, D-207)
+  const onLine = new Map<string, string>();
+  const lines = linesAt(ws.primary, ws.mainline ?? ws.config.main);
+  if (!lines.ok) return lines;
+  for (const line of lines.value) {
+    if (line.branch === ws.config.main) continue;
+    const commit = git(ws.primary, "rev-parse", "--verify", "-q", `refs/heads/${line.branch}^{commit}`);
+    if (!commit.ok) continue;
+    const ids = changeIdsAt(ws, commit.value);
+    if (!ids.ok) return ids;
+    for (const id of ids.value) {
+      if (known.has(id) || found.has(id)) continue;
+      const read = changeOnBranch(ws, id, { branch: line.branch, commit: commit.value });
+      if (!read.ok) return read;
+      if (!read.value) continue;
+      if ("unreadable" in read.value) unreadable.push(read.value.unreadable);
+      else {
+        found.set(id, { change: read.value.change, onBranch: [] });
+        onLine.set(id, line.name);
+      }
+    }
+  }
   const offMain = (c: Change) => found.has(c.id) && c.status === "done";
   const all = [...local, ...[...found.values()].map((f) => f.change)].filter((c) => keep(c) || offMain(c));
   const hs = new Map(handoffs(ws.db).map((h) => [h.subject, h]));
@@ -86,6 +112,7 @@ export function listedChanges(ws: Workspace, corpus: Corpus, backlog: readonly B
       handoff: hs.get(change.id),
       claimed: held.has(change.id),
       waiting: change.status === "open" ? waitingFor(change, landed, elsewhere, criteria) : [],
+      ...(onLine.has(change.id) ? { onLine: onLine.get(change.id)! } : {}),
     })),
     unreadable,
     branches: branches.value,

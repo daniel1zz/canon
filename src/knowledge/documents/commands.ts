@@ -104,7 +104,8 @@ function listCommand(kind: Kind, describe: string) {
         // reason: every change's state comes from the one place that computes it (BR-2571, BR-2572, D-151)
         const { states: every, unreadable } = must(changeStates(ws, { corpus, backlog: readBacklog(ws.root, ws.config.types) }));
         // reason: --all adds the changes only the coordination data has, a branch-only change dropped since among them (BR-2572)
-        const listed = every.filter((s) => (s.change ? live(s.change) || (s.onBranch.length > 0 && s.change.status === "done") : Boolean(args.all)));
+        // reason: a change landed on a line and not on main yet is still unfinished work from main's view (BR-2717, D-207)
+        const listed = every.filter((s) => (s.change ? live(s.change) || (s.onBranch.length > 0 && s.change.status === "done") || s.onLine !== undefined : Boolean(args.all)));
         if (args.json) {
           json(listed.map((s) => {
             const { body: _b, ...r } = s.change ?? { id: s.id, title: null, status: null, body: "" };
@@ -112,6 +113,7 @@ function listCommand(kind: Kind, describe: string) {
             return {
               ...r,
               on_branch: s.onBranch,
+              on_line: s.onLine ?? null,
               handoff: handoff ? { next: handoff.next, reason: handoff.reason ?? "unrecorded", on: handoff.on, actor: handoff.actor, updated_at: handoff.updated_at } : null,
               claimed: s.flags.claimed,
               waiting_for: waitingJson(s.waiting),

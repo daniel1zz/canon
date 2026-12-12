@@ -1,4 +1,5 @@
 import { isWorker } from "../delegation/worker.ts";
+import { docOnLines } from "../line/target.ts";
 import { effectiveAgentSession } from "../agent-session.ts";
 import { agentSession, readRuntime } from "../../kernel/agent.ts";
 import { codexHookStatus } from "../../install/codex.ts";
@@ -26,7 +27,11 @@ export function namedChange(ws: Workspace, name: string): Result<string> {
   const off = changeOffMain(ws, name.toUpperCase());
   if (!off.ok) return off;
   if (off.value) return ok(off.value.doc.id);
-  return err("not_found", `${name} is not a change on ${ws.config.main} or on a change/${name.toUpperCase()} branch; the question was not recorded`);
+  // reason: a change landed on a line has its file on the line's branch only (BR-2717, D-207)
+  const onLine = docOnLines(ws.primary, ws.mainline ?? ws.config.main, ws.config.main, name);
+  if (!onLine.ok) return onLine;
+  if (onLine.value && onLine.value.path.startsWith("canon/changes/")) return ok(name.toUpperCase());
+  return err("not_found", `${name} is not a change on ${ws.config.main}, on a change/${name.toUpperCase()} branch or on a line's branch; the question was not recorded`);
 }
 
 /** The owner_gate of change `id`: its change branch's copy when it has one (what land --finish reads), else main's. */

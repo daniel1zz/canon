@@ -29,6 +29,7 @@ import type { Workspace } from "../../work/workspace.ts";
 export const STATES = [
   "landed",
   "dropped",
+  "on-line",
   "missing",
   "awaiting-close",
   "in-queue",
@@ -62,6 +63,8 @@ export interface ChangeState {
   readonly change: Change | undefined;
   /** The branches its file was read from because the listed corpus lacks it (BR-2291). */
   readonly onBranch: readonly string[];
+  /** The line it landed on when it is on that line's branch and not on main (BR-2717). */
+  readonly onLine?: string;
   readonly state: StateName;
   readonly flags: Flags;
   readonly handoff: Handoff | undefined;
@@ -109,7 +112,7 @@ export interface StatesOptions {
   readonly delegatable?: boolean;
 }
 
-const CLOSED: ReadonlySet<StateName> = new Set(["landed", "dropped"]);
+const CLOSED: ReadonlySet<StateName> = new Set(["landed", "dropped", "on-line"]);
 /** Whether the state is closed: the change will not be worked on again (BR-2571). */
 export const isClosed = (s: Pick<ChangeState, "state">): boolean => CLOSED.has(s.state);
 
@@ -245,6 +248,8 @@ function stateOf(ws: Workspace, l: ListedChange, main: Change | undefined, branc
     ok({ ...base, state, stalled: CLOSED.has(state) ? undefined : f.stalls.get(id), landRefusedAt: undefined, notDelegatable: [], ...extra });
   if (main?.status === "done") return done("landed");
   if (main?.status === "dropped") return done("dropped");
+  // reason: landed on its line, not yet on main: its work is done until the line lands on main (BR-2717, D-207)
+  if (!main && l.onLine !== undefined && l.change.status === "done") return done("on-line", { onLine: l.onLine });
   // reason: a file this checkout has counts as a file; only a change no file has anywhere is dropped or missing (BR-2571)
   if (!main && branches.length === 0 && l.onBranch.length === 0 && f.dropDone.has(id)) return done("dropped");
   if (main?.status === "open" && branches.length === 0 && !f.claimed.has(id) && f.everClaimed.has(id) && main.rules.length > 0 && main.rules.every((r) => { const d = mainDocs.get(r); return d?.kind === "rule" && d.status === "active"; })) return done("awaiting-close");
@@ -359,6 +364,7 @@ export function marksOf(s: ChangeState, full: boolean): string[] {
   if (s.onBranch.length === 1) out.push(`on branch ${s.onBranch[0]}`);
   if (s.onBranch.length > 1) out.push(`ambiguous: ${s.onBranch.join(", ")}`);
   if (s.flags.closed_on_branch) out.push("closed on branch, not landed");
+  if (s.onLine !== undefined) out.push(`landed on line ${s.onLine}, not on main yet`);
   if (s.handoff) out.push(full ? `handoff: ${firstLine(s.handoff.next)}` : "handoff");
   if (s.flags.claimed) out.push("claimed");
   const waiting = waitingMark(s.waiting);

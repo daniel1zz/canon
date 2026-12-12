@@ -62,3 +62,28 @@ export function lineRefusal(root: string, wt: string, mainline: string, subject:
   if (out.length === 0) return undefined;
   return [`${subject} lands on line ${name} (paths: ${line.paths.join(", ")}), but it changes ${out.length} path(s) outside them (BR-2716); move that work to a change on ${mainline}, which reaches the line when main is synced into it:`, ...out.map((p) => `  ${p}`)].join("\n");
 }
+
+/**
+ * The document `id` as a declared line's branch has it, for a view from main or another line (BR-2717, D-207): the first
+ * line (in declaration order) whose branch has a file of that id under canon/, with its path and text; undefined when
+ * none has. A line whose branch is `current` (the branch this worktree treats as main) is not looked at again.
+ */
+export function docOnLines(root: string, mainline: string, current: string, id: string): Result<{ readonly line: Line; readonly path: string; readonly text: string } | undefined> {
+  const lines = linesAt(root, mainline);
+  if (!lines.ok) return lines;
+  const upper = id.toUpperCase();
+  const file = new RegExp(`(?:^|/)${upper.replace(/[^A-Z0-9-]/g, "")}(?:-[a-z0-9-]+)?\\.md$`);
+  for (const line of lines.value) {
+    if (line.branch === current) continue;
+    const ref = `refs/heads/${line.branch}`;
+    if (!git(root, "rev-parse", "--verify", "-q", `${ref}^{commit}`).ok) continue;
+    const files = git(root, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", ref, "--", "canon/");
+    if (!files.ok) return files;
+    const path = files.value.split("\n").find((p) => file.test(p));
+    if (path === undefined) continue;
+    const text = git(root, "show", `${ref}:${path}`);
+    if (!text.ok) return text;
+    return { ok: true, value: { line, path, text: text.value } };
+  }
+  return { ok: true, value: undefined };
+}
