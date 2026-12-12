@@ -387,7 +387,7 @@ test("BR-2528: watch starts with watch from and the agenda summary, then prints 
   expect(out).toContainEqual(expect.stringMatching(/^#\d+ land\.ok C-7 agent:other → canon work after-land --wait C-7$/));
   expect(out.some((l) => l.includes(" search "))).toBe(false);
   expect(out.at(-1)).toBe(`- finding:${f}`);
-  // three hours and more of an open item: nothing said about it between the summary and its end (BR-2528, D-151)
+  // 200 recomputes keep the finding open for three hours and more: nothing is said about it between the summary and its end (BR-2528, D-151)
   expect(out.filter((l) => l.includes(`finding:${f}`))).toHaveLength(2);
   expect(out.some((l) => l.startsWith("still "))).toBe(false);
 });
