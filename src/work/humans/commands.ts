@@ -13,7 +13,7 @@ import type { Workspace } from "../workspace.ts";
 import { hookStatus } from "../../install/hook.ts";
 import { approvalOf, askLine, askedGate } from "../land/owner-gate.ts";
 import { owner } from "./inbox-commands.ts";
-import { answer, answeredBy, ask, isFreeAnswer, parseAsked, provisional, questions, recordActor, recordAsked, refuseRecord, withdraw, witnessMark } from "./questions.ts";
+import { answer, answeredBy, ask, askOptions, isFreeAnswer, parseAsked, provisional, questions, recordActor, recordAsked, refuseRecord, withdraw, witnessMark } from "./questions.ts";
 
 /**
  * The change `--change` names, as its id: a change on main or on its own change branch, matched in any case as
@@ -63,13 +63,14 @@ const human = defineCommand({
   subCommands: {
     ask: defineCommand({
       meta: { description: "Ask the human; work that does not depend on the answer continues" },
-      args: { question: { type: "positional", required: true }, option: { type: "string", description: "Comma-separated options" }, multi: { type: "boolean", description: "The human may pick several of the options (needs --option)" }, change: { type: "string" } },
+      args: { question: { type: "positional", required: true }, option: { type: "string", description: "Comma-separated options; write \\, for a comma inside an option" }, multi: { type: "boolean", description: "The human may pick several of the options (needs --option)" }, change: { type: "string" } },
       run({ args }) {
         const ws = workspace();
         // reason: without --change the question goes to the change this worktree belongs to, even when its claim
         // expired: the worktree is still that change's (BR-2075)
         const subject = typeof args.change === "string" ? must(namedChange(ws, args.change)) : (claimOfWorktree(ws.db, ws.root)?.subject ?? null);
-        const options = list(args.option);
+        // reason: an option may hold a comma as the question tool allows, written \, (BR-2075, #401)
+        const options = askOptions(args.option);
         // reason: multi-select only means something for a question with options; usage error, nothing recorded (BR-2021, issue #130)
         if (args.multi && options.length === 0) fail({ code: "invalid", message: "--multi needs --option: only a question with options can be answered with several of them" });
         const id = ask(ws.db, ws.actor, subject, String(args.question), options, args.multi === true);

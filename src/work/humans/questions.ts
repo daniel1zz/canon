@@ -167,9 +167,9 @@ export function answer(db: CoordDb, id: number, text: string, by: string, relaye
     }
     if (quote && !by.startsWith("human:") && (q.answer === null || replaceable) && options.length > 0) {
       const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-      // reason: the question tool joins a multi-select answer's labels with ", " and a label cannot hold a comma (--option splits on it), so the parts are the named options (BR-2021, issue #130)
-      const parts = (t: string) => t.split(",").map((p) => p.trim());
-      const named = (t: string) => parts(t).map((p) => options.find((o) => same(o, p)));
+      // reason: the question tool joins a multi-select answer's labels with ", ", and a label may hold a comma itself
+      // (--option takes \, for one), so the parts are matched against the options, not split blindly (BR-2021, issues #130, #401)
+      const named = (t: string) => optionParts(options, t).map((p) => p.option);
       const bad = (hint: string) => err("refused", `question #${id} offers the options ${options.join(" | ")}: ${hint} (answer ${JSON.stringify(text)}, relayed ${JSON.stringify(quote)}); nothing recorded`);
       if (isFreeAnswer(options, quote)) {
         // reason: the human typed their own words instead of an option (the question tool's "Other"); the agent records them as said, never rewritten into an option (BR-2021)
@@ -182,7 +182,7 @@ export function answer(db: CoordDb, id: number, text: string, by: string, relaye
           return bad("the recorded answer must be one or more of the options, each once, separated by commas, and the human's words must name the same options");
         }
       } else if (!options.some((o) => same(o, quote)) || !same(text, quote)) {
-        const several = parts(quote).length > 1 && named(quote).every((o) => o !== undefined);
+        const several = named(quote).length > 1 && named(quote).every((o) => o !== undefined);
         return bad(several ? "the question was not asked with --multi, so it takes one option only" : "the recorded answer must be the option the human's words name, and the words must be that option");
       }
     }
@@ -208,9 +208,44 @@ export interface Answered {
   readonly replaced: { readonly answer: string; readonly relayed: string; readonly witness: string | null } | null;
 }
 
-/** The words hold a non-empty comma-separated part that names none of the options: the human answered in their own words (BR-2021). */
+/** The words hold a non-empty part that names none of the options: the human answered in their own words (BR-2021). */
 export function isFreeAnswer(options: readonly string[], words: string): boolean {
-  return words.split(",").map((p) => p.trim()).some((p) => p !== "" && !options.some((o) => o.trim().toLowerCase() === p.toLowerCase()));
+  return optionParts(options, words).some((p) => p.option === undefined && p.text !== "");
+}
+
+/**
+ * The words as the options they name, in order (BR-2021, #401): split on commas, where a run of consecutive parts that,
+ * joined back with their commas, is an option holding a comma counts as that one option (the longest run first). Each
+ * comparison ignores case and the spaces at the ends and around commas. A part naming no option, an empty one too,
+ * keeps its text with `option` undefined.
+ */
+export function optionParts(options: readonly string[], words: string): { readonly text: string; readonly option?: string }[] {
+  const norm = (s: string) => s.trim().toLowerCase().replace(/\s*,\s*/g, ",");
+  const pieces = words.split(",");
+  const out: { text: string; option?: string }[] = [];
+  for (let i = 0; i < pieces.length; ) {
+    let end = 0;
+    let option: string | undefined;
+    for (let j = pieces.length; j > i && option === undefined; j--) {
+      const run = norm(pieces.slice(i, j).join(","));
+      option = run === "" ? undefined : options.find((o) => norm(o) === run);
+      if (option !== undefined) end = j;
+    }
+    if (option !== undefined) {
+      out.push({ text: pieces.slice(i, end).join(",").trim(), option });
+      i = end;
+      continue;
+    }
+    out.push({ text: pieces[i]!.trim() });
+    i++;
+  }
+  return out;
+}
+
+/** `canon human ask --option` (BR-2075, #401): options separated by commas; `\,` is a comma inside an option. Blank options are left out. */
+export function askOptions(v: unknown): string[] {
+  if (typeof v !== "string") return [];
+  return v.split(/(?<!\\),/).map((o) => o.replace(/\\,/g, ",").trim()).filter(Boolean);
 }
 
 /** Who answered, in words: the human, or an agent relaying the human's own words. */

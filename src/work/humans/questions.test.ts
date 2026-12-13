@@ -135,6 +135,30 @@ describe("human questions", () => {
     expect(questions(d, "all").map((q) => q.answer).slice(0, 2)).toEqual(["A, 都不做", "B, A"]);
   });
 
+  test("BR-2075 BR-2021: an option holding a comma is asked with \\, and answered as one option, alone or among others; a single-select question still refuses two", () => {
+    const root = project();
+    const d = ws(root).db;
+    const asked = canon(root, "agent:x", false, "human", "ask", "How?", "--option", "Switch\\, default on (Recommended),Switch\\, default off, ,Only at decision accept");
+    expect(asked.code).toBe(0);
+    expect(questions(d, "all")[0]?.options).toEqual(["Switch, default on (Recommended)", "Switch, default off", "Only at decision accept"]);
+    const ok = canon(root, "agent:x", false, "human", "answer", "1", "Switch, default on (Recommended)", "--relayed", "Switch, default on (Recommended)");
+    expect([ok.code, questions(d, "all")[0]?.answer]).toEqual([0, "Switch, default on (Recommended)"]);
+    expect(canon(root, "agent:x", false, "human", "pending", "--all").out).not.toContain("[not one of the options]");
+    const options = ["Switch, default on (Recommended)", "Switch, default off", "Only at decision accept"];
+    const relay = (id: number, text: string, words: string) => {
+      const r = answer(d, id, text, "agent:x", words, false, NO_CTX);
+      return r.ok ? "ok" : r.error.message;
+    };
+    const multi = ask(d, "agent:x", null, "Which?", options, true);
+    expect(relay(multi, "Switch, default off, Switch, default on (Recommended)", "switch,default on (recommended), switch, default off")).toBe("ok");
+    const twice = ask(d, "agent:x", null, "Which twice?", options, true);
+    expect(relay(twice, "Switch, default off, Switch, default off", "Switch, default off, Switch, default off")).toContain("each once");
+    const single = ask(d, "agent:x", null, "One?", options);
+    expect(relay(single, "Switch, default off", "Switch, default on (Recommended), Switch, default off")).toContain("not asked with --multi");
+    expect(relay(single, "Switch, default", "Switch, default")).toBe("ok"); // not an option: the human's own words, recorded as said
+    expect(canon(root, "agent:x", false, "human", "pending", "--all").out).toContain("→ Switch, default (agent:x relaying the human: \"Switch, default\") [not one of the options]");
+  });
+
   test("BR-2021 BR-2276: a multi-select relay is checked against the question tool's record, which joins the labels with commas", () => {
     const d = db();
     const q = ask(d, "agent:a", null, "Which now?", ["A", "B"], true);
