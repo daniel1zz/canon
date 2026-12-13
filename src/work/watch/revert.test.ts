@@ -383,6 +383,35 @@ describe("the background floor after a failure", () => {
     }
   });
 
+  test("BR-2285 BR-2535: a watcher stopped by SIGTERM while a probe runs stops the probe's processes too, though they run in a process group of their own", async () => {
+    const control = mkdtempSync(join(tmpdir(), "canon-term-probe-"));
+    roots.push(control);
+    const pid = join(control, "pid");
+    // probes run in revert-* worktrees; the probe's test file writes its pid and holds there
+    const root = await repo(`case "$PWD" in *revert-*) echo $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; while :; do sleep 0.05; done;; esac\ngrep -q good value.txt\n`);
+    await landing(root, "Break the value", { "value.txt": "bad\n" });
+    // reason: as canon starts it, the leader of its own process group (BR-2285)
+    const locating = Bun.spawn(["bun", MAIN, "floor", "watch", "--now"], { cwd: root, stdout: "ignore", stderr: "ignore", stdin: "ignore", detached: true, env: { ...process.env, CANON_ACTOR: "agent:a" } });
+    let probe = 0;
+    try {
+      for (let i = 0; i < 2400 && !existsSync(pid); i++) await Bun.sleep(25);
+      probe = Number(readFileSync(pid, "utf8").trim());
+      expect(probe).toBeGreaterThan(0);
+      locating.kill("SIGTERM"); // the watcher only, not its group
+      expect(await locating.exited).toBe(143);
+      let alive = true;
+      for (let i = 0; i < 100 && alive; i++) {
+        try { process.kill(probe, 0); await Bun.sleep(50); } catch { alive = false; }
+      }
+      expect(alive).toBe(false);
+    } finally {
+      // reason: on a failure the probe's group outlived the watcher; it is ended here, not left to the next test
+      const group = probe > 0 ? Number(Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(probe)]).stdout.toString().trim()) : 0;
+      if (group > 0) try { process.kill(-group, "SIGKILL"); } catch { /* reason: already gone */ }
+      try { process.kill(-locating.pid, "SIGKILL"); } catch { /* reason: already gone */ }
+    }
+  });
+
   test("BR-2535: when the probe passes on the last landing too it says it cannot tell landings apart, not that no landing is to blame", async () => {
     const config = CONFIG.concat("typecheck_command: \"true\"\n");
     // the floor fails outside every test file: its report names no failing test, so the probe is typecheck_command
