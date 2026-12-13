@@ -215,6 +215,35 @@ describe("canon floor watch", () => {
     expect(tested()).toHaveLength(1);
   });
 
+  test("BR-2285 BR-2311: canon floor watch --now waiting for a watcher that is testing, stopped by SIGTERM (a timeout), exits 143 and leaves that watcher's worktree and place alone: its floor passes", async () => {
+    const { root, hold, tested } = watched();
+    const a = sh(root, "rev-parse", "main");
+    writeFileSync(hold, "");
+    const running = watch(ws(root), quiet);
+    await until(() => tested().length === 1);
+    const dir = watchDir(ws(root).db);
+    expect(existsSync(dir)).toBe(true);
+    const waiting = Bun.spawn(["bun", MAIN, "floor", "watch", "--now"], { cwd: root, stdout: "pipe", stderr: "ignore", stdin: "ignore", env: { ...process.env, CANON_ACTOR: "agent:b" } });
+    reaper.group(waiting.pid);
+    // reason: the line says it is waiting for the watcher that tests, so its signal handlers are in place (BR-2311)
+    const reader = waiting.stdout.getReader();
+    let out = "";
+    while (!out.includes("waiting for it")) {
+      const chunk = await reader.read();
+      if (chunk.done) throw new Error(`canon floor watch --now ended before it waited: ${out}`);
+      out += new TextDecoder().decode(chunk.value);
+    }
+    expect(out).toContain(`floor watch: another watcher (pid ${process.pid}) is testing main ${a.slice(0, 9)}; waiting for it`);
+    waiting.kill("SIGTERM");
+    expect(await waiting.exited).toBe(143);
+    expect(existsSync(dir)).toBe(true);
+    expect(watcherRows(root).map((w) => [w.pid, w.sha])).toEqual([[process.pid, a]]);
+    rmSync(hold);
+    const r = await running;
+    expect(r.ok && r.value.tested.map((t) => [t.sha, t.passed])).toEqual([[a, true]]);
+    expect(results(root).map((x) => [x.kind, x.sha])).toEqual([["floor.pass", a]]);
+  });
+
   test("BR-2219: a watcher killed with SIGKILL is taken over: the next canon brief starts a new one on main's latest commit", async () => {
     const { root, hold, tested } = watched();
     const a = sh(root, "rev-parse", "main");

@@ -149,6 +149,9 @@ export async function watch(ws: Workspace, say: Say, opts: { readonly now?: bool
   let mine = false;
   let busy = false;
   let stopping = false;
+  // reason: the worktree at `dir` is this process's only while it tests a commit in it; one waiting for another watcher
+  // (--now) stopped by a timeout must not delete the tree that watcher's floor runs in (BR-2285)
+  let testing = false;
   // reason: a watcher stopped by a signal sends SIGTERM to what it started and gives up its place without waiting;
   // what they do after that is theirs, and after_green must be safe to run again (BR-2285, D-55).
   const onSignal = (signal: NodeJS.Signals) => {
@@ -156,7 +159,7 @@ export async function watch(ws: Workspace, say: Say, opts: { readonly now?: bool
     if (stopping) return;
     stopping = true;
     stopStarted();
-    if (existsSync(dir)) removeWorktree(ws.primary, "--force", dir);
+    if (testing && existsSync(dir)) removeWorktree(ws.primary, "--force", dir);
     if (mine) releaseWatcher(ws.db, self);
     process.exit(signal === "SIGINT" ? 130 : 143);
   };
@@ -207,7 +210,9 @@ export async function watch(ws: Workspace, say: Say, opts: { readonly now?: bool
         ws.db.db.query("UPDATE watcher SET sha = ? WHERE id = 1 AND pid = ?").run(tip.value, self.pid);
         // reason: the sha stays set until this watcher waits for its thresholds again: while it tests, locates and reverts,
         // and between commits, canon floor watch --now waits for it instead of stopping it halfway (BR-2311, #311)
-        const r = await testCommit(ws, say, tip.value);
+        testing = true;
+        let r: Result<TestedHere>;
+        try { r = await testCommit(ws, say, tip.value); } finally { testing = false; }
         if (!r.ok) return r;
         results.push({ sha: r.value.sha, passed: r.value.passed, log: r.value.log });
         // reason: a failure under overload is no failing main: nothing is reverted, and main is tested again behind the load gate (BR-2666)
@@ -278,9 +283,14 @@ function markSkipped(ws: Workspace, say: Say, sha: string, base: string, paths: 
  * thresholds is stopped, as it would not test now; one that is testing is waited for. True when the place is free.
  */
 async function freeWatcher(ws: Workspace, say: Say): Promise<boolean> {
+  let waited = "";
   for (;;) {
     const row = liveWatcher(ws.db);
     if (!row) return true;
+    if (row.sha !== null && waited !== `${row.pid}@${row.sha}`) {
+      waited = `${row.pid}@${row.sha}`;
+      say(`floor watch: another watcher (pid ${row.pid}) is testing ${ws.config.main} ${row.sha.slice(0, 9)}; waiting for it to finish, as it is not stopped halfway (BR-2311)`);
+    }
     if (row.sha === null) {
       say(`floor watch: stopping the watcher (pid ${row.pid}) that is waiting for its thresholds, to test now`);
       try {
