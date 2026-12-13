@@ -70,19 +70,24 @@ test("BR-2692: the text stays in the local coordination database: nothing in the
   expect(list(root).out).toContain("秘密的需求 7f3a");
 });
 
-test("BR-2692: a delegated worker, a launcher-named worker, a subagent and a blank prompt are not recorded, and nothing is printed", () => {
+test("BR-2692: a delegated worker, a launcher-named worker, a subagent, a blank prompt and a background task's completion notice are not recorded, and nothing is printed", () => {
   const root = repo();
   const cases: [string, Record<string, string | undefined>][] = [
     [prompt(root, "worker prompt"), { CLAUDE_DELEGATE_CHILD: "1" }],
     [prompt(root, "named worker prompt"), { CANON_SUBAGENT: "w1" }],
     [prompt(root, "subagent prompt", { agent_id: "a5c068b0823e1706c", agent_type: "general-purpose" }), {}],
     [prompt(root, "   \n "), {}],
+    [prompt(root, "<task-notification>\n<task-id>bx03uofvd</task-id>\n<tool-use-id>toolu_0187</tool-use-id>\n<output-file>/tmp/x.output</output-file>\n<status>completed</status>\n<summary>Background command \"run tests\" completed (exit code 0)</summary>\n</task-notification>"), {}],
+    [prompt(root, "\n  <task-notification>\n<task-id>bx03uofvd</task-id>\n<tool-use-id>toolu_0187</tool-use-id>\n<output-file>/tmp/x.output</output-file>\n<status>completed</status>\n<summary>Background command \"run tests\" completed (exit code 0)</summary>\n</task-notification>"), {}],
   ];
   for (const [input, env] of cases) expect(record(root, input, env)).toEqual({ code: 0, out: "", err: "" });
   expect(list(root).out).toBe("(no unresolved owner messages)\n");
   // the negative control: the same input without the worker marker is recorded
   expect(record(root, prompt(root, "worker prompt"), { CLAUDE_DELEGATE_CHILD: "0" }).code).toBe(0);
   expect(list(root).out).toContain("#1  ");
+  // the owner quoting the tag inside their own words is still the owner talking
+  expect(record(root, prompt(root, "why was <task-notification> recorded?"), {}).code).toBe(0);
+  expect(list(root).out).toContain("#2  ");
 });
 
 test("BR-2692: input it cannot record never blocks the message: one systemMessage JSON line on stdout saying why, exit 0, nothing recorded", () => {

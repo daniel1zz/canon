@@ -29,6 +29,9 @@ export type Prompt = { readonly kind: "record"; readonly session: string; readon
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** How a background task's completion notice that Claude Code submits as a prompt begins (BR-2692, #404). */
+export const TASK_NOTICE = "<task-notification>";
+
 /**
  * Reads Claude Code's UserPromptSubmit input (BR-2692). Workers and subagents are skipped, as is a blank prompt;
  * input that cannot be read is an error the hook reports to the owner in a systemMessage.
@@ -46,6 +49,9 @@ export function parsePrompt(raw: string, env: Record<string, string | undefined>
   const text = data["prompt"];
   if (typeof text !== "string") return err("invalid", "the hook input's prompt is not a string");
   if (text.trim() === "") return ok({ kind: "skip" });
+  // reason: Claude Code submits a background task's completion notice as a prompt; it starts with this tag, which the owner
+  // does not type, so it is not the owner talking (BR-2692, #404)
+  if (text.trimStart().startsWith(TASK_NOTICE)) return ok({ kind: "skip" });
   const cwd = typeof data["cwd"] === "string" && data["cwd"] !== "" ? data["cwd"] : undefined;
   return ok({ kind: "record", session, text, cwd });
 }
