@@ -20,6 +20,15 @@ const APPROVE = "同意本次评审";
 /** The option by which the owner declines a review over budget (BR-2490). */
 export const BUDGET_DECLINE = "不运行本次评审";
 
+/** Whether an owner's answer approves one run of a plan over budget: the option or the literal short 同意 (BR-2490, BR-2021). */
+const approves = (answer: string | null | undefined): boolean => answer === APPROVE || answer === "同意";
+
+/** Whether budget question `question` is answered with an approval no run has spent yet (BR-2490). */
+export function unspentApproval(db: CoordDb, question: number): boolean {
+  const q = db.db.query<{ answer: string | null }, [number]>("SELECT answer FROM questions WHERE id = ?").get(question);
+  return approves(q?.answer) && !db.db.query("SELECT 1 FROM events WHERE kind = 'review.budget.consume' AND json_extract(detail, '$.question') = ? LIMIT 1").get(question);
+}
+
 /** A review refused for its budget, with the question that asks the owner, or skipped by `review_over_budget: skip` (BR-2490). */
 export type BudgetRefusal = CanonError & ({ readonly question: number } | { readonly skipped: true });
 
@@ -53,7 +62,7 @@ export function reviewBudget(db: CoordDb, actor: string, plan: ReviewPlan): Resu
       ).get(hash);
       const consumed = previous && db.db.query("SELECT 1 FROM events WHERE kind = 'review.budget.consume' AND json_extract(detail, '$.question') = ? LIMIT 1").get(previous.id);
       // reason: preserve a human's literal short assent instead of rewriting it as an option (BR-2021).
-      if ((previous?.answer === APPROVE || previous?.answer === "同意") && !consumed) {
+      if (previous && approves(previous.answer) && !consumed) {
         db.event(actor, "review.budget.consume", plan.subject, { ...detail, question: previous.id });
         return ok({ allowed: true });
       }

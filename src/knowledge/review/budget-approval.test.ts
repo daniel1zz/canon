@@ -188,7 +188,7 @@ test("BR-2490: a question or consumption write failure starts no reviewer", () =
   expect(t.seen()).toEqual([]);
 });
 
-test("BR-2490 BR-2441 BR-2449: post-land budget denial preserves the landing, reports the question, and an approved --again survives a new job id", async () => {
+test("BR-2490 BR-2441 BR-2449: post-land budget denial preserves the landing, reports the question, and the --again it names spends its approval though main moved (#365)", async () => {
   const t = fixture();
   sh(t.worktree, "add", "-A");
   sh(t.worktree, "commit", "-qm", "reviewed changes");
@@ -203,14 +203,14 @@ test("BR-2490 BR-2441 BR-2449: post-land budget denial preserves the landing, re
   const report = cli(t.root, "work", "after-land", "--wait", t.change);
   expect(report.out + report.err).toContain(`question #${t.questions()[0]!.id}`);
   expect(t.db.query("SELECT id FROM events WHERE kind='review.fail'").all()).toHaveLength(1);
-  // --again uses current main as reviewer: establish that exact plan before approving it.
-  expect(cli(t.root, "work", "review-landed", "--again", t.change).code).toBe(0);
+  // #365: main moved past the landing's base, yet the --again the question names spends that question's approval
+  const question = t.questions()[0]!.id;
+  t.answer(question, APPROVE);
+  const again = cli(t.root, "work", "review-landed", "--again", t.change);
+  expect({ code: again.code, out: again.out }).toMatchObject({ code: 0, out: expect.stringContaining(`so the approval of question #${question} applies`) });
   expect((await runLandedReviews(ws(t.root), quiet, undefined)).ok).toBe(true);
-  expect(t.questions()).toHaveLength(2);
-  t.answer(t.questions()[1]!.id, APPROVE);
-  expect(cli(t.root, "work", "review-landed", "--again", t.change).code).toBe(0);
-  expect((await runLandedReviews(ws(t.root), quiet, undefined)).ok).toBe(true);
-  expect(jobs().map((j) => j.state)).toEqual(["failed", "failed", "done"]);
+  expect(jobs().map((j) => j.state)).toEqual(["failed", "done"]);
+  expect(t.questions()).toHaveLength(1);
   expect(t.seen()).toEqual(["land", "land"]);
   expect(sh(t.root, "rev-parse", "main")).toBe(landed);
 });

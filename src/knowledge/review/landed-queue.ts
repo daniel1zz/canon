@@ -16,7 +16,7 @@ import { standingInstructions } from "../../kernel/agent.ts";
 import { reviewSettingsOn } from "../../work/land/checks/review-scope.ts";
 import { corpusOf } from "../../work/session/session.ts";
 import { holds, outcomes } from "../../work/reminders/handled.ts";
-import { BUDGET_DECLINE, budgetQuestion, budgetSkipped } from "./budget.ts";
+import { BUDGET_DECLINE, budgetQuestion, budgetSkipped, unspentApproval } from "./budget.ts";
 import { reviewedBy, reviewedKeys } from "../links/reviewed.ts";
 
 /**
@@ -113,21 +113,30 @@ export function requeueLandedReview(ws: Workspace, say: Say, change: string, eve
   const base = d.base;
   const head = d.sha;
   // reason: two sessions retrying the same failed review must queue one job: check, count and insert in one write transaction (BR-2449, #349)
-  const queued = ws.db.db.transaction((): Result<{ job: Job; again: boolean }> => {
+  const queued = ws.db.db.transaction((): Result<{ job: Job; again: boolean; approved: number | undefined }> => {
     const last = ws.db.db.query<Job, [number]>(`SELECT ${COLS} FROM landed_reviews WHERE landed = ? ORDER BY id DESC LIMIT 1`).get(landing.id);
     if (last && last.state !== "failed") return err("conflict", `the review after ${change}'s ${which} (event ${landing.id}) is ${last.state === "done" ? "done" : `${last.state} already`} (log: ${last.log}); only a failed or missing review is run again`);
+    // reason: a review refused over its budget ran no reviewer, so its review command is not suspect; once the owner approved
+    // that plan, the rerun keeps the refused run's reviewer commit so the same plan spends the approval (BR-2490, #365)
+    const question = last ? latestFail(ws.db, landing.id)?.question ?? undefined : undefined;
+    const approved = question !== undefined && unspentApproval(ws.db, question) ? question : undefined;
+    const reviewer = approved !== undefined ? last!.reviewer : now.value;
     const entry = last?.entry ?? ws.db.db.query<{ id: number }, [string]>("SELECT id FROM queue WHERE subject = ? AND state = 'landed' ORDER BY id DESC LIMIT 1").get(change)?.id;
     if (entry === undefined) return err("not_found", `${change}'s ${which} (event ${landing.id}) has no landed queue entry to file its review under`);
     const n = ws.db.db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM landed_reviews WHERE landed = ?").get(landing.id)!.n;
     const log = logFile(ws.db, `landed-review-${entry}-${landing.id}${n > 0 ? `-again-${n}` : ""}.log`);
     const id = Number(
-      ws.db.db.query("INSERT INTO landed_reviews(entry, change, base, head, landed, log, state, queued_at, reviewer) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)").run(entry, change, base, head, landing.id, log, new Date().toISOString(), now.value).lastInsertRowid,
+      ws.db.db.query("INSERT INTO landed_reviews(entry, change, base, head, landed, log, state, queued_at, reviewer) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)").run(entry, change, base, head, landing.id, log, new Date().toISOString(), reviewer).lastInsertRowid,
     );
-    return ok({ job: { id, entry, change, base, head, landed: landing.id, log, state: "queued", reviewer: now.value }, again: last != null });
+    return ok({ job: { id, entry, change, base, head, landed: landing.id, log, state: "queued", reviewer }, again: last != null, approved });
   }).immediate();
   if (!queued.ok) return queued;
-  const { job, again } = queued.value;
-  say(`review: the review after ${change}'s landing of ${job.head.slice(0, 9)} on ${job.base.slice(0, 9)} is queued ${again ? "again after it failed" : "(none was queued for it)"}, with main's review command at ${now.value.slice(0, 9)} (log: ${job.log}); canon work after-land --wait ${change} reports it`);
+  const { job, again, approved } = queued.value;
+  const command =
+    approved === undefined
+      ? `with main's review command at ${now.value.slice(0, 9)}`
+      : `with the review command the refused run used (${job.reviewer ? "main's" : "the landing base's"} at ${(job.reviewer ?? job.base).slice(0, 9)}), so the approval of question #${approved} applies`;
+  say(`review: the review after ${change}'s landing of ${job.head.slice(0, 9)} on ${job.base.slice(0, 9)} is queued ${again ? "again after it failed" : "(none was queued for it)"}, ${command} (log: ${job.log}); canon work after-land --wait ${change} reports it`);
   ensureLandedReviewer(ws, say);
   return ok(job);
 }
