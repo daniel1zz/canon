@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
 import { git } from "../../kernel/git.ts";
@@ -80,6 +80,38 @@ export function highestOnLines(root: string, prefix: string): number {
 }
 
 /**
+ * The highest `prefix` number any open change uses outside this checkout (BR-2002, #384), 0 when there is none: in the
+ * files of each `change/` branch's latest commit and in the working tree of each change worktree, by file name. A
+ * number written by hand there has no allocation record, and the counter alone would hand it to another change.
+ */
+export function highestOnChanges(root: string, prefix: string): number {
+  const id = new RegExp(`(?:^|/)${prefix}-(\\d+)(?:[-.]|$)`);
+  let max = 0;
+  const see = (name: string) => {
+    const m = name.match(id);
+    if (m) max = Math.max(max, Number(m[1]));
+  };
+  const branches = git(root, "for-each-ref", "--format=%(refname)", "refs/heads/change/");
+  for (const ref of branches.ok && branches.value !== "" ? branches.value.split("\n") : []) {
+    const files = git(root, "ls-tree", "-r", "--name-only", ref, "--", `${CANON_DIR}/`);
+    if (files.ok) for (const f of files.value.split("\n")) see(f);
+  }
+  const trees = git(root, "worktree", "list", "--porcelain");
+  for (const line of trees.ok ? trees.value.split("\n") : []) {
+    if (!line.startsWith("worktree ")) continue;
+    const dir = join(line.slice("worktree ".length), CANON_DIR);
+    let names: string[];
+    try {
+      names = readdirSync(dir, { recursive: true }) as string[];
+    } catch {
+      continue; // reason: a worktree removed by hand is still listed until git worktree prune; it holds no files
+    }
+    for (const n of names) see(n);
+  }
+  return max;
+}
+
+/**
  * Creates a document of any type the corpus knows: allocates its id, lays out the file, writes the default
  * status, the declared extra fields (empty, to be filled: BR-2054) and the template body.
  */
@@ -98,12 +130,12 @@ export function createDoc(root: string, corpus: Corpus, db: CoordDb, actor: stri
     if (!corpus.domains.some((d) => d.name === input.domain)) {
       return err("not_found", `domain ${input.domain} does not exist; create it with \`canon rule domain ${input.domain}\``);
     }
-    const id = db.allocate(prefix, Math.max(highestNumber(corpus, prefix), highestOnLines(root, prefix)), actor);
+    const id = db.allocate(prefix, Math.max(highestNumber(corpus, prefix), highestOnLines(root, prefix), highestOnChanges(root, prefix)), actor);
     path = join(CANON_DIR, type.dir, input.domain, `${id}.md`);
     meta = { id, title, status: type.defaultStatus, untested: input.untested, ...extra };
   } else {
     if (input.id !== undefined && !input.id.startsWith(`${prefix}-`)) return err("invalid", `${input.id} is not a ${type.name} id`);
-    const id = input.id ?? db.allocate(prefix, Math.max(highestNumber(corpus, prefix), highestOnLines(root, prefix)), actor);
+    const id = input.id ?? db.allocate(prefix, Math.max(highestNumber(corpus, prefix), highestOnLines(root, prefix), highestOnChanges(root, prefix)), actor);
     const slug = slugify(title);
     path = join(CANON_DIR, type.dir, slug ? `${id}-${slug}.md` : `${id}.md`);
     meta =

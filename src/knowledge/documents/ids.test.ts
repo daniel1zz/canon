@@ -61,6 +61,32 @@ describe("id allocation from the files", () => {
     d.close();
   });
 
+  test("BR-2002 #384: a number written by hand on a change branch or in a change worktree is never handed out", () => {
+    const decision = (n: number) => `---\nid: ${id("D", n)}\ntitle: By hand\nstatus: proposed\n---\n`;
+    const root = repo({ [`canon/decisions/${id("D", 3)}.md`]: decision(3) });
+    const git = (cwd: string, ...args: string[]) => {
+      const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
+    };
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "main");
+    // change C-5's branch committed D-69 and D-70 by hand, with no allocation record, and has no worktree any more
+    git(root, "checkout", "-qb", `change/${id("C", 5)}`);
+    for (const n of [69, 70]) writeFileSync(join(root, `canon/decisions/${id("D", n)}.md`), decision(n));
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "by hand");
+    git(root, "checkout", "-q", "main");
+    const d = db(root);
+    expect(create(root, d, "decision", "Mine")).toBe(`canon/decisions/${id("D", 71)}-mine.md`);
+    // change C-6's worktree holds D-75 by hand, not committed yet
+    const wt = `${root}-wt`;
+    git(root, "worktree", "add", "-q", "-b", `change/${id("C", 6)}`, wt);
+    writeFileSync(join(wt, `canon/decisions/${id("D", 75)}.md`), decision(75));
+    expect(create(root, d, "decision", "Next")).toBe(`canon/decisions/${id("D", 76)}-next.md`);
+    d.close();
+  });
+
   test("BR-2028: a retired rule's number is never given to a new rule", () => {
     const root = repo({
       "canon/rules/billing/README.md": README,
