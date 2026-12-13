@@ -77,6 +77,16 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "canon owner record --hook || echo '{\"systemMessage\":\"canon owner record failed or canon is not on PATH: this message was not recorded in the owner inbox\"}'"
+          }
+        ]
+      }
     ]
   },
   "enabledPlugins": {

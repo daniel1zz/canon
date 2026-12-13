@@ -1,0 +1,11 @@
+{
+  "note": "Written by canon install; edit the skills in canon, not here.",
+  "version": "9f0da14238",
+  "files": {
+    "canon-behavior.md": "fe641ce44e311d991d570b28eefe8ce48938dea346881baa4edcb26b849df031",
+    "canon-context-hygiene.md": "056053c01f83e4e17647e072d8232937af51e3cae114a55e23143c3d4ff6aebf",
+    "canon-output-style.md": "cb8903112e90ce7f6410ce5fd13f1694ccaaef692ffd24ee974136cdd70cfb37",
+    "canon-skill-chain.md": "ff4d21c6aa55dd6aa37220ef1a83f6bc6cec51f6b54344e155eaf8db0a78a481",
+    "canon-tool-call-truthfulness.md": "9f0a77e77cee2cfcf6f258cbc02fbfd287625464fe1c873f5c77fd6d59779809"
+  }
+}
