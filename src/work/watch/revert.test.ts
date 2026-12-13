@@ -247,6 +247,23 @@ describe("the background floor after a failure", () => {
     expect(sh(root, "rev-parse", GREEN_REF)).toBe(sha);
   });
 
+  test("BR-2534: a floor whose temporary worktree is removed while it runs records one environment failure, not a failing main nor a flaky file, and retests the commit next time", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canon-gone-"));
+    roots.push(dir);
+    const counter = join(dir, "attempted");
+    // reason: in the background floor's worktree the first run removes that worktree, as another canon process once did (C-922)
+    const root = await repo(`case "$PWD" in */canon/watch) if [ ! -e ${counter} ]; then touch ${counter}; rm -rf "$PWD"; exit 1; fi;; esac\ngrep -q good value.txt\n`);
+    const sha = sh(root, "rev-parse", "main");
+    expect(existsSync(counter)).toBe(true);
+    expect(events(root, "floor.environment")).toEqual([{ subject: null, detail: expect.objectContaining({ sha, why: "the temporary worktree was removed while the floor ran" }) }]);
+    expect(events(root, "floor.flaky")).toEqual([]);
+    expect(events(root, "floor.fail")).toEqual([]);
+    expect(events(root, "floor.pass")).toEqual([]);
+    expect(redMain(ws(root).db)).toBeUndefined();
+    expect((await watch(ws(root), quiet, { now: true })).ok).toBe(true);
+    expect(sh(root, "rev-parse", GREEN_REF)).toBe(sha);
+  });
+
   test("BR-2534 BR-2220: a failing test file that passes when run again unchanged is flaky: the commit counts as passed, main is not recorded as failing, and canon work due lists it", async () => {
     const counter = join(mkdtempSync(join(tmpdir(), "canon-flaky-")), "n");
     roots.push(counter);

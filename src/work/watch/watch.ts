@@ -365,6 +365,19 @@ async function testCommit(ws: Workspace, say: Say, sha: string): Promise<Result<
     let reported = false;
     // reason: the tested commit's own config names its setup, floor and after_green, as a landing reads the landing tree's (BR-2218).
     const config = readConfig(dir);
+    /** Records a failure of the machine, not of the commit: no result, so the commit is tested again (BR-2534). */
+    const environment = (why: string, message: string, exit: number): Result<TestedHere> => {
+      try {
+        ws.db.event(ws.actor, "floor.environment", null, { sha, log, exit, why });
+      } catch (e) {
+        return err("io", `${message}; the environment failure could not be recorded: ${(e as Error).message}`);
+      }
+      return err("io", message);
+    };
+    // reason: a floor whose tree vanished under it says nothing about the commit, and rerunning its files there would pass them (BR-2534)
+    const gone = () => !existsSync(join(dir, ".git"));
+    const goneWhy = "the temporary worktree was removed while the floor ran";
+    const goneMessage = (exit: number) => environment(goneWhy, `the temporary worktree ${dir} was removed while the floor on ${sha.slice(0, 9)} ran (log: ${log}); ${ws.config.main} is not recorded as failing and the commit is tested again next time (canon floor watch --now)`, exit);
     try {
       if (!config.ok) {
         writeSync(fd, `${config.error.message}\n`);
@@ -376,6 +389,10 @@ async function testCommit(ws: Workspace, say: Say, sha: string): Promise<Result<
         why = "it has no floor";
       } else {
         const setup = config.value.setup ? await runLogged(config.value.setup, dir, fd) : 0;
+        if (setup !== 0 && gone()) {
+          writeSync(fd, `\ncanon: ${goneWhy}\n`);
+          return goneMessage(setup);
+        }
         if (setup !== 0) {
           code = setup;
           why = `setup exited ${setup}`;
@@ -383,16 +400,22 @@ async function testCommit(ws: Workspace, say: Say, sha: string): Promise<Result<
         } else {
           // reason: the remote hosts' check writes why one is left out to the floor's log, where its output goes (BR-2689)
           // reason: only a report actually read says the failure was outside the test files; a runner that died before writing one leaves that unknown (BR-2535, BR-2599, #287)
-          code = await floorWithReport(ws.db, config.value, dir, config.value.floor, async (command) => runLogged(command, dir, fd, { ...(await remoteEnv({ ...ws, root: dir, config: config.value }, (line) => writeSync(fd, `${line}\n`))), ...HEAVY_ENV }), (line) => writeSync(fd, `${line}\n`), (f) => { failing = f; reported = true; }, { actor: ws.actor, worktree: dir, say: (line) => writeSync(fd, `${line}\n`), gate: gateOnce(() => passHeavyStep(ws, { kind: "floor", subject: "main", worktree: dir, say: (line) => writeSync(fd, `${line}\n`) })) });
+          let threw: unknown;
+          try {
+            code = await floorWithReport(ws.db, config.value, dir, config.value.floor, async (command) => runLogged(command, dir, fd, { ...(await remoteEnv({ ...ws, root: dir, config: config.value }, (line) => writeSync(fd, `${line}\n`))), ...HEAVY_ENV }), (line) => writeSync(fd, `${line}\n`), (f) => { failing = f; reported = true; }, { actor: ws.actor, worktree: dir, say: (line) => writeSync(fd, `${line}\n`), gate: gateOnce(() => passHeavyStep(ws, { kind: "floor", subject: "main", worktree: dir, say: (line) => writeSync(fd, `${line}\n`) })) });
+          } catch (e) {
+            // reason: reading the report of a tree that vanished throws (ENOENT); that is the environment case below, anything else is not
+            threw = e;
+            code = 1;
+          }
+          if (code !== 0 && gone()) {
+            writeSync(fd, `\ncanon: ${goneWhy}\n`);
+            return goneMessage(code);
+          }
+          if (threw !== undefined) throw threw;
           why = `floor exited ${code}`;
           if (code !== 0 && await diskFullIn(log)) {
-            const message = `disk full during the floor on ${sha.slice(0, 9)} (log: ${log}); free disk space and run canon floor watch --now to retry`;
-            try {
-              ws.db.event(ws.actor, "floor.environment", null, { sha, log, exit: code, why: "disk full" });
-            } catch (e) {
-              return err("io", `${message}; the environment failure could not be recorded: ${(e as Error).message}`);
-            }
-            return err("io", message);
+            return environment("disk full", `disk full during the floor on ${sha.slice(0, 9)} (log: ${log}); free disk space and run canon floor watch --now to retry`, code);
           }
           // reason: a failure whose failing files all pass when run again unchanged is a flaky test, not a broken main (BR-2534)
           if (code !== 0 && failing.length > 0 && config.value.testCommand) {
