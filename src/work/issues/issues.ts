@@ -1,6 +1,9 @@
 import { err, ok, type Result } from "../../kernel/result.ts";
 import { git } from "../../kernel/git.ts";
 import type { Workspace } from "../workspace.ts";
+import { CANON_DIR } from "../../knowledge/documents/read.ts";
+import { catBlobs } from "../../knowledge/links/start.ts";
+import { parseDocFile } from "../../knowledge/documents/docfile.ts";
 
 /**
  * `canon issues` (BR-2168, BR-2169, BR-2170): the project's open GitHub issues, each with the commits on main
@@ -30,19 +33,47 @@ const GROUP = /[(（]([^()（）]*)[)）]/g;
 
 /**
  * Issue numbers a commit message names as fixed (BR-2169): after a closing keyword, or inside a parenthesised
- * group that also names a change ("(C-117, #34)"). The commit that opens a change only says which issue it is
- * about, so it names nothing as fixed.
+ * group that also names a change ("(C-117, #34)") whose `issues` list on main holds that number. The commit that
+ * opens a change only says which issue it is about, so it names nothing as fixed.
  */
-export function fixedIn(message: string, changePrefix: string): number[] {
+export function fixedIn(message: string, changePrefix: string, issuesOf: (change: string) => readonly number[] | undefined): number[] {
   if (/^canon: open /.test(message)) return [];
   const out = new Set<number>();
   for (const m of message.matchAll(KEYWORD)) out.add(Number(m[1]));
-  const change = new RegExp(`\\b${changePrefix}-\\d+\\b`);
+  const change = new RegExp(`\\b${changePrefix}-\\d+\\b`, "g");
   for (const g of message.matchAll(GROUP)) {
-    if (!change.test(g[1]!)) continue;
-    for (const n of g[1]!.matchAll(/#(\d+)\b/g)) out.add(Number(n[1]));
+    // reason: a review finding is written #n too, in the same number range; only the change's own issues list tells a GitHub issue apart (BR-2169, #400)
+    const listed = new Set([...g[1]!.matchAll(change)].flatMap((c) => issuesOf(c[0]) ?? []));
+    for (const n of g[1]!.matchAll(/#(\d+)\b/g)) if (listed.has(Number(n[1]))) out.add(Number(n[1]));
   }
   return [...out].sort((a, b) => a - b);
+}
+
+/** Each change on main with the GitHub issues its front matter lists under `issues` (BR-2561); changes listing none are absent. */
+function changeIssues(ws: Workspace): Result<Map<string, readonly number[]>> {
+  const type = ws.config.types.find((t) => t.name === "change")!;
+  const dir = `${CANON_DIR}/${type.dir}`;
+  const listed = git(ws.primary, "-c", "core.quotePath=false", "ls-tree", "--full-tree", ws.config.main, "--", `${dir}/`);
+  if (!listed.ok) return listed;
+  const file = new RegExp(`^${dir}/(${type.prefix}-\\d+)\\.md$`);
+  const files: { id: string; blob: string }[] = [];
+  for (const line of listed.value.split("\n")) {
+    const tab = line.indexOf("\t");
+    const id = tab < 0 ? undefined : file.exec(line.slice(tab + 1))?.[1];
+    if (id) files.push({ id, blob: line.slice(0, tab).split(" ")[2]! });
+  }
+  const texts = catBlobs(ws.primary, files.map((f) => f.blob));
+  if (!texts.ok) return texts;
+  const out = new Map<string, readonly number[]>();
+  for (const f of files) {
+    const text = texts.value.get(f.blob)!;
+    // reason: parsing the YAML of every change file costs most of the read; only one that has the key is parsed
+    if (!/^issues:/m.test(text)) continue;
+    const doc = parseDocFile(text, `${dir}/${f.id}.md`);
+    const issues = doc.ok ? doc.value.meta["issues"] : undefined;
+    if (Array.isArray(issues)) out.set(f.id, issues.filter((n): n is number => Number.isInteger(n)));
+  }
+  return ok(out);
 }
 
 /** Runs gh; a missing gh or a failed call is an environment error with a message that says what to do (BR-2170). */
@@ -99,11 +130,13 @@ function fixCommits(ws: Workspace): Result<Map<number, FixCommit[]>> {
   const log = git(ws.primary, "log", ws.config.main, "--format=%H%x1f%s%x1f%b%x1e");
   if (!log.ok) return log;
   const prefix = ws.config.types.find((t) => t.name === "change")!.prefix;
+  const issues = changeIssues(ws);
+  if (!issues.ok) return issues;
   const out = new Map<number, FixCommit[]>();
   for (const rec of log.value.split("\x1e")) {
     const [sha, subject, body] = rec.trim().split("\x1f");
     if (!sha || subject === undefined) continue;
-    for (const n of fixedIn(`${subject}\n${body ?? ""}`, prefix)) {
+    for (const n of fixedIn(`${subject}\n${body ?? ""}`, prefix, (c) => issues.value.get(c))) {
       const list = out.get(n) ?? [];
       list.push({ sha, subject });
       out.set(n, list);

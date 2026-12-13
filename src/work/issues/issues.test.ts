@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { project, sh } from "../testkit.ts";
@@ -45,6 +45,14 @@ function commit(root: string, subject: string, body = "") {
   sh(root, "commit", "-qam", body ? `${subject}\n\n${body}` : subject);
 }
 
+/** Commits change `n`'s file on main, listing `issues` in its front matter when given (BR-2561). */
+function changeFile(root: string, n: number, issues?: number[]) {
+  mkdirSync(join(root, "canon/changes"), { recursive: true });
+  writeFileSync(join(root, `canon/changes/${change(n)}.md`), `---\nid: ${change(n)}\ntitle: work ${n}\nstatus: closed\n${issues ? `issues: [${issues.join(", ")}]\n` : ""}---\n\n## 为什么\n\nx\n`);
+  sh(root, "add", "canon/changes");
+  sh(root, "commit", "-qm", `canon: close ${change(n)}`);
+}
+
 const issue = (number: number, title: string) => ({ number, title, url: `https://github.com/o/r/issues/${number}` });
 
 describe("canon issues", () => {
@@ -52,6 +60,7 @@ describe("canon issues", () => {
     const root = project();
     commit(root, `canon: open ${change(117)} 撤回关闭提交（#34）`);
     commit(root, `Take the close commit back by a compare-and-swap on HEAD (${change(117)}, #34)`);
+    changeFile(root, 117, [34]);
     const bin = fakePath({ gh: true, issues: [issue(29, "abandoned entry"), issue(34, "reopen drops a commit")] });
     const r = canon(root, bin, "issues");
     expect(r.code).toBe(0);
@@ -96,17 +105,38 @@ describe("canon issues", () => {
   });
 
   test("BR-2169: closing keywords and change groups name a fix; the opening commit and bare mentions do not", () => {
-    expect(fixedIn(`Take the close commit back (${change(117)}, #34)`, "C")).toEqual([34]);
-    expect(fixedIn(`canon brief picks the latest batch (${change(105)}, fixes #28)`, "C")).toEqual([28]);
-    expect(fixedIn("Subject\n\nFixes: #3", "C")).toEqual([3]);
-    expect(fixedIn("closes #4 and resolved #5", "C")).toEqual([4, 5]);
-    expect(fixedIn(`Work (${change(9)}，#7)`, "C")).toEqual([7]);
-    expect(fixedIn(`Work（${change(9)}, #8）`, "C")).toEqual([8]);
-    expect(fixedIn(`canon: open ${change(117)} 撤回（#34）`, "C")).toEqual([]);
-    expect(fixedIn(`canon: open ${change(117)} x (${change(117)}, #34)`, "C")).toEqual([]);
-    expect(fixedIn("see #12 for background", "C")).toEqual([]);
-    expect(fixedIn("Something (#12)", "C")).toEqual([]);
-    expect(fixedIn("prefix#12 fixes#13", "C")).toEqual([]);
+    const lists: Record<string, number[]> = { [change(117)]: [34], [change(9)]: [7, 8] };
+    const of = (c: string) => lists[c];
+    expect(fixedIn(`Take the close commit back (${change(117)}, #34)`, "C", of)).toEqual([34]);
+    expect(fixedIn(`canon brief picks the latest batch (${change(105)}, fixes #28)`, "C", of)).toEqual([28]);
+    expect(fixedIn("Subject\n\nFixes: #3", "C", of)).toEqual([3]);
+    expect(fixedIn("closes #4 and resolved #5", "C", of)).toEqual([4, 5]);
+    expect(fixedIn(`Work (${change(9)}，#7)`, "C", of)).toEqual([7]);
+    expect(fixedIn(`Work（${change(9)}, #8）`, "C", of)).toEqual([8]);
+    expect(fixedIn(`canon: open ${change(117)} 撤回（#34）`, "C", of)).toEqual([]);
+    expect(fixedIn(`canon: open ${change(117)} x (${change(117)}, #34)`, "C", of)).toEqual([]);
+    expect(fixedIn("see #12 for background", "C", of)).toEqual([]);
+    expect(fixedIn("Something (#12)", "C", of)).toEqual([]);
+    expect(fixedIn("prefix#12 fixes#13", "C", of)).toEqual([]);
+  });
+
+  test("BR-2169 #400: a #n in a change's group that its issues list does not hold is a review finding, not a fix", () => {
+    const lists: Record<string, number[]> = { [change(856)]: [389] };
+    const of = (c: string) => lists[c];
+    // the change lists no issues at all: its #395 and #396 are review findings
+    expect(fixedIn(`BR-2708's round interval (${change(859)}, #395, #396)`, "C", of)).toEqual([]);
+    // the change lists #389 only: #390 beside it is a finding
+    expect(fixedIn(`BR-2576's first-come order (${change(856)}, BR-2576, #389, #390)`, "C", of)).toEqual([389]);
+    // a closing keyword still names a fix by itself
+    expect(fixedIn(`Work (${change(859)}, fixes #395)`, "C", of)).toEqual([395]);
+    const root = project();
+    commit(root, `BR-2708's round interval (${change(859)}, #395, #396)`);
+    changeFile(root, 859);
+    commit(root, `BR-2576's first-come order (${change(856)}, #389, #390)`);
+    changeFile(root, 856, [389]);
+    const r = canon(root, fakePath({ gh: true, issues: [issue(396, "noscript"), issue(395, "other"), issue(390, "x"), issue(389, "y")] }), "issues");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("4 open issue(s); 1 named as fixed by a commit on main: #389");
   });
 
   test("BR-2170: gh missing from PATH exits 4 and lists nothing", () => {
@@ -135,7 +165,9 @@ describe("canon issues", () => {
   test("BR-2206: each commit naming an issue as fixed has its own line, newest first; --json has exactly number, title, url and fixedBy", () => {
     const root = project();
     commit(root, `Fix part (${change(1)}, #5)`);
+    changeFile(root, 1, [5]);
     commit(root, `Fix rest (${change(2)}, #5)`);
+    changeFile(root, 2, [5]);
     const bin = fakePath({ gh: true, issues: [issue(5, "two fixes"), issue(7, "none yet")] });
     const lines = canon(root, bin, "issues").out.split("\n");
     expect(lines.slice(0, 3).map((l) => l.replace(/[0-9a-f]{9}/, "<sha>"))).toEqual([

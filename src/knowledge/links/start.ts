@@ -96,7 +96,7 @@ function partsOf(text: string): { body: string; status: string | undefined } | u
 }
 
 /** The text of each blob, read with one `git cat-file --batch`. */
-function catBlobs(root: string, blobs: readonly string[]): Result<Map<string, string>> {
+export function catBlobs(root: string, blobs: readonly string[]): Result<Map<string, string>> {
   const out = new Map<string, string>();
   if (blobs.length === 0) return ok(out);
   const r = spawnGit(["cat-file", "--batch"], { cwd: root, stdin: Buffer.from(`${blobs.join("\n")}\n`), stdout: "pipe", stderr: "pipe" });
