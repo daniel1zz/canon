@@ -560,6 +560,9 @@ describe("a new canon installed while landings are parked (BR-2704)", () => {
   }, TIMED);
 });
 
+/** The stale time of the beat test's parked entries and of the lander judging them. */
+const STALE_BEAT_MS = 3_000;
+
 describe("the dispatcher's beat and size (BR-2708, BR-2044, D-197)", () => {
   test("BR-2708 BR-2044: with 20 parked entries all predicting conflicts after main moves and a short stale time, no entry is skipped as silent", async () => {
     const root = setup();
@@ -568,19 +571,21 @@ describe("the dispatcher's beat and size (BR-2708, BR-2044, D-197)", () => {
     const db = ws(root).db;
     // reason: the entry ahead stays alive throughout, so only the parked entries' own beats are on trial
     const beat = setInterval(() => heartbeat(db, block), 200);
-    const parked = fakeParked(root, changes.map((s) => ({ worktree: s.worktree, change: s.change })), 1_500);
+    // reason: short enough that the 20 conflict predictions of one round outlast it, long enough that one git probe on a
+    // machine loaded past its CPUs (the background floor beside landings) does not: 1.5 s failed there (C-915)
+    const parked = fakeParked(root, changes.map((s) => ({ worktree: s.worktree, change: s.change })), STALE_BEAT_MS);
     const disp = await dispatcherHolding(db, root, 20);
     writeFileSync(join(root, "moved.txt"), "x\n");
     sh(root, "add", "moved.txt");
     sh(root, "commit", "-qm", "main moves");
     const waiter = enqueue(db, join(root, "watcher"), null, "agent:c", processOf(process.pid)!);
     for (const until = Date.now() + 10_000; Date.now() < until; ) {
-      tryTurn(db, waiter, 1_500, undefined, { ms: 600_000, actor: "agent:c" });
+      tryTurn(db, waiter, STALE_BEAT_MS, undefined, { ms: 600_000, actor: "agent:c" });
       await Bun.sleep(200);
     }
     clearInterval(beat);
     const states = parked.map((p) => db.db.query<{ state: string }, [number]>("SELECT state FROM queue WHERE id = ?").get(p.id)!.state);
-    expect(states.every((s) => s === "waiting")).toBe(true);
+    expect(states).toEqual(states.map(() => "waiting"));
     expect(events(root, "queue.abandon")).toEqual([]);
     process.kill(disp.pid, "SIGKILL");
   }, TIMED);
