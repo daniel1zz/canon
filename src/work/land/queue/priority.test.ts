@@ -145,16 +145,19 @@ describe("BR-2605: waiting landings by tier first, the old order within a tier",
     expect(turnOrder(root, entries)).toEqual(["C-5", "C-6", "C-7"]);
   });
 
-  test("BR-2605: a tier set while a landing is under way does not interrupt it; it counts at the next turn", () => {
+  test("BR-2605 BR-2724: a tier set while a landing is under way does not interrupt it, it counts at the next turn; only a P0 tier asks the landing under way to step back", () => {
     const root = changesRepo();
     const d = ws(root).db;
-    const a = enqueue(d, "/wt/1", "C-1", "x");
+    // reason: the landing under way has a process, so a P0 entry could ask it to step back (BR-2724)
+    const a = enqueue(d, "/wt/1", "C-1", "x", selfProcess());
     const b = enqueue(d, "/wt/2", "C-2", "x");
     const c = enqueue(d, "/wt/3", "C-3", "x");
     expect(tryTurn(d, a, undefined, priorityNow(ws(root))).mine).toBe(true);
     setTier(root, "C-3", "P1", "--reason", "x");
-    expect(tryTurn(d, c, undefined, priorityNow(ws(root)))).toEqual({ mine: false, ahead: 1 }); // only C-1, landing
+    expect(tryTurn(d, c, undefined, priorityNow(ws(root)))).toEqual({ mine: false, ahead: 1 }); // only C-1, landing; P1 asks nothing
     expect(tryTurn(d, b, undefined, priorityNow(ws(root)))).toEqual({ mine: false, ahead: 2 });
+    setTier(root, "C-3", "P0", "--relayed", "最急");
+    expect(tryTurn(d, c, undefined, priorityNow(ws(root))).preempt?.map((p) => p.subject)).toEqual(["C-1"]);
     finishEntry(d, a, "landed", "sha");
     expect(tryTurn(d, c, undefined, priorityNow(ws(root))).mine).toBe(true);
   });
