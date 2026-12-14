@@ -23,6 +23,18 @@ function ps(args: readonly string[], zone: "utc" | "local" = "utc"): { code: num
   }
 }
 
+/**
+ * Whether a child process has ended, read from the process table: no such process, or one that ended and waits to be
+ * reaped (state Z). For a caller that waits synchronously, whose event loop never runs to record the child's exit
+ * (BR-2724). Undefined when the table cannot be read.
+ */
+export function childEnded(pid: number): boolean | undefined {
+  const r = ps(["-o", "stat=", "-p", String(pid)]);
+  if (!r) return undefined;
+  const stat = r.out.trim();
+  return r.code !== 0 || stat === "" || stat.startsWith("Z");
+}
+
 /** The start time of a live process; null when no process has this pid; undefined when the table cannot be read. */
 export function processStart(pid: number, zone: "utc" | "local" = "utc"): string | null | undefined {
   const r = ps(["-o", "lstart=", "-p", String(pid)], zone);

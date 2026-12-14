@@ -53,6 +53,15 @@ export interface Running {
   reviewTree?: string | undefined;
   /** The temporary worktree at the landed commit the review after landing reads the documents from, while it exists (BR-2441). */
   readTree?: string | undefined;
+  /**
+   * Set, synchronously, just before the landing starts moving main: locking its batch's members, entering the gate, or the
+   * compare-and-swap. A P0 entry's request to step back is declined from then on (BR-2724).
+   */
+  finishing?: boolean | undefined;
+  /** The branch's commit when this turn began, before its rebase and stamps (BR-2244): where an interrupted landing puts it back (BR-2724). */
+  turnBefore?: string | undefined;
+  /** Once the turn is taken: what the landing needs to hand its entry to a new process when a P0 entry interrupts it (BR-2724). */
+  restart?: { readonly reexec: import("./reexec.ts").Reexec; readonly standing: Omit<import("./reexec.ts").Standing, "deadline">; readonly timeoutMs: number } | undefined;
 }
 
 /** The set of process groups a signal to the landing stops (BR-2099); a command started with `detached: true` adds its own. */

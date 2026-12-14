@@ -140,6 +140,16 @@ export function keptPlaces(db: CoordDb): (QueueEntry & { readonly keep_until: st
     .all(iso(now()));
 }
 
+/** A landing under way that a waiting P0 entry may ask to step back (BR-2724): its entry, process and change. */
+export interface Preemptible {
+  readonly id: number;
+  readonly pid: number;
+  readonly pidStart: string;
+  readonly subject: string | null;
+  /** The P0 change asking. */
+  readonly by: string | null;
+}
+
 /** The outcome of one try for the turn. `lost` is set when this entry is no longer waiting (BR-2144). */
 export interface Turn {
   readonly mine: boolean;
@@ -156,6 +166,8 @@ export interface Turn {
   readonly aheadIn?: readonly { readonly lane: string; readonly ahead: number }[];
   /** A parked entry's holder probed as gone: it was not marked abandoned, and the landing dispatcher is to be started (BR-2098, D-197). */
   readonly revive?: true;
+  /** This entry is P0 and these landings under way, of a lower tier and not yet asked, hold it back: it may interrupt them (BR-2724). */
+  readonly preempt?: readonly Preemptible[];
 }
 
 /** How a batch refusal is kept in the queue row's `result`, so the member's own lander can read it back (BR-2173). */
@@ -306,7 +318,7 @@ export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, 
     // reason: a landing that is under way is never interrupted, even by an entry ahead of it in order that took its kept place back (BR-2178).
     const me = db.db.query<{ id: number; subject: string | null; lanes: string | null; target: string | null }, [number]>("SELECT id, subject, lanes, target FROM queue WHERE id = ?").get(entryId)!;
     // reason: each target (main, each line) has a queue of its own; a landing on another branch never holds this one back (BR-2718, D-207)
-    const others = db.db.query<{ id: number; subject: string | null; state: string; lanes: string | null }, [number, string | null]>("SELECT id, subject, state, lanes FROM queue WHERE id != ? AND state IN ('waiting','landing') AND target IS ?").all(entryId, me.target);
+    const others = db.db.query<{ id: number; subject: string | null; state: string; lanes: string | null; pid: number | null; pid_start: string | null; preempt: string | null; batch: number | null; gate_at: string | null }, [number, string | null]>("SELECT id, subject, state, lanes, pid, pid_start, preempt, batch, gate_at FROM queue WHERE id != ? AND state IN ('waiting','landing') AND target IS ?").all(entryId, me.target);
     // reason: priority only reorders who goes next; a landing under way is never interrupted (BR-2232, BR-2178).
     const before = others.filter((o) => o.state === "landing" || landsBefore(o, me, priority));
     const mine = laneList(me.lanes);
@@ -314,12 +326,27 @@ export function tryTurn(db: CoordDb, entryId: number, staleMs = QUEUE_STALE_MS, 
     // transaction, so the lanes are taken all at once or not at all and two entries never hold half each (BR-2674, D-174)
     const blocking = mine === null ? before : before.filter((o) => sharesLane(mine, laneList(o.lanes)));
     const ahead = blocking.length;
-    if (ahead === 0) db.db.query("UPDATE queue SET state = 'landing' WHERE id = ? AND state = 'waiting'").run(entryId);
-    if (mine === null) return { mine: ahead === 0, ahead, ...revive };
+    // reason: a request left from an earlier turn of this entry would stop the one it takes now from being asked (BR-2724)
+    if (ahead === 0) db.db.query("UPDATE queue SET state = 'landing', preempt = NULL WHERE id = ? AND state = 'waiting'").run(entryId);
+    const preempt = ahead === 0 ? [] : preemptible(me.subject, blocking, priority);
+    const asked = preempt.length > 0 ? { preempt } : {};
+    if (mine === null) return { mine: ahead === 0, ahead, ...revive, ...asked };
     const aheadIn = mine.map((lane) => ({ lane, ahead: blocking.filter((o) => { const l = laneList(o.lanes); return l === null || l.includes(lane); }).length }));
-    return { mine: ahead === 0, ahead, aheadIn, ...revive };
+    return { mine: ahead === 0, ahead, aheadIn, ...revive, ...asked };
   });
   return tx.immediate();
+}
+
+/**
+ * The landings under way among `blocking` that a P0 entry may ask to step back (BR-2724): only when `subject` is P0, and
+ * only landings of a lower tier, holding their own turn (not a batch member), not in the gate that moves main, with a process to signal and not asked yet
+ * this turn. The waiting entries of a lower tier need nothing: the P0 entry goes before them anyway (BR-2605).
+ */
+function preemptible(subject: string | null, blocking: readonly { id: number; subject: string | null; state: string; pid: number | null; pid_start: string | null; preempt: string | null; batch: number | null; gate_at: string | null }[], priority: Priority): Preemptible[] {
+  if (tierIn(subject, priority) !== "P0") return [];
+  return blocking
+    .filter((o) => o.state === "landing" && o.batch === null && o.gate_at === null && o.preempt === null && o.pid !== null && o.pid_start !== null && tierIn(o.subject, priority) !== "P0")
+    .map((o) => ({ id: o.id, pid: o.pid!, pidStart: o.pid_start!, subject: o.subject, by: subject }));
 }
 
 /** An entry's lanes (BR-2674): null for an entry queued while main had no lanes, which holds every lane. */

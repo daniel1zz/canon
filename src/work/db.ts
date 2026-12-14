@@ -361,6 +361,9 @@ const ADDED_COLUMNS: readonly (readonly [string, string])[] = [
   ["queue", "parked TEXT"],
   // The line branch a landing moves (BR-2718, D-207); null for main. Entries of different targets never wait for each other.
   ["queue", "target TEXT"],
+  // A P0 entry asked the landing holding this entry's turn to step back ('requested'), or the landing said no for this turn
+  // ('declined'); null otherwise, and cleared when an entry takes its turn (BR-2724, D-209).
+  ["queue", "preempt TEXT"],
 ];
 
 /**

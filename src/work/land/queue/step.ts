@@ -5,6 +5,7 @@ import { ok } from "../../../kernel/result.ts";
 import { tryTurn, type Priority, type Turn } from "./queue.ts";
 import type { Proc } from "../../claims/liveness.ts";
 import { predictedConflicts } from "./wait.ts";
+import { requestPreemption } from "./preempt.ts";
 
 /**
  * One step of waiting in the landing queue, the same for a landing process waiting itself and for the landing dispatcher
@@ -66,6 +67,8 @@ export interface StepOptions {
 
 export function waitStep(w: Waiter, s: Waiting, priority: Priority, say: Say, opts: StepOptions = {}): Step {
   const turn = tryTurn(w.db, w.entry, w.staleMs, priority, { ms: w.keepMs, actor: w.actor }, { ...(opts.frozen ? { frozen: true } : {}), ...(opts.self ? { self: opts.self } : {}), ...(opts.probes ? { probes: opts.probes } : {}) });
+  // reason: a P0 entry asks the lower-tier landings under way that hold it back to step back (BR-2724, D-209)
+  if (turn.preempt) requestPreemption(w.db, w.actor, turn.preempt, say);
   let left = false;
   if (!turn.batched && s.batchedSince !== undefined) {
     // reason: the deadline moves later by the time spent in the batch, so a member that comes back keeps the wait it had left (BR-2048, issue #75).

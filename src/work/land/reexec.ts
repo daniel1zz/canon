@@ -2,7 +2,7 @@ import { closeSync, openSync, readFileSync, renameSync, statSync, writeFileSync 
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import type { Say, Workspace } from "../workspace.ts";
-import type { Proc } from "../claims/liveness.ts";
+import { childEnded, type Proc } from "../claims/liveness.ts";
 import type { LanderBinding } from "../claims/claims.ts";
 import { canonBuild } from "../../kernel/build.ts";
 import { err, ok, type Result } from "../../kernel/result.ts";
@@ -279,4 +279,69 @@ export function takeOver(ws: Workspace, h: Handover, at: { readonly subject: str
   }
   const binding = moved.claim && h.prior ? { worktree: ws.root, actor: ws.actor, lander, prior: h.prior } : undefined;
   return ok({ entry: h.entry, close, binding, deadline: h.deadline, queued: h.queued });
+}
+
+/**
+ * A landing a P0 entry interrupted (BR-2724) hands its entry, now waiting again at the same id, to a new process of the
+ * canon it was started from, on the same run, as a handover to a newly installed canon does (BR-2704); the new process
+ * waits on and parks (BR-2707). Synchronous: it runs from the signal handler, so the landing's own steps cannot go on
+ * meanwhile. True once the new process holds the entry: the run's pid file names it. False, said, when it does not take
+ * the entry within HANDOVER_WAIT_MS (it is then killed) or ends first; an entry it took and then left is taken back.
+ */
+export function handOverSync(ws: Workspace, r: Reexec, s: Standing, say: Say): boolean {
+  const binding = r.binding();
+  const handover: Handover = { v: 1, entry: s.entry, from: r.lander, actor: ws.actor, worktree: ws.root, subject: s.subject, branch: s.branch, close: s.close, prior: binding?.prior ?? null, deadline: s.deadline, queued: s.queued, build: canonBuild(), installed: r.watch.started.path };
+  const path = join(r.run, "handover.json");
+  let child: Subprocess;
+  try {
+    writeFileSync(`${path}.tmp`, JSON.stringify(handover));
+    renameSync(`${path}.tmp`, path);
+    const out = openSync(join(r.run, "out"), "a");
+    const errs = openSync(join(r.run, "err"), "a");
+    try {
+      // reason: started like the landing itself, as BR-2704 starts a newly installed canon (BR-2390)
+      child = Bun.spawn([...landCommand(), "work", "land", ...r.argv], { cwd: process.cwd(), stdout: out, stderr: errs, stdin: "ignore", detached: true, env: { ...(process.env as Record<string, string>), [RUN_ENV]: `${process.pid}:${r.run}`, [HANDOVER_ENV]: path } });
+    } finally {
+      closeSync(out);
+      closeSync(errs);
+    }
+  } catch (e) {
+    say(`canon: the process to wait on at this landing's place could not be started: ${(e as Error).message}`);
+    return false;
+  }
+  const until = Date.now() + HANDOVER_WAIT_MS;
+  const beat = waitPollMs(ws.config.landerStaleMs);
+  let beaten = Date.now();
+  for (;;) {
+    // reason: this loop is synchronous, so the event loop that records the child's exit never runs; the process table says it (BR-2724)
+    const ended = exitedOf(child) || childEnded(child.pid) === true;
+    const held = entryHolder(ws.db, s.entry);
+    if (held?.pid === child.pid && held.pidStart !== null) {
+      const taker = { pid: child.pid, start: held.pidStart };
+      if (!ended) {
+        writeRunProcess(r.run, taker);
+        return true;
+      }
+      // reason: it took the entry and ended before this landing left; taking it back keeps the entry from a dead lander (BR-2098)
+      moveEntry(ws.db, s.entry, taker, r.lander, { worktree: ws.root, actor: ws.actor }, () => {});
+      say(`canon: the process started to wait on at this landing's place took queue entry ${s.entry} and then ${howEnded(child)}`);
+      return false;
+    }
+    if (ended) {
+      say(`canon: the process started to wait on at this landing's place ${howEnded(child)} before taking queue entry ${s.entry}; what it said is in this landing's standard error`);
+      return false;
+    }
+    if (Date.now() > until) {
+      child.kill("SIGKILL");
+      say(`canon: the process started to wait on at this landing's place did not take queue entry ${s.entry} within ${HANDOVER_WAIT_MS / 1000} s`);
+      return false;
+    }
+    // reason: nobody beats a waiting entry while this landing hands it over, so it is beaten here, only while still its own (BR-2044)
+    if (Date.now() - beaten >= beat) {
+      beatWaiting(ws.db, s.entry, r.lander);
+      beaten = Date.now();
+    }
+    // reason: each poll spawns ps, so it polls at a quarter second rather than handOver's 50 ms (C-836)
+    Bun.sleepSync(250);
+  }
 }

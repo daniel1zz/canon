@@ -608,6 +608,8 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
           const moved = landing.slice(1).find(memberMoved);
           if (moved) return { ok: false, why: `${name(moved)} changed or left while the batch waited at the gate` };
           // reason: all members are locked in at once, after the last check, so none can give its entry up while main moves (issue #42)
+          // reason: from here a P0 entry's request to step back is declined (BR-2724)
+          t.running.finishing = true;
           return lockBatch(ws.db, t.entry, memberIds) ? { ok: true } : { ok: false, why: "a member left the batch (its lander stopped)" };
         },
         unlock: () => unlockBatch(ws.db, t.entry, memberIds),
@@ -639,6 +641,8 @@ export async function landBatch(ws: Workspace, opts: LandOptions, say: Say, t: {
       snapshots = gate.snapshots;
     } else {
     // reason: all members are locked in at once, after the last check, so none can give its entry up while main moves (issue #42).
+    // reason: from here a P0 entry's request to step back is declined (BR-2724)
+    t.running.finishing = true;
     if (!lockBatch(ws.db, t.entry, memberIds)) {
       return giveUp("a member left the batch (its lander stopped)", "lock");
     }

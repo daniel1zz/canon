@@ -59,7 +59,8 @@ import { loadDetail } from "../session/load.ts";
 import { closeRetired } from "../../knowledge/review/findings/findings.ts";
 import { leaveOnLanding } from "./batch/groups.ts";
 import { startBeater } from "./queue/beater.ts";
-import { handOver, InstallWatch, takeOver, type Handover, type Reexec } from "./reexec.ts";
+import { handOver, handOverSync, InstallWatch, takeOver, type Handover, type Reexec } from "./reexec.ts";
+import { declinePreemption, PREEMPT_SIGNAL, preemptRequested, preemptedBy, stepBack } from "./queue/preempt.ts";
 import { handedOff, recordExit } from "./detach.ts";
 import { canonBuild } from "../../kernel/build.ts";
 import { EXIT } from "../../invocation/command.ts";
@@ -474,8 +475,47 @@ async function guarded(ws: Workspace, say: Say, subject: string | null, lander: 
     if (h.bound) unbindFromLander(ws.db, h.bound);
     process.exit(signal === "SIGINT" ? 130 : 143);
   };
+  // A P0 entry asks this landing to step back (BR-2724): it declines once it has started moving main or cannot hand its
+  // entry over; otherwise it cleans up as for a signal (BR-2099) but keeps its close commit, puts its entry back to waiting
+  // at the same id and hands it to a new process on the same run. Synchronous, so the landing's steps cannot go on meanwhile.
+  const onPreempt = () => {
+    const entry = h.entry;
+    if (entry === undefined || !lander) return;
+    const decline = (why: string) => {
+      declinePreemption(ws.db, ws.actor, entry, subject, why);
+      say(`canon: a P0 landing asked this one to step back; it goes on: ${why}`);
+    };
+    if (!preemptRequested(ws.db, entry, lander)) return decline("it is in the gate that moves main or in a batch");
+    if (h.running.finishing) return decline("it has started moving main");
+    const restart = h.running.restart;
+    if (!restart) return decline("it is not a background landing that can hand its queue entry to a new process");
+    const by = preemptedBy(ws.db, entry);
+    const stopped = stopGroupsSync([...(h.running.groups ?? [])]);
+    if (stopped.left.length > 0) say(`process group(s) the landing started still run after SIGKILL: ${stopped.left.join(", ")}; stop them with kill -KILL -<group>`);
+    h.running.review?.kill();
+    if (h.running.reviewTree !== undefined) removeReviewTree(ws, h.running.reviewTree);
+    removeBatchWorktrees(ws, entry);
+    if (rebaseInProgress(wt)) git(wt, "rebase", "--abort");
+    // reason: the next turn rebases from the branch as it was before this one and stamps the close commit again (BR-2244)
+    if (h.running.turnBefore !== undefined) git(wt, "reset", "-q", "--keep", h.running.turnBefore);
+    const back = stepBack(ws.db, ws.actor, entry, lander, subject, "turn");
+    if (back && handOverSync(ws, restart.reexec, { ...restart.standing, deadline: Date.now() + restart.timeoutMs }, say)) {
+      say(`canon: interrupted by ${by ?? "a P0 landing"} (P0); back in the queue at its place (entry ${entry}), it lands again after that change`);
+      // reason: the claim binding moved to the new process with the entry (BR-2704), so it is not unbound here
+      handedOff();
+    }
+    // reason: the entry keeps its place for this change's next landing from this worktree, as a stopped landing's does (BR-2368, BR-2724)
+    failIfActive(ws.db, entry, "killed", lander, ws.config.landKeepPlaceMs);
+    const until = keptUntil(ws.db, entry);
+    ws.db.event(ws.actor, "land.killed", subject, { signal: PREEMPT_SIGNAL, preempted: true, ...(until ? { keeps_place_until: until } : {}), ...(stopped.left.length > 0 ? { left_running: stopped.left } : {}) });
+    if (h.close) reopen(wt, h.close, say);
+    if (h.bound) unbindFromLander(ws.db, h.bound);
+    say(`canon: interrupted by ${by ?? "a P0 landing"} (P0), but no process took this landing's place in the queue${until ? `; landing again from this worktree before ${until} puts it back at its place` : ""}`);
+    process.exit(EXIT.env);
+  };
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
+  process.on(PREEMPT_SIGNAL, onPreempt);
   let out: LandOutcome | undefined;
   try {
     out = await body(h);
@@ -485,6 +525,7 @@ async function guarded(ws: Workspace, say: Say, subject: string | null, lander: 
     if (h.bound) unbindFromLander(ws.db, h.bound);
     process.off("SIGTERM", onSignal);
     process.off("SIGINT", onSignal);
+    process.off(PREEMPT_SIGNAL, onPreempt);
   }
 }
 
@@ -592,6 +633,9 @@ async function waitAndLand(ws: Workspace, opts: LandOptions, say: Say, t: Turn):
     await Bun.sleep(poll);
   }
 
+  // reason: from here a P0 entry may interrupt this landing, which then hands its entry to a new process (BR-2724); also a
+  // turn the dispatcher took for it (BR-2709)
+  if (t.reexec) t.running.restart = { reexec: t.reexec, standing: { entry, subject, branch: t.branch, close: t.close !== undefined, queued: s.queued }, timeoutMs: opts.timeoutMs };
   // The heartbeat runs from the moment this lander has its turn until the landing ends, through the floor,
   // the review and before_land, so a slow step never makes a later lander think this one died (BR-2049).
   // reason: from a worker thread, so one long synchronous step (a git rebase, a worktree's checkout hooks) cannot hold
@@ -682,6 +726,8 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   // The branch as it was before the rebase: what the close commit's pass records were computed on (BR-2244).
   const before = git(wt, "rev-parse", "HEAD");
   if (!before.ok) return refuse("environment", before.error.message);
+  // reason: a landing a P0 entry interrupts puts its branch back here, so its next turn rebases from it (BR-2724, BR-2244)
+  t.running.turnBefore = before.value;
   say(`rebase onto ${main} ${base.value.slice(0, 9)}`);
   rebasedOnto = base.value;
   const reb = git(wt, "rebase", "-q", base.value);
@@ -857,6 +903,8 @@ async function landTurn(ws: Workspace, opts: LandOptions, say: Say, t: Turn): Pr
   } else {
     // reason: main can get a failure record while this landing tests; checked again as main moves (BR-2644, #348); so are
     // the owner's approval of the changes it closes, which can be withdrawn during the floor (BR-2616, BR-2634)
+    // reason: from here a P0 entry's request to step back is declined (BR-2724)
+    t.running.finishing = true;
     const moved = moveMainGuarded(ws, base.value, head.value, [me], [{ subject, wt, facts: () => treeFacts(ws, wt, base.value, base.value, head.value), closing: steps.closing }]);
     if (moved.kind === "stale") return refuse("delegation", moved.message);
     if (moved.kind === "closing") return refuse(moved.reason, moved.message);
