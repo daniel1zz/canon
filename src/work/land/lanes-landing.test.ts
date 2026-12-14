@@ -366,10 +366,8 @@ describe("the gate (BR-2676)", () => {
       sh(s.worktree, "add", "-A");
       sh(s.worktree, "commit", "-qm", "gate");
       commitFile(s.worktree, "game/a.gd", "a\n");
-      const answer = (text: string) => {
-        const now = new Date().toISOString();
-        ws(root).db.db.query("INSERT INTO questions(subject, asked_by, question, options, answer, answered_by, asked_at, answered_at) VALUES (NULL, 'agent:a', ?, '[\"批准\",\"不批准\"]', ?, 'human:dz', ?, ?)").run(`approve ${s.change}: 设计稿?`, text, now, now);
-      };
+      // reason: the owner's verdict is a record with no text, as canon approve and canon reject write it (BR-2725, D-212)
+      const answer = (text: "批准" | "不批准") => void ws(root).db.event("agent:a", text === "批准" ? "owner.approve" : "owner.reject", s.change, {});
       answer("批准");
       writeFileSync(join(sync, "hold-game"), "");
       const said: string[] = [];
@@ -382,7 +380,7 @@ describe("the gate (BR-2676)", () => {
       writeFileSync(join(sync, "go-game"), "");
       const r = await landing;
       expect(r).toMatchObject({ kind: "refused", reason: "owner-gate" });
-      expect(r.kind === "refused" && r.message).toContain('answered "不批准"');
+      expect(r.kind === "refused" && r.message).toContain("the owner's latest word was no");
       expect(said.some((l) => l.includes("without touching lane(s) game; running canon check and before_land again"))).toBe(moves);
       expect(sh(root, "rev-parse", "main")).toBe(tip);
       expect(events(root, "land.ok")).toEqual([]);
@@ -825,10 +823,8 @@ describe("the owner gate is checked again when a lane landing rebases in the gat
       sh(s.worktree, "add", "-A");
       sh(s.worktree, "commit", "-qm", "gate");
       commitFile(s.worktree, "game/a.gd", "a\n");
-      const answer = (text: string) => {
-        const now = new Date().toISOString();
-        ws(root).db.db.query("INSERT INTO questions(subject, asked_by, question, options, answer, answered_by, asked_at, answered_at) VALUES (NULL, 'agent:a', ?, '[\"批准\",\"不批准\"]', ?, 'human:dz', ?, ?)").run(`approve ${s.change}: 设计稿?`, text, now, now);
-      };
+      // reason: the owner's verdict is a record with no text, as canon approve and canon reject write it (BR-2725, D-212)
+      const answer = (text: "批准" | "不批准") => void ws(root).db.event("agent:a", text === "批准" ? "owner.approve" : "owner.reject", s.change, {});
       answer("批准");
       writeFileSync(join(sync, "hold-game"), "");
       const said: string[] = [];
@@ -844,7 +840,7 @@ describe("the owner gate is checked again when a lane landing rebases in the gat
       const gateHooks = lines(join(sync, "hooks")).filter((l) => l.startsWith("gate "));
       if (revoke) {
         expect(r).toMatchObject({ kind: "refused", reason: "owner-gate" });
-        expect(r.kind === "refused" && r.message).toContain('answered "不批准"');
+        expect(r.kind === "refused" && r.message).toContain("the owner's latest word was no");
         // the check after the re-rebase refused it, before before_land ran in the gate (and before the check as main moves)
         expect(gateHooks).toEqual([]);
         expect(sh(root, "rev-parse", "main")).toBe(tip);
