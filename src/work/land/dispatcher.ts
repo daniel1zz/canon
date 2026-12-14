@@ -107,6 +107,12 @@ const stamp = () => new Date().toISOString();
 export const FAIL_STEP_ENV = "CANON_DISPATCH_FAIL_ENTRY";
 
 /**
+ * A test hook: milliseconds each wait step takes at least, so a round lasts a known time whatever the machine's load, and
+ * a test can show the round's own beats keep every held entry's heartbeat fresh (BR-2708, BR-2044, #403).
+ */
+export const SLOW_STEP_ENV = "CANON_DISPATCH_STEP_MS";
+
+/**
  * `canon work land --dispatch` (BR-2706): registers, then runs rounds until it holds nothing and nothing waits for it.
  * Returns the exit code. A signal only ends it: the entries it holds wait for the next dispatcher (BR-2099).
  */
@@ -306,6 +312,8 @@ export async function runDispatcher(ws: Workspace): Promise<number> {
     // reason: an entry the last dispatcher took the turn for and died before a landing process took it on goes on now (BR-2710)
     if (row?.state === "landing" && row.batch === null) return depart(h, "its turn came", true);
     if (process.env[FAIL_STEP_ENV] === String(h.id)) throw new Error(`${FAIL_STEP_ENV} names entry ${h.id}`);
+    const slow = Number(process.env[SLOW_STEP_ENV] ?? "0");
+    if (slow > 0) Bun.sleepSync(slow);
     const w: Waiter = { db, entry: h.id, wt: p.worktree, main: p.park.main, staleMs: p.park.staleMs, keepMs: p.park.keepMs, actor: p.actor };
     const frozen = p.park.staleMs > 0 && gap > p.park.staleMs;
     const r = waitStep(w, h.waiting, priority, (l) => out(h, l), { frozen, predict: () => Date.now() - roundStart < poll, self, probes });
