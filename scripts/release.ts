@@ -48,8 +48,10 @@ const settings = reviewSettingsOn(cwd, "HEAD");
 if (!settings.ok) fail(2, settings.error.message);
 const s = settings.value;
 const reviewer = s.review;
-// reason: with no reviewer the check cannot run, and an unchecked release is what reached projects in #159 and #182; fail loud (BR-2411)
-if (reviewer === undefined || reviewer === "none") fail(4, "canon/config.yaml sets no `review` command; the release check cannot run and nothing is published");
+// reason: an unset reviewer may be a mistake, so it still fails loud (#159, #182); `none` is the project's own choice to skip
+// the check, and the release goes on unchecked, saying so (BR-2411, D-211)
+if (reviewer === undefined) fail(4, "canon/config.yaml sets no `review` command; the release check cannot run and nothing is published");
+const skipCheck = reviewer === "none";
 
 const KIND = "release.review";
 function earlier(hash: string): EarlierVerdict | undefined {
@@ -65,26 +67,33 @@ const baseline = loadBaseline(cwd, checkOnly ? w.primary : primary, shippedTexts
   const row = w.db.db.query<{ detail: string }, [string, string]>("SELECT detail FROM events WHERE kind = ? AND json_extract(detail, '$.commit') = ? ORDER BY id DESC LIMIT 1").get(PUBLISHED, commit);
   return row ? (JSON.parse(row.detail) as { guide?: string }).guide : undefined;
 });
-if (!baseline.ok) fail(4, `the release check could not run: ${baseline.error.message}; nothing is published`);
-if (baseline.value) say(`baseline: the release ${baseline.value.commit.slice(0, 9)}${baseline.value.guide === undefined ? " (it recorded no guide: the whole guide counts as changed)" : ""}`);
-else say("baseline: none (nothing was released yet): every line counts as changed");
-const check = await releaseCheck({
-  cwd,
-  reviewer,
-  limits: { timeoutMs: s.reviewTimeoutMs, kind: "release", keep: logFile(w.db, `release-review-${green.slice(0, 12)}`) },
-  budgetBytes: s.reviewMaxPromptBytes,
-  parallel: s.reviewParallel,
-  guide: WORKFLOW_GUIDE,
-  baseline: baseline.value,
-  earlier,
-  record: (hash, v) => w.db.event(w.actor, KIND, null, { hash, verdict: v.verdict, findings: v.findings, commit: green }),
-});
-if (!check.ok) fail(4, `the release check could not run: ${check.error.message}; nothing is published`);
-const c = check.value;
-say(`check ok${c.unchanged ? ` (the same texts as the release ${baseline.value?.commit.slice(0, 9)}: nothing changed, the review command did not run)` : c.reused ? " (these texts were checked before: findings reused, the review command did not run)" : ` (${c.calls} call(s))`}`);
-// reason: a duplicate in the shipped texts is a quality reminder, never a reason to keep the old release (D-139)
-for (const f of c.findings) say(`note: ${f}`);
-if (checkOnly) process.exit(0);
+if (skipCheck) {
+  say("check skipped: canon/config.yaml sets `review: none`, so the shipped skills and the work guide are not reviewed for duplicates");
+  if (checkOnly) process.exit(0);
+} else await runCheck(reviewer);
+
+async function runCheck(by: string): Promise<void> {
+  if (!baseline.ok) fail(4, `the release check could not run: ${baseline.error.message}; nothing is published`);
+  if (baseline.value) say(`baseline: the release ${baseline.value.commit.slice(0, 9)}${baseline.value.guide === undefined ? " (it recorded no guide: the whole guide counts as changed)" : ""}`);
+  else say("baseline: none (nothing was released yet): every line counts as changed");
+  const check = await releaseCheck({
+    cwd,
+    reviewer: by,
+    limits: { timeoutMs: s.reviewTimeoutMs, kind: "release", keep: logFile(w.db, `release-review-${green.slice(0, 12)}`) },
+    budgetBytes: s.reviewMaxPromptBytes,
+    parallel: s.reviewParallel,
+    guide: WORKFLOW_GUIDE,
+    baseline: baseline.value,
+    earlier,
+    record: (hash, v) => w.db.event(w.actor, KIND, null, { hash, verdict: v.verdict, findings: v.findings, commit: green }),
+  });
+  if (!check.ok) fail(4, `the release check could not run: ${check.error.message}; nothing is published`);
+  const c = check.value;
+  say(`check ok${c.unchanged ? ` (the same texts as the release ${baseline.value?.commit.slice(0, 9)}: nothing changed, the review command did not run)` : c.reused ? " (these texts were checked before: findings reused, the review command did not run)" : ` (${c.calls} call(s))`}`);
+  // reason: a duplicate in the shipped texts is a quality reminder, never a reason to keep the old release (D-139)
+  for (const f of c.findings) say(`note: ${f}`);
+  if (checkOnly) process.exit(0);
+}
 
 function build(outfile: string): Result<void> {
   if (process.env["CANON_RELEASE_BUILD"] === "fake") {

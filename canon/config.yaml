@@ -70,20 +70,18 @@ land_batch_max: agent
 # pnpm 在 pnpm-workspace.yaml 里写 virtualStoreType: global：每个 worktree 的 node_modules 只放指向全局仓库的链接（pnpm.io/git-worktrees）。
 # 每个变更一个端口（D-41）：在这里写 ports: 4100-4199 这样的范围，setup 和 hook 命令的环境里就有 CANON_PORT；canon 自己不起本地服务，没有设。
 setup: "bun install"
-# 规则和决策文字的评审：从 stdin 读提示，在 stdout 输出 JSON 结论
-# gpt-6.1-terra 经 OpenAI chat API 直接调用（负责人 2026-11-15，照 zhushenkongjian；地址、key、模型在主 checkout 的 .claude/review.local.json，不进 git）
-review: "scripts/review-api.sh"
+# 规则和决策文字的评审：负责人 2026-12-14 去掉每次的被动评审（D-211），合入后的规则评审、发布前的重复评审都不做。
+# 恢复时设回 "scripts/review-api.sh"（gpt-6.1-terra 经 OpenAI chat API，地址、key、模型在主 checkout 的 .claude/review.local.json）
+review: none
+review_preview: false
 # gpt-6.1-terra reads far more than the 250 KB default; 600 KB as zhushenkongjian: C-514's review was 131 calls at 400 KB and would be 6 at 600 KB (owner 2026-11-15, #233)
 review_max_prompt_kb: 600
 # 合入移动 main 之后把 main 推到这个 git 远端（D-38、BR-2259）；推送失败不改变合入结果，canon brief 提示没推上去的提交数
 remote: origin
 # 生命周期 hook（D-2、D-3）：每项是一条命令或命令列表
 hooks:
-  after_land:
-    # 评审的批量阈值 review_max_unreviewed、review_max_age_minutes 写在顶层，不在 hooks 下
-    # 合入后的代码评审（C-2）：只找安全和并发问题，一个根因一个 issue，写到 GitHub（负责人 2026-11-03 同意开启）；和规则评审用同一个命令（负责人 2026-11-15）
-    # FORCE_PROMPT_CACHING_5M=1：每次评审的内容只用一次，5 分钟缓存的写入比 1 小时便宜（C-326）
-    - "env CANON_CODE_REVIEW_AI=scripts/review-api.sh bun scripts/code-review.ts"
+  # 合入后的代码评审（C-2）负责人 2026-12-14 去掉（D-211）；恢复时在 after_land 加回
+  # "env CANON_CODE_REVIEW_AI=scripts/review-api.sh bun scripts/code-review.ts"
   after_green:
     # main 的后台 floor 通过后，从这个测过的提交发布主 checkout 的 dist/canon（PATH 上的 canon）和它安装的 dist/skills，
     # 不从没测过的 main 构建：合入了把命令行弄坏的变更时，修复变更还能用旧的 canon 合进来（D-31、BR-2222）。

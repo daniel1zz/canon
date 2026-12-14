@@ -166,14 +166,26 @@ describe("release check (BR-2411)", () => {
     expect(first).not.toBe(second);
   });
 
-  test("BR-2411: with no review command configured the check exits 4 and publishes nothing", () => {
+  test("BR-2411: with no review command set the check exits 4 and publishes nothing", () => {
     const { root, run } = releaseRepo({ findings: [] });
-    writeFileSync(join(root, "canon/config.yaml"), 'floor: "true"\ntests: []\nreview: none\n');
+    writeFileSync(join(root, "canon/config.yaml"), 'floor: "true"\ntests: []\n');
     sh(root, "commit", "-qam", "no reviewer");
     const r = run();
     expect(r.code).toBe(4);
     expect(r.err).toContain("nothing is published");
     expect(existsSync(join(root, "dist/canon"))).toBe(false);
+  });
+
+  test("BR-2411: with review: none the check is skipped, said so, and the release is published", () => {
+    const { root, tools, run } = releaseRepo({ findings: [] });
+    // reason: a reviewer that would fail proves it is not called (D-211)
+    writeFileSync(join(tools, "review.sh"), "#!/bin/sh\ncat > /dev/null\nexit 3\n");
+    writeFileSync(join(root, "canon/config.yaml"), 'floor: "true"\ntests: []\nreview: none\n');
+    sh(root, "commit", "-qam", "reviews off");
+    const r = run();
+    expect(r.code).toBe(0);
+    expect(r.out + r.err).toContain("check skipped");
+    expect(existsSync(join(root, "dist/canon"))).toBe(true);
   });
 
   test("BR-2411: a review command that fails exits 4 and publishes nothing", () => {

@@ -232,12 +232,19 @@ export async function reviewBatch(i: BatchInput): Promise<Result<void>> {
 
 /** The review state of main for `canon work status` and `canon brief`: undefined when nothing waits (BR-2316). */
 export function unreviewed(ws: Workspace): { pending: Pending; due: boolean; head: string; reviewed: string } | undefined {
+  // reason: a project that took the code review out of after_land has nothing waiting for it, however old the ref (BR-2316, D-211)
+  if (reviewCommands(ws).length === 0) return undefined;
   const reviewed = readReviewedRef(ws.primary);
   const head = git(ws.primary, "rev-parse", "--verify", `refs/heads/${ws.config.main}`);
   if (reviewed === null || !head.ok) return undefined;
   const p = pendingRange(ws.primary, reviewed, head.value, landedEvents(ws.db));
   if (!p.ok || p.value.commits.length === 0 || !p.value.codeChanged || p.value.landings.length === 0) return undefined;
   return { pending: p.value, due: reviewDue(p.value, { maxUnreviewed: ws.config.reviewMaxUnreviewed, maxAgeMs: ws.config.reviewMaxAgeMs }), head: head.value, reviewed };
+}
+
+/** The `hooks.after_land` commands that run the code review (scripts/code-review.ts). */
+function reviewCommands(ws: Workspace): string[] {
+  return ws.config.hooks.after_land.filter((c): c is string => typeof c === "string" && c.includes("scripts/code-review.ts"));
 }
 
 /** The line `canon work status` and `canon brief` print while landings are not code-reviewed (BR-2316). */
@@ -255,7 +262,7 @@ export function unreviewedNotice(ws: Workspace): string[] {
  */
 export function startTrailingReview(ws: Workspace, say: Say): string | undefined {
   // reason: an entry with paths belongs to one landing's changes; the trailing batch spans landings, so only plain commands start here (BR-2198)
-  const commands = ws.config.hooks.after_land.filter((c): c is string => typeof c === "string" && c.includes("scripts/code-review.ts"));
+  const commands = reviewCommands(ws);
   if (commands.length === 0) return undefined;
   const u = unreviewed(ws);
   if (!u || !u.due || reviewRunning(ws.db)) return undefined;

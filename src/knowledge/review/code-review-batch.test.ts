@@ -221,6 +221,20 @@ describe("canon work status and canon brief about unreviewed landings", () => {
     expect(readFileSync(started, "utf8").trim()).toBe(third.head);
   });
 
+  it("BR-2316: once after_land no longer runs the code review, unreviewed landings are not mentioned", () => {
+    const r = setup();
+    writeFileSync(join(r.root, "canon/config.yaml"), `floor: "true"\ntests: []\nreview: none\nreview_max_unreviewed: 3\nhooks:\n  after_land:\n    - "true  # scripts/code-review.ts"\n`);
+    sh(r.root, "commit", "-qam", "hook");
+    review(r, land(r, "a.ts"));
+    land(r, "b.ts");
+    expect(canon(r.root, "work", "status")).toContain("not code-reviewed yet");
+    writeFileSync(join(r.root, "canon/config.yaml"), `floor: "true"\ntests: []\nreview: none\nreview_max_unreviewed: 3\n`);
+    sh(r.root, "commit", "-qam", "code review off");
+    land(r, "c.ts");
+    expect(canon(r.root, "work", "status")).not.toContain("code-reviewed");
+    expect(canon(r.root, "brief")).not.toContain("code-review");
+  });
+
   it("BR-2316: with nothing waiting neither command mentions code review", () => {
     const r = setup();
     review(r, land(r, "a.ts"), { CANON_NOW: minutesFromNow(61) });
