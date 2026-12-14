@@ -155,6 +155,9 @@ function verdictCmd(verdict: Verdict) {
   });
 }
 
+const approveCmd = verdictCmd("approve");
+const rejectCmd = verdictCmd("reject");
+
 /** `canon work batch`: the main session chooses which queued changes are tested together under `land_batch_max: agent` (BR-2695, D-186). */
 const batchCmd = takesMany(defineCommand({
   meta: { description: "Under land_batch_max: agent, put changes in one landing group (tested together when the first lands); --clear takes them out; no changes lists the groups (main session or a person only)" },
@@ -201,4 +204,4 @@ const batchCmd = takesMany(defineCommand({
   },
 }));
 
-export const landCommands: DomainCommands = { commands: [entry("land", 20, landCmd, "work"), entry("land", 20, choreLandCmd, "chore"), entry("unstall", 21, unstallCmd, "work"), entry("approve", 48, verdictCmd("approve")), entry("reject", 49, verdictCmd("reject")), entry("batch", 23, batchCmd, "work")] };
+export const landCommands: DomainCommands = { commands: [entry("land", 20, landCmd, "work"), entry("land", 20, choreLandCmd, "chore"), entry("unstall", 21, unstallCmd, "work"), entry("approve", 48, approveCmd), entry("reject", 49, rejectCmd), entry("batch", 23, batchCmd, "work")] };

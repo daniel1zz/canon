@@ -16,5 +16,7 @@ With land_batch_max: agent, changes are tested together only as the main session
 
 After it lands, the project's post-land commands run in the background: canon work after-land --wait <C-n> (your change: another landing may come after yours) waits for them and the rule review, prints each exit code and their review lines; use it instead of reading or polling the log.
 
-A change on a line (work start --line <name>, D-207) lands onto the line's branch in its own queue; the whole line goes into main only with canon line land <name>, after the owner approves the question it prints.` },
+A change on a line (work start --line <name>, D-207) lands onto the line's branch in its own queue; the whole line goes into main only with canon line land <name>, after the owner approves (canon approve line-<name>).
+
+A change with an owner_gate finishes only once the owner approved it: when they say so in the conversation, record it with canon approve <C-n>, and canon reject <C-n> when they say no or take it back; no question or wording is needed (D-212).` },
 ];
