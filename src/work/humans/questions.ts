@@ -75,12 +75,9 @@ export function withdraw(db: CoordDb, actor: string, id: number, reason: string,
   }).immediate();
 }
 
-/** An `approve C-n:` question: the owner's own approval of an owner_gate (BR-2616), never answered provisionally (BR-2636). */
-const APPROVAL = /approve\s+C-\d+\s*[:：]/i;
-
 /**
  * Gives an unanswered question a provisional answer (BR-2636, D-163): it stays the owner's to answer, but the change it
- * is about no longer waits on it. Not for a worker, an owner approval or a finding's verdict waiting on the owner.
+ * is about no longer waits on it. Not for a worker or a finding's verdict waiting on the owner.
  */
 export function provisional(db: CoordDb, actor: string, id: number, text: string, reason: string, worker: boolean): Result<void> {
   const answer = text.trim();
@@ -95,7 +92,6 @@ export function provisional(db: CoordDb, actor: string, id: number, text: string
     if (q.withdrawn !== null) return err("conflict", `question #${id} is withdrawn: ${q.withdrawn}`);
     if (q.provisional !== null) return err("conflict", `question #${id} already has the provisional answer ${JSON.stringify(q.provisional)}; it stands until the owner answers or the question is withdrawn`);
     // reason: an owner_gate approval is a block the owner asked for; deciding it for them would bypass it (BR-2636, D-158)
-    if (APPROVAL.test(q.question)) return err("refused", `question #${id} asks the owner to approve an owner_gate (BR-2616): only the owner answers it, never provisionally (BR-2636)`);
     // reason: a tier-C finding's verdict is the owner's (D-118); its question is not decided for them (BR-2636)
     if (db.db.query("SELECT 1 FROM review_findings WHERE question = ? AND closed_at IS NULL").get(id)) return err("refused", `question #${id} asks the owner's verdict on a review finding (BR-2461): only the owner answers it, never provisionally (BR-2636)`);
     db.db.query("UPDATE questions SET provisional = ?, provisional_by = ?, provisional_reason = ?, provisional_at = ? WHERE id = ?").run(answer, actor, why, iso(now()), id);

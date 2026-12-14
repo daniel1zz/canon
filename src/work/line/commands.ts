@@ -77,7 +77,7 @@ const sync = defineCommand({
 
 /** `canon line land` (BR-2721). */
 const landCmd = defineCommand({
-  meta: { description: "Land a whole line into main (D-207) once the owner approved it (canon human ask \"approve line-<name>: land line <name> into main?\"): in main's queue, sync main into the line, check that the line changes only its paths and canon's documents, and fast-forward main to the line's tip" },
+  meta: { description: "Land a whole line into main (D-207) once the owner approved it (canon approve line-<name>): in main's queue, sync main into the line, check that the line changes only its paths and canon's documents, and fast-forward main to the line's tip" },
   args: { line: { type: "positional", required: true, description: "The line's name, as main's canon/config.yaml declares it" } },
   async run({ args }) {
     const ws = workspace();

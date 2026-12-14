@@ -50,10 +50,8 @@ test("BR-2636 BR-2571: a provisional answer takes the change out of waiting-owne
   expect(count(f.root, "human.provisional")).toBe(1);
 });
 
-test("BR-2636: refused, changing nothing: an owner approval and a worker (1), empty reason or answer and a bad number (2), unknown (3), answered, withdrawn or already provisional (5)", () => {
+test("BR-2636: refused, changing nothing: a worker (1), empty reason or answer and a bad number (2), unknown (3), answered, withdrawn or already provisional (5)", () => {
   const f = fixture();
-  const approve = askOn(f.root, f.change, `approve ${f.change}: 看录像确认?`);
-  expect(canon(f.root, "agent:s1", "human", "provisional", String(approve), "批准", "--reason", "x").code).toBe(1);
   const q = askOn(f.root, f.change, "A6 怎么办？");
   expect(canon(f.root, "agent:s1:w1", "human", "provisional", String(q), "转出", "--reason", "x").code).toBe(1);
   expect(canon(f.root, "agent:s1", "human", "provisional", String(q), "转出", "--reason", "  ").code).toBe(2);

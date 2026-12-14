@@ -16,7 +16,8 @@ import { isWorker } from "../delegation/worker.ts";
 import { afterLandLines } from "../reminders/related.ts";
 import { changeStates } from "../../knowledge/changes/state.ts";
 import { normalizeSubject } from "../session/subject.ts";
-import { keepApproval } from "./owner-gate.ts";
+import { recordVerdict, type Verdict } from "./owner-gate.ts";
+import { declaredLine } from "../line/sync.ts";
 import { takesMany } from "../../invocation/strict.ts";
 import { isClosed } from "../../knowledge/changes/state.ts";
 import { batchMaxText } from "./config-keys.ts";
@@ -123,30 +124,36 @@ const unstallCmd = defineCommand({
   },
 });
 
-/** `canon work keep-approval`: the main session keeps the owner's approval of an earlier owner_gate text for the current one (BR-2626). */
-const keepApprovalCmd = defineCommand({
-  meta: { description: "Keep the owner's approval of an earlier owner_gate text after a wording fix (main session or a person only)" },
-  args: {
-    change: { type: "positional", required: true, description: "The gated change (C-n)" },
-    question: { type: "string", required: true, description: "The approve question the owner answered about the earlier text" },
-    reason: { type: "string", required: true, description: "Why the new text asks nothing the owner did not approve" },
-  },
-  run({ args }) {
-    const ws = workspace();
-    const id = normalizeSubject(String(args.change));
-    const question = Number(String(args.question).replace(/^#/, ""));
-    if (!Number.isInteger(question) || question <= 0) fail({ code: "invalid", message: `--question must be a question number, got ${JSON.stringify(args.question)}` });
-    const states = changeStates(ws, { delegatable: false });
-    if (!states.ok) fail(states.error);
-    const state = states.value.states.find((s) => s.id === id);
-    if (!state?.change) fail({ code: "not_found", message: `${id}: no such change` });
-    const gate = state.change.ownerGate;
-    if (gate === undefined) fail({ code: "refused", message: `${id} has no owner_gate to approve` });
-    const r = keepApproval(ws.db, ws.actor, id, gate, question, String(args.reason));
-    if (!r.ok) fail({ code: r.code, message: r.message });
-    say(`${id}: the owner's approval in question #${question} of ${JSON.stringify(r.from)} now covers ${JSON.stringify(gate)}; canon overview lists it for the owner to check`);
-  },
-});
+/**
+ * `canon approve` and `canon reject` (BR-2725, D-212): the main session or a person records the owner's verdict on a gated
+ * change or on landing a line, once it understood the owner; no text is asked or kept.
+ */
+function verdictCmd(verdict: Verdict) {
+  return defineCommand({
+    meta: { description: verdict === "approve" ? "Record that the owner approved a change's owner_gate (C-n) or landing a line (line-<name>), once they said so (main session or a person only)" : "Record that the owner did not approve a change's owner_gate (C-n) or landing a line (line-<name>) (main session or a person only)" },
+    args: { subject: { type: "positional", required: true, description: "The gated change (C-n), or line-<name> for landing a line" } },
+    run({ args }) {
+      const ws = workspace();
+      const raw = String(args.subject);
+      let subject: string;
+      if (/^line-/i.test(raw)) {
+        const found = declaredLine(ws, raw.slice("line-".length));
+        if ("message" in found) fail({ code: "not_found", message: found.message });
+        subject = `line-${found.line.name}`;
+      } else {
+        subject = normalizeSubject(raw);
+        const states = changeStates(ws, { delegatable: false });
+        if (!states.ok) fail(states.error);
+        const state = states.value.states.find((s) => s.id === subject);
+        if (!state?.change) fail({ code: "not_found", message: `${subject}: no such change` });
+        if (state.change.ownerGate === undefined) fail({ code: "invalid", message: `${subject} has no owner_gate${state.change.ownerGateNone !== undefined ? ` (none: ${state.change.ownerGateNone})` : ""}: it needs no owner approval` });
+      }
+      const r = recordVerdict(ws.db, ws.actor, subject, verdict);
+      if (!r.ok) fail({ code: r.code, message: r.message });
+      say(`${subject}: the owner's ${verdict === "approve" ? "approval" : "no"} is recorded (event ${r.event}); canon overview lists it for the owner to check`);
+    },
+  });
+}
 
 /** `canon work batch`: the main session chooses which queued changes are tested together under `land_batch_max: agent` (BR-2695, D-186). */
 const batchCmd = takesMany(defineCommand({
@@ -194,4 +201,4 @@ const batchCmd = takesMany(defineCommand({
   },
 }));
 
-export const landCommands: DomainCommands = { commands: [entry("land", 20, landCmd, "work"), entry("land", 20, choreLandCmd, "chore"), entry("unstall", 21, unstallCmd, "work"), entry("keep-approval", 22, keepApprovalCmd, "work"), entry("batch", 23, batchCmd, "work")] };
+export const landCommands: DomainCommands = { commands: [entry("land", 20, landCmd, "work"), entry("land", 20, choreLandCmd, "chore"), entry("unstall", 21, unstallCmd, "work"), entry("approve", 48, verdictCmd("approve")), entry("reject", 49, verdictCmd("reject")), entry("batch", 23, batchCmd, "work")] };

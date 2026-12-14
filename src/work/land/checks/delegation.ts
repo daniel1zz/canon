@@ -213,7 +213,7 @@ export function moveMainGuarded(ws: Workspace, expected: string, next: string, l
         for (const c of checks) {
           for (const d of c.closing ?? []) {
             if (d.ownerGate === undefined) continue;
-            const approval = approvalOf(ws.db, d.id, d.ownerGate);
+            const approval = approvalOf(ws.db, d.id);
             if (!approval.approved) return { kind: "closing", subject: c.subject, reason: "owner-gate", message: gateRefusal(d.id, d.ownerGate, approval, isWorker(ws.actor)) };
           }
         }

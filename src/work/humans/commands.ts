@@ -11,7 +11,6 @@ import { claimOfWorktree } from "../claims/claims.ts";
 import { changeOffMain, mainCorpus } from "../session/session.ts";
 import type { Workspace } from "../workspace.ts";
 import { hookStatus } from "../../install/hook.ts";
-import { approvalOf, askLine, askedGate } from "../land/owner-gate.ts";
 import { owner } from "./inbox-commands.ts";
 import { answer, answeredBy, ask, askOptions, isFreeAnswer, parseAsked, provisional, questions, recordActor, recordAsked, refuseRecord, withdraw, witnessMark } from "./questions.ts";
 
@@ -42,20 +41,6 @@ function ownerGateOf(ws: Workspace, id: string): string | undefined {
   return doc?.kind === "change" ? doc.ownerGate : undefined;
 }
 
-/**
- * BR-2669: the line `canon human ask --change` adds when the change's owner_gate is not approved and question `n` is not
- * in the gate's own wording; undefined otherwise. Only a reminder: the gate still counts only its own wording (BR-2616).
- */
-export function gateHint(ws: Workspace, id: string, question: string, n: number): string | undefined {
-  const gate = ownerGateOf(ws, id);
-  if (gate === undefined || askedGate(id, question) === gate.trim()) return undefined;
-  const a = approvalOf(ws.db, id, gate);
-  if (a.approved) return undefined;
-  const withdraw = `then canon human withdraw ${n} --reason "asked in the owner_gate wording"`;
-  const how = a.pending !== undefined ? `ask question #${a.pending} instead, word for word, ${withdraw}` : `ask this instead: ${askLine(id, gate)}, ${withdraw}`;
-  return `owner gate: ${id} needs the owner's approval of "${gate}" (BR-2616), and only an answer to "approve ${id}: ${gate}?" counts; if question #${n} asks for that approval, ${how}`;
-}
-
 /** `canon human`: questions only a human can answer. */
 
 const human = defineCommand({
@@ -77,17 +62,6 @@ const human = defineCommand({
         say(`question #${id} recorded; \`canon human pending\` shows it${args.multi ? "; ask it with multiSelect: true in the question tool" : ""}`);
         // reason: how to ask and record it is said when the question is recorded, instead of in every session's guide (BR-2654, D-169)
         say(`ask it in the question tool with this text word for word as the question, then record their exact words in this session: canon human answer ${id} <answer> --relayed "<their words>"`);
-        // reason: an owner_gate counts only an answer to its own wording (BR-2616); saying so when the question is asked spares the owner a second answer (BR-2669, #336)
-        if (subject !== null && typeof args.change === "string") {
-          const hint = gateHint(ws, subject, String(args.question), id);
-          if (hint) say(hint);
-        } else if (args.change === undefined) {
-          const question = String(args.question);
-          const target = /^approve (C-\d+)\s*[:：]/i.exec(question.trim())?.[1]?.toUpperCase();
-          if (target && target !== subject && askedGate(target, question) === ownerGateOf(ws, target)?.trim()) {
-            say(`owner gate: question #${id} can be answered as recorded; use --change ${target} to attach future questions to ${target}`);
-          }
-        }
       },
     }),
     pending: defineCommand({

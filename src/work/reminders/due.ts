@@ -15,7 +15,7 @@ import { uncoveredDecisions } from "../../knowledge/check/commitments.ts";
 import { interruptsStalled } from "./interrupt.ts";
 import { slowItems } from "./slow.ts";
 import { orphanedDelegations } from "../delegation/adopt.ts";
-import { approvalOf, askLine, keepLine } from "../land/owner-gate.ts";
+import { approvalOf, approveLine } from "../land/owner-gate.ts";
 import { failedAcceptances } from "../../knowledge/accept/landed.ts";
 import { lessonsAwaitingOwner } from "../../knowledge/documents/items/report.ts";
 import { queuedUngrouped } from "../land/batch/groups.ts";
@@ -202,11 +202,11 @@ export function mainItems(ws: Workspace, now: number, states: readonly ChangeSta
   for (const s of states) {
     const gate = s.change?.ownerGate;
     if (gate === undefined || s.state === "landed" || s.state === "dropped") continue;
-    const a = approvalOf(ws.db, s.id, gate);
+    const a = approvalOf(ws.db, s.id);
     if (a.approved) continue;
-    const before = a.latest ? `; question #${a.latest.id} was answered ${JSON.stringify(a.latest.answer)}${a.latest.owners ? "" : " (not the owner's own answer)"}` : a.stale ? `; question #${a.stale.id} was about an earlier owner_gate text, ${JSON.stringify(clip(a.stale.gate, 40))}, so ask again${a.stale.approved ? `, or keep its approval if the new text asks nothing more: ${keepLine(s.id, a.stale.id)}` : ""}` : "";
-    if (a.pending !== undefined) items.push(item(`owner-gate:${s.id}`, "owner-gate", null, `${s.id} needs the owner's approval of: ${clip(gate, 60)}; waiting for the answer to question #${a.pending}`, `ask the owner question #${a.pending} in the conversation, word for word, with the question tool`, "ask the owner the approve question in the conversation", "judge", 2));
-    else items.push(item(`owner-gate:${s.id}`, "owner-gate", null, `${s.id} needs the owner's approval of: ${clip(gate, 60)}; ask when it is ready to show${before}`, askLine(s.id, gate), `canon human ask "approve <n>: <owner_gate>?" --option 批准,不批准 --change <n>`, "judge", 2));
+    const before = a.latest?.verdict === "reject" ? "; the owner's latest word was no" : "";
+    // reason: the approval is a record with no text, made once the owner approved in the conversation (BR-2725, D-212)
+    items.push(item(`owner-gate:${s.id}`, "owner-gate", null, `${s.id} needs the owner's approval of: ${clip(gate, 60)}; show it when it is ready${before}`, approveLine(s.id), "canon approve <n>", "judge", 2));
   }
   for (const r of pendingRequests(ws.db).filter((r) => r.owner === ws.actor)) {
     items.push(item(`design:${r.subject}`, "design", r.asked_at, `design request #${r.id} from ${r.asked_by}: ${clip(r.request)}`, `canon work design-answer ${r.id} "<answer>"`, `canon work design-answer <n> "<answer>"`, "judge", 1));

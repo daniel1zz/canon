@@ -30,11 +30,9 @@ function commitOn(root: string, branch: string, path: string, text: string): voi
   sh(root, "checkout", "-q", "main");
 }
 
-/** The owner approves landing line d, relayed by the session (BR-2616, BR-2721). */
+/** The owner approves landing line d, and the session records it (BR-2725, BR-2721). */
 function approve(root: string): void {
-  const asked = canon(root, "human", "ask", "approve line-d: land line d into main?");
-  const n = asked.out.match(/question #(\d+)/)![1]!;
-  expect(canon(root, "human", "answer", n, "批准", "--relayed", "批准").code).toBe(0);
+  expect(canon(root, "approve", "line-d").code).toBe(0);
 }
 
 const tip = (root: string, ref: string) => sh(root, "rev-parse", ref).trim();
@@ -45,7 +43,7 @@ describe("landing a whole line into main (BR-2721, D-207)", () => {
     commitOn(root, "line/d", "packs/d/b.txt", "b\n");
     const main = tip(root, "main");
     const r = canon(root, "line", "land", "d");
-    expect([r.code, r.err]).toEqual([1, expect.stringContaining('canon human ask "approve line-d: land line d into main?"')]);
+    expect([r.code, r.err]).toEqual([1, expect.stringContaining("once they approve run canon approve line-d")]);
     expect(tip(root, "main")).toBe(main);
   });
 

@@ -3,7 +3,6 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { project, sh, startNew, ws } from "../testkit.ts";
 import { agenda, dueList } from "../reminders/agenda.ts";
-import { approvalOf } from "../land/owner-gate.ts";
 
 // reason: each case spawns canon several times; a loaded machine took longer than bun's 5 s default
 setDefaultTimeout(60_000);
@@ -74,14 +73,12 @@ test("BR-2628: withdraw refuses an empty reason (2), a bad number (2), itself as
   expect(events(root)).toBe(1);
 });
 
-test("BR-2628 BR-2527 BR-2617: a withdrawn question leaves the agenda's owner group, and a withdrawn approve question is no longer the one the owner-gate item waits for", () => {
+test("BR-2628 BR-2527: a withdrawn question leaves the agenda's owner group", () => {
   const root = fixture();
   const s = startNew(root, "Gated", "agent:s1");
-  const q = askOn(root, s.change, `approve ${s.change}: 设计稿?`);
+  const q = askOn(root, s.change, "设计稿好了吗？");
   const ownerKeys = () => { const a = agenda(ws(root, "agent:s1"), { read: () => ({ memory: { tight: false, text: "memory pressure normal" }, machine: { load5: 1, cpus: 8 } }) }); if (!a.ok) throw new Error(a.error.message); return dueList(a.value).map((i) => i.key); };
   expect(ownerKeys()).toContain(`question:${q}`);
-  expect(approvalOf(ws(root).db, s.change, "设计稿").pending).toBe(q);
   expect(canon(root, "agent:s1", "human", "withdraw", String(q), "--reason", "设计稿还没好，好了再问").code).toBe(0);
   expect(ownerKeys()).not.toContain(`question:${q}`);
-  expect(approvalOf(ws(root).db, s.change, "设计稿").pending).toBeUndefined();
 });

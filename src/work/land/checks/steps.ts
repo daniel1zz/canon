@@ -285,7 +285,7 @@ function checkTree(ws: Workspace, say: Say, v: Pick<ChangeInput, "wt" | "main" |
   }
   for (const doc of closing) {
     if (doc.ownerGate === undefined) continue;
-    const approval = approvalOf(ws.db, doc.id, doc.ownerGate);
+    const approval = approvalOf(ws.db, doc.id);
     if (!approval.approved) return { ok: false, reason: "owner-gate", message: gateRefusal(doc.id, doc.ownerGate, approval, isWorker(ws.actor)) };
   }
   const input = { root: v.wt, ...tree.read, testFiles: tree.tests, reports: tree.reports, branchChanges: tree.onBranches, backlogBase: new Set(tree.listed.map((e) => e.id)), architecture: { refs: [v.base], since: v.base }, checkPolicy: policy.value };

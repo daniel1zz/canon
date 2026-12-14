@@ -128,7 +128,7 @@ describe("canon overview", () => {
     expect(r.out).not.toContain("## 计划");
   });
 
-  test("BR-2625: open changes with owner_gate none, then ones landed in the last 7 days, with their reasons; a real gate, no gate or an old landing are not listed; at most 15 lines; --json ungated lists all of them with id, title, reason, landed_at and kept_at", () => {
+  test("BR-2625: open changes with owner_gate none, then ones landed in the last 7 days, with their reasons; a real gate, no gate or an old landing are not listed; at most 15 lines; --json ungated lists all of them with id, title, reason, landed_at and the recorded verdict", () => {
     const one = canon(ungatedFixture(1), "overview");
     expect(one.code).toBe(0);
     const lines = section(one.out);
@@ -142,22 +142,22 @@ describe("canon overview", () => {
     expect(shown.at(-1)).toBe("… 还有 2 个（canon overview --json）");
     const json = JSON.parse(canon(many, "overview", "--json").out) as { ungated: Record<string, unknown>[] };
     expect(json.ungated.length).toBe(17);
-    expect(json.ungated.find((u) => u["id"] === C(20))).toEqual({ id: C(20), title: "变更20", reason: "工具20", landed_at: null, kept_at: null });
+    expect(json.ungated.find((u) => u["id"] === C(20))).toEqual({ id: C(20), title: "变更20", reason: "工具20", landed_at: null, recorded_at: null, verdict: null });
     const landed: Record<string, unknown> = { ...json.ungated.find((u) => u["id"] === C(5))! };
     landed["landed_at"] = typeof landed["landed_at"];
-    expect(landed).toEqual({ id: C(5), title: "变更5", reason: "修 bug", landed_at: "string", kept_at: null });
+    expect(landed).toEqual({ id: C(5), title: "变更5", reason: "修 bug", landed_at: "string", recorded_at: null, verdict: null });
   });
 
-  test("BR-2625 BR-2626: an approval the main session kept for a reworded owner_gate in the last 7 days is listed after the none changes with the old and new text and the reason; an older one is not", () => {
+  test("BR-2625 BR-2725: the owner's verdicts recorded in the last 7 days are listed after the none changes with who recorded them; an older one is not", () => {
     const root = ungatedFixture(0);
-    const keep = ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, 'agent:a', 'owner-gate.keep', ?, ?)");
-    keep.run(new Date(Date.now() - 86_400_000).toISOString(), C(7), JSON.stringify({ question: 12, from: "设计稿", gate: "设计稿（含封面）", reason: "封面原本就在稿里" }));
-    keep.run(new Date(Date.now() - 10 * 86_400_000).toISOString(), C(8), JSON.stringify({ question: 3, from: "a", gate: "b", reason: "太久" }));
+    const record = ws(root).db.db.query("INSERT INTO events(ts, actor, kind, subject, detail) VALUES (?, 'agent:a', ?, ?, '{}')");
+    record.run(new Date(Date.now() - 86_400_000).toISOString(), "owner.approve", C(7));
+    record.run(new Date(Date.now() - 10 * 86_400_000).toISOString(), "owner.reject", C(8));
     const lines = section(canon(root, "overview").out);
-    expect(lines.slice(1)).toEqual([expect.stringMatching(new RegExp(`^${C(5)} 变更5  合入 `)), expect.stringMatching(new RegExp(`^${C(7)} 变更7  沿用旧批准 \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC：#12 批准的「设计稿」沿用到「设计稿（含封面）」，封面原本就在稿里$`))]);
-    const json = JSON.parse(canon(root, "overview", "--json").out) as { ungated: { id: string; kept_at: string | null }[] };
-    expect(json.ungated.find((u) => u.id === C(7))?.kept_at).not.toBeNull();
-    expect(json.ungated.find((u) => u.id === C(5))?.kept_at).toBeNull();
+    expect(lines.slice(1)).toEqual([expect.stringMatching(new RegExp(`^${C(5)} 变更5  合入 `)), expect.stringMatching(new RegExp(`^${C(7)} 变更7  批准 \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC：agent:a$`))]);
+    const json = JSON.parse(canon(root, "overview", "--json").out) as { ungated: { id: string; recorded_at: string | null; verdict: string | null }[] };
+    expect(json.ungated.find((u) => u.id === C(7))).toMatchObject({ verdict: "approve" });
+    expect(json.ungated.find((u) => u.id === C(5))?.recorded_at).toBeNull();
   });
 
   test("BR-2505: with no active release the lowest planned one stands in with a hint; with none at all the section says so and the rest still comes", () => {

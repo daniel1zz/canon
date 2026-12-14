@@ -1,17 +1,15 @@
 import { git } from "../../kernel/git.ts";
 import { selfProcess } from "../claims/liveness.ts";
 import { canonDoc, matchesPatterns } from "../land/lanes-config.ts";
-import { approvalOf } from "../land/owner-gate.ts";
+import { approvalOf, approveLine } from "../land/owner-gate.ts";
 import { enter, finishEntry, heartbeat } from "../land/queue/queue.ts";
 import { pushMain } from "../remote/remote.ts";
 import type { Say, Workspace } from "../workspace.ts";
 import type { Line } from "./config.ts";
 import { POLL_MS, syncLine, waitForTurn } from "./sync.ts";
 
-/** The id the owner's approval of landing `line` is asked and recorded under (BR-2721): `approve line-<name>: …`. */
+/** The subject the owner's approval of landing `line` is recorded under (BR-2721, BR-2725): `line-<name>`. */
 export const lineGateId = (line: Line): string => `line-${line.name}`;
-/** The text the owner approves for landing `line` into `main` (BR-2721). */
-export const lineGate = (line: Line, main: string): string => `land line ${line.name} into ${main}`;
 
 /** What landing a whole line into main came to (BR-2721). */
 export type LineLanding =
@@ -20,19 +18,18 @@ export type LineLanding =
   | { readonly kind: "refused"; readonly message: string };
 
 /**
- * The owner's approval of landing `line` that no earlier landing of it used up (BR-2721): the question id, or the message
- * saying what to ask. An approval is the latest answered `approve line-<name>: land line <name> into <main>?` (BR-2616's
- * reading), and counts once: a landing records it, and the next landing needs a newer one.
+ * The owner's approval of landing `line` that no earlier landing of it used up (BR-2721): the approval's event id, or the
+ * message saying what to do. An approval is the latest `canon approve` or `canon reject` of `line-<name>` (BR-2725), and
+ * counts once: a landing records it, and the next landing needs a newer one.
  */
-function freshApproval(ws: Workspace, main: string, line: Line): { readonly question: number } | { readonly message: string } {
+function freshApproval(ws: Workspace, main: string, line: Line): { readonly approval: number } | { readonly message: string } {
   const id = lineGateId(line);
-  const gate = lineGate(line, main);
-  const a = approvalOf(ws.db, id, gate);
-  const ask = `ask the owner: canon human ask "approve ${id}: ${gate}?", then record the answer`;
-  if (!a.approved || a.latest === undefined) return { message: `landing line ${line.name} into ${main} needs the owner's approval (BR-2721)${a.pending !== undefined ? `; question #${a.pending} waits for the answer` : `; ${ask}`}` };
-  const used = ws.db.db.query<{ q: number | null }, [string]>("SELECT json_extract(detail, '$.question') AS q FROM events WHERE kind = 'line.land.ok' AND json_extract(detail, '$.line') = ? ORDER BY id DESC LIMIT 1").get(line.name)?.q;
-  if (used === a.latest.id) return { message: `the owner's approval #${a.latest.id} was used by the last landing of line ${line.name}; a new landing needs a new approval (BR-2721); ${ask}` };
-  return { question: a.latest.id };
+  const a = approvalOf(ws.db, id);
+  const how = `show landing line ${line.name} into ${main} to the owner, and once they approve run ${approveLine(id)}`;
+  if (!a.approved || a.latest === undefined) return { message: `landing line ${line.name} into ${main} needs the owner's approval (BR-2721)${a.latest?.verdict === "reject" ? "; the owner's latest word was no" : ""}; ${how}` };
+  const used = ws.db.db.query<{ a: number | null }, [string]>("SELECT json_extract(detail, '$.approval') AS a FROM events WHERE kind = 'line.land.ok' AND json_extract(detail, '$.line') = ? ORDER BY id DESC LIMIT 1").get(line.name)?.a;
+  if (used === a.latest.event) return { message: `the owner's approval (event ${a.latest.event}) was used by the last landing of line ${line.name}; a new landing needs a new approval (BR-2721); ${how}` };
+  return { approval: a.latest.event };
 }
 
 /**
@@ -76,7 +73,7 @@ export async function landLine(ws: Workspace, main: string, line: Line, say: Say
     if (out.length > 0) return refuse([`line ${line.name} changes ${out.length} path(s) outside its paths (${line.paths.join(", ")}) compared with ${main} (BR-2721); move that work to ${main} first:`, ...out.map((p) => `  ${p}`)].join("\n"));
     const moved = git(ws.primary, "update-ref", "-m", `canon: land line ${line.name}`, `refs/heads/${main}`, to.value, from.value);
     if (!moved.ok) return refuse(`${main} moved just before it would have moved to line ${line.name}; land again`);
-    ws.db.event(ws.actor, "line.land.ok", null, { line: line.name, branch: line.branch, from: from.value, to: to.value, question: approval.question });
+    ws.db.event(ws.actor, "line.land.ok", null, { line: line.name, branch: line.branch, from: from.value, to: to.value, approval: approval.approval });
     finishEntry(ws.db, entry, "landed", to.value);
     pushMain(ws, say);
     return { kind: "landed", from: from.value, to: to.value };

@@ -76,7 +76,7 @@ export function contentRefusals(ws: Workspace, wt: string, main: string, subject
     else if (policy.value.lessons === "remind") notes.push(`note: ${message} (policies.checks.lessons is remind, so the landing goes on)`);
   }
   if (doc.ownerGate !== undefined) {
-    const approval = approvalOf(ws.db, subject, doc.ownerGate);
+    const approval = approvalOf(ws.db, subject);
     if (!approval.approved) out.push({ reason: "owner-gate", message: gateRefusal(subject, doc.ownerGate, approval, isWorker(ws.actor)) });
   }
   return { refusals: out, notes };
