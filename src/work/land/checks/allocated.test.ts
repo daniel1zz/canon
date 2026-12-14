@@ -98,6 +98,24 @@ describe("a landing that adds an id allocated to another change's worktree is re
     expect(landed.code).toBe(0);
   }, TIMED);
 
+  test("BR-2362: with --finish the byte-identity is judged on the file as the change committed it, before its close commit accepts the proposed decision (#405)", async () => {
+    const root = project();
+    const other = startNew(root, "Holder");
+    allocateIn(other.worktree, "D", 501);
+    write(other.worktree, "refund.txt", "export function refund(order) {}\n");
+    write(other.worktree, `canon/decisions/${did(501)}.md`, decision(501));
+    commit(other.worktree);
+    const same = startNew(root, "Same copy");
+    write(same.worktree, "refund.txt", "export function refund(order) {}\n");
+    write(same.worktree, `canon/decisions/${did(501)}.md`, decision(501));
+    commit(same.worktree);
+    const landed = await canonIn(same.worktree, "work", "land", "--finish");
+    expect(landed.err + landed.out).not.toContain("allocated");
+    expect(landed.code).toBe(0);
+    // reason: the close commit rewrote the file, so only the pre-close copy could match the holder's (#405)
+    expect(sh(root, "show", `main:canon/decisions/${did(501)}.md`)).toContain("status: accepted");
+  }, TIMED);
+
   test("BR-2362: a hand-written decision id allocated in another change's worktree exits 1 and says to use canon decision new", async () => {
     const root = project();
     const other = startNew(root, "Holder");

@@ -4,6 +4,10 @@ import { git } from "../../../kernel/git.ts";
 import type { CoordDb } from "../../db.ts";
 import type { Corpus } from "../../../knowledge/documents/model.ts";
 import { parseDocFile } from "../../../knowledge/documents/docfile.ts";
+import { closeSubject } from "../finish/finish.ts";
+
+// reason: the close commit's subject is `canon: close <subject>`; any subject's counts here, the file is the change's own either way
+const CLOSE_PREFIX = closeSubject("");
 
 const real = (p: string): string => {
   try {
@@ -41,12 +45,26 @@ export function landingAllocations(i: { readonly db: CoordDb; readonly primary: 
     if (held.length === 0 || held.some((w) => w === mine || w === home)) continue;
     const holder = held[0]!;
     // reason: a byte-identical copy of the holder's committed file adds no second document under that id: both branches carry the same one (#399, BR-2362)
-    const ours = git(i.wt, "rev-parse", "--verify", "--quiet", `${i.head}:${d.path}`);
-    if (ours.ok && ours.value !== "" && holderBlobs(i.primary, holder, d.path).includes(ours.value)) continue;
+    const theirs = holderBlobs(i.primary, holder, d.path);
+    if (ownBlobs(i.wt, i.head, d.path).some((b) => theirs.includes(b))) continue;
     const change = /^C-\d+$/.test(basename(holder)) ? ` (${basename(holder)})` : "";
     problems.push(`${d.id} (${d.path}) was allocated in ${holder}${change}, not in this change's worktree: renumber it with \`canon ${d.kind} new\`${d.kind === "rule" ? " --domain <domain>" : ""} (BR-2362)`);
   }
   return problems.length === 0 ? { ok: true } : { ok: false, reason: "check", message: `ids allocated to another change:\n${problems.map((p) => `  - ${p}`).join("\n")}` };
+}
+
+/**
+ * The blob ids `path` has as this change committed it (BR-2362, #405): at `head`, and, when `head` is canon's close commit,
+ * also just before it, since the close commit itself rewrites the file (activating a planned rule, accepting a proposed
+ * decision, recording confirmed references) and would otherwise never match the holder's copy.
+ */
+function ownBlobs(wt: string, head: string, path: string): string[] {
+  const at = (rev: string): string[] => {
+    const r = git(wt, "rev-parse", "--verify", "--quiet", `${rev}:${path}`);
+    return r.ok && r.value !== "" ? [r.value] : [];
+  };
+  const top = git(wt, "log", "-1", "--format=%s", head);
+  return [...at(head), ...(top.ok && top.value.startsWith(CLOSE_PREFIX) ? at(`${head}~1`) : [])];
 }
 
 /**
