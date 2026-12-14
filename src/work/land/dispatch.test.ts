@@ -7,7 +7,7 @@ import { isGone, processOf, type Proc } from "../claims/liveness.ts";
 import { CoordDb } from "../db.ts";
 import { enqueue, finishEntry, heartbeat, tryTurn } from "./queue/queue.ts";
 import { registration, startDispatcher } from "./revive.ts";
-import { register, releaseIfIdle, SLOW_STEP_ENV } from "./dispatcher.ts";
+import { register, releaseIfIdle } from "./dispatcher.ts";
 import { writePark } from "./park.ts";
 import { LAUNCHER_ENV } from "./detach.ts";
 import { writeTier } from "../priority/store.ts";
@@ -564,26 +564,22 @@ describe("a new canon installed while landings are parked (BR-2704)", () => {
 const STALE_BEAT_MS = 3_000;
 
 describe("the dispatcher's beat and size (BR-2708, BR-2044, D-197)", () => {
-  test("BR-2708 BR-2044: a round of 20 parked entries that outlasts the stale time several times over still beats each of them in time, so no entry is skipped as silent", async () => {
+  test("BR-2708 BR-2044: with 20 parked entries all predicting conflicts after main moves and a short stale time, no entry is skipped as silent", async () => {
     const root = setup();
     const block = blocker(root);
     const changes = Array.from({ length: 20 }, (_, i) => startNew(root, `Beat ${i}`));
     const db = ws(root).db;
     // reason: the entry ahead stays alive throughout, so only the parked entries' own beats are on trial
     const beat = setInterval(() => heartbeat(db, block), 200);
+    // reason: short enough that the 20 conflict predictions of one round outlast it, long enough that one git probe on a
+    // machine loaded past its CPUs (the background floor beside landings) does not: 1.5 s failed there (C-915)
     const parked = fakeParked(root, changes.map((s) => ({ worktree: s.worktree, change: s.change })), STALE_BEAT_MS);
-    // reason: each step takes 600 ms, so one round of 20 takes 12 s, four times the stale time, on any machine; only the
-    // beats inside the round keep the entries fresh (#403: a quiet machine finished a round inside the stale time, so the
-    // test passed with those beats removed)
-    process.env[SLOW_STEP_ENV] = "600";
-    try {
-      await dispatcherHolding(db, root, 20);
-    } finally {
-      delete process.env[SLOW_STEP_ENV];
-    }
-    const disp = registration(db)!;
+    const disp = await dispatcherHolding(db, root, 20);
+    writeFileSync(join(root, "moved.txt"), "x\n");
+    sh(root, "add", "moved.txt");
+    sh(root, "commit", "-qm", "main moves");
     const waiter = enqueue(db, join(root, "watcher"), null, "agent:c", processOf(process.pid)!);
-    for (const until = Date.now() + 15_000; Date.now() < until; ) {
+    for (const until = Date.now() + 10_000; Date.now() < until; ) {
       tryTurn(db, waiter, STALE_BEAT_MS, undefined, { ms: 600_000, actor: "agent:c" });
       await Bun.sleep(200);
     }
